@@ -1148,7 +1148,7 @@ fn target(t: &str) -> Option<(&str, bool)> {
     )
 }
 fn integer_type(t: &str) -> bool {
-    matches!(t, "usize" | "isize") || super::casts::integer(t).is_some()
+    rsc_analysis::INTEGERS.contains(&t)
 }
 fn standalone(f: Node<'_>, n: Node<'_>) -> bool {
     child(f, N::Block).is_some_and(|body| body.child_nodes().filter_map(one).any(|v| v.range() == n.range()))

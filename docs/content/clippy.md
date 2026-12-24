@@ -84,13 +84,6 @@ The driver disables ordinary warning output for `-A warnings`, including warning
 A matching `--force-warn` on the rule or its group takes precedence over the cap and source directives.
 A command-line limit that changes the decision has no source module.
 
-Before comparing a disabled rule, call `RulePolicy::blocks_suppression` on each file with the original project settings.
-A project prohibition, a forced warning, or a source override can leave a report after `-A`.
-Keep the entire driver result on any conflict, including an expectation for the rule, a group or `warnings`.
-A source `deny(warnings)` or `forbid(warnings)` can give the first warning the location of the directive.
-Removing that warning can move the location to a different rule. Keep the driver result in this case.
-Keep it when expansion or source coverage is incomplete. A clear result applies only to the indexed directives.
-
 The host must resolve active code, module identities, initial levels, version support and configuration.
 Clippy still validates forbidden overrides, aliases, macros and command-line exceptions.
 A work limit, syntax error or unsupported directive scope makes the comparison incomplete.
@@ -118,14 +111,6 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `partial_pub_fields` | `struct S(u8, pub u16);` mixes two field policies. | Two private fields agree. |
 | `field_scoped_visibility_modifiers` | `pub(super)` on a struct field restricts access. | `pub(self)` keeps the field private. |
 | `single_char_lifetime_names` | `fn f<'x>() {}` declares a short lifetime name. | A reference to `'x` declares no lifetime. |
-| `disallowed_names` | The local binding in `let foo = 1;` uses a default name. | `let r#foo = 1;` preserves its raw spelling. |
-| `identity_op` | `u8_value & 255` keeps every bit. | `u16_value & 255` removes the high byte. |
-| `double_comparisons` | For integers, `a < b \|\| a > b` gives `a != b`. | A NaN makes both comparisons false and the replacement true. |
-| `manual_dangling_ptr` | `4 as *const u32` matches a target alignment of four. | `1 as *const u32` has a different address on that target. |
-| `eq_op` | `x == x` reads the same binding twice. | Two calls to `next()` can give different values. |
-| `erasing_op` | `0 / x` always gives zero when it succeeds. | `x / 0` cannot give zero. |
-| `integer_division` | Two primitive integers in `x / y` trigger the rule. | A reference in `x / &y` excludes the operation. |
-| `modulo_one` | `x % 1` gives zero. | `x % (2 - 1)` has no literal divisor. |
 | `zero_prefixed_literal` | `01` gives `1` and `0o1`. | `00` contains no nonzero digit. |
 | `mixed_case_hex_literals` | `0xAb` mixes cases. | `0xAB` uses one case. |
 | `unreadable_literal` | `123456` gives `123_456`. | `12345` needs no separator. |
@@ -431,14 +416,6 @@ Each quote can start a terminator, even after another quote or its hashes.
 The [nested string](https://github.com/rust-lang/rust-clippy/issues/17914) and [empty string](https://github.com/rust-lang/rust-clippy/issues/11737) cases require this distinction.
 The candidate checks literal expressions. Macro arguments still require the expansion and source identity.
 
-## Item visibility
-
-Pass each active free item to `item_visibility`. Exclude associated items, foreign items and external expansions.
-A free item belongs to a module or block. Check the direct visibility once. Nested items have their own visibility.
-Resolve the policy for each match. `pub(self)` can trigger both a removal and a spelling preference.
-Never combine overlapping edits. The comparison gives no edit when the visibility includes a comment.
-For example, replacing `pub(/* reason */ in super)` with `pub(super)` would delete the reason.
-
 ## Unreachable public items
 
 `verified::unreachable_pub` compares the rustc lint `unreachable_pub` on one crate. It reads the module facts of `rsc-resolve`.
@@ -464,10 +441,8 @@ A method of a type that an unexpanded macro defines, such as a `bitflags!` type,
 
 ## Numeric literals
 
-1. Pass each eligible `LiteralExpr` to `numeric_literal` once. Exclude inactive sources and generated tokens.
-2. Pass both package settings in `NumericOptions`. Use the same settings for `numeric_token`.
-3. Apply `SourcePolicy::at` to each candidate at the start of the literal. One literal can trigger several rules.
-4. Compare the entire original range, including the suffix. Call `suggestions()` only when the comparison needs the alternatives.
+`SourceChecks` reads the package settings from `NumericOptions`. One literal can trigger several rules.
+Each finding covers the complete literal with its suffix.
 
 The inclusive `literal-representation-threshold` defaults to 16,384. The setting `unreadable-literal-lint-fractions` defaults to true.
 Setting it to false silences the length warning for `1.123456`. The mixed spelling `1_234.123456` still has inconsistent groups.
@@ -476,22 +451,9 @@ Check decimal groups on both sides of the decimal point. A full group wider than
 Unequal full groups within one part take precedence over their width. A suspected type suffix takes precedence over both.
 For example, `1_8` has value 18. The suggestion `1_i8` has value 1. Keep it manual.
 
-Select literal expressions in expanded syntax before the compiler lowers them.
-For example, lowering can remove the literal from `format!("{}", 123456u32)`.
-For an initializer from `include!`, use `rsc_syntax::parse_expression` on the included bytes.
-Keep the token ranges in the included file. Inherit policy from the include call before applying local directives.
-
-An authored argument such as `0u8` in `vec![0u8; n]` can survive expansion as an expression.
-The parser preserves the argument in a token tree. The host must verify the expression and its original range.
-Use `numeric_token` for that range and for a number in a match pattern.
-Pass the token's expansion context. Clippy skips the four digit grouping checks in local expansions.
-The other six checks can still report a literal at its expansion site.
-Exclude the unary minus. Keep the suffix. A partial token makes the comparison incomplete.
-A macro such as `stringify!` can accept identical text without producing a numeric expression.
-
 The two suffix rules express opposite preferences. An underscore before an exponent differs from a suffix separator.
 A mixed-case hexadecimal literal has no suggested replacement. A leading zero can produce both decimal and octal alternatives.
-Preserve the applicability of each suggestion. Only the host can submit an edit to `sr fix`.
+Preserve the applicability of each suggestion.
 
 ## Cargo inputs
 
@@ -523,7 +485,7 @@ Call `CargoPolicy::check` once per driver invocation with every member from `car
 Use the invoking crate's effective levels. The metadata findings precede the feature findings.
 Pass each member's feature keys in sorted order. Identical keys across members share one set of findings in that invocation.
 For a feature comparison, pass the same sequence to `workspace_features`. Use `FeatureName::help` for manual advice.
-Use `RulePolicy::unconditional_crate_level` without a compiler.
+Without a compiler, give `CratePolicy::read` a callback that returns `None`.
 The check can ignore a conditional attribute when every payload selects only `no_std`, a language feature or documentation.
 An unknown payload, a conditional lint level, a crate condition or a forbidden override stops the comparison.
 Keep the source selector range in `CrateLevel` separate from the diagnostic location and the manifest link.
@@ -588,42 +550,13 @@ Whitespace after `#[` preserves both checks. A comment before the name hides bot
 Use `AttributeMatch::expanded` for each local expansion. Supply the original tree and the compiler's attribute name, range and reason flag.
 Exclude an interpolated name from another context, such as the caller's `allow` in `#[$meta]`.
 An expanded attribute can lack a reason. It gives no replacement.
-An authored attribute inside `cfg_select!` can keep its source context. The parser keeps that argument in a token tree.
-For that site, call `attribute_argument` with both compiler-selected ranges and the reason flag.
-An active `#[allow(dead_code)]` argument yields the name and the full attribute. A string with that spelling gives neither.
 Distinguish occurrences by compiler syntax context within one invocation. A syntax context identifies the expansion that produced the source.
 Repeated visits to one occurrence count once. Distinct contexts can have identical source and call ranges.
 A conditional attribute can report the payload alone. An inert native expectation never changes Clippy policy.
 
-## Compare resolved expressions and types
-
-These [four private comparisons](../../crates/rsc-lint/tests/clippy/batches.rs) accept facts for active, authored syntax.
-Each [fixture](../../crates/rsc-lint/tests/fixtures/batches.rs) keeps literal warnings and ordered proposals for one group.
-The fixture supplies the facts. Project use still needs verified compiler inputs.
-
-1. Select a rule with `cargo xtask compare-lint clippy::ref_as_ptr` or another canonical name.
-2. Resolve names, types, target layout and enabled rules for the same source revision.
-3. Check the entire group in both editions. Keep the results in driver order, including overlapping findings.
-4. Check each change separately. Keep all proposals private.
-
-| Owner | Inputs | Boundary |
-| --- | --- | --- |
-| [Casts](../../crates/rsc-lint/src/clippy/source/casts.rs) | Resolved operand, target, pointer width, constant facts and all uses of a binding | A second target or an uncast use prevents changing the binding. |
-| [Transmutes](../../crates/rsc-lint/src/clippy/source/conversions.rs) | Standard function identity, parent, types, element layouts and validity ranges | An annotated binding can constrain the result. A lazy closure changes evaluation. |
-| [Types](../../crates/rsc-lint/src/clippy/source/types.rs) | Standard definitions, export policy, element sizes, complexity limit and parameter uses | A boxed element at the size limit stays boxed. |
-| [Macros](../../crates/rsc-lint/src/clippy/source/macros.rs) | Resolved standard macros, parsed arguments and original byte offsets | A local macro can shadow a standard name. |
-
-The cast warning for a borrow takes precedence over `ref_as_ptr`. Disabling `borrow_as_ptr` can restore that warning.
-Each byte order check suggests only alternatives that the effective policy permits. Each proposed order is a separate choice.
-
-The native comparison withholds a function call in place of an address and a mutable borrow of a shared slice.
-It also withholds an unknown slice count, an unchecked nonzero constructor, a pointer dereference and a change to lazy evaluation.
-For example, replacing a transmute of `std::ptr::null()` with a dereference can lose type inference.
-Compilation alone cannot establish the validity of a reference or the effects of a new closure.
-
 ## Compare resolved source groups
 
-The first fourteen [source groups](../../crates/rsc-lint/src/clippy/source/verified.rs) compare 240 selectors in two batches.
+The [source groups](../../crates/rsc-lint/src/clippy/source/verified.rs) below compare direct forms.
 Use only the pinned driver, active authored syntax and one effective policy per input.
 The [tests](../../crates/rsc-lint/tests/clippy/verified.rs) use the declarations in each source to establish the required facts.
 These comparisons cannot decide a project result or authorize an edit.
@@ -638,7 +571,6 @@ These comparisons cannot decide a project result or authorize an edit.
 | --- | --- |
 | [Signatures](../../crates/rsc-lint/tests/fixtures/stock/signatures.rs) | Resolve exports, trait declarations, return types, pointer uses and the default size and count limits. |
 | [Bindings](../../crates/rsc-lint/tests/fixtures/stock/bindings.rs) | Supply `single-char-binding-names-threshold`. Count visible parameters and direct bindings once. Restore the names on block exit. |
-| [Operators](../../crates/rsc-lint/tests/fixtures/stock/operators.rs) | Verify built-in operations, signs, scalar bounds, constants, operand effects and the use of the result. |
 | [Patterns](../../crates/rsc-lint/tests/fixtures/stock/patterns.rs) | Supply the minimum Rust minor version. Check variant coverage, binding modes, guards and destructor order. |
 | [Loops](../../crates/rsc-lint/tests/fixtures/stock/loops.rs) | Resolve iterator methods, element types, index uses, mutation and all exits. |
 | [Formatting](../../crates/rsc-lint/tests/fixtures/stock/format.rs) | Resolve the outer and nested macros and the formatting traits. Translate group offsets to file bytes. |
@@ -661,11 +593,9 @@ The [documentation case](../../crates/rsc-lint/tests/fixtures/stock/docs.rs) inc
 Four proposals compile as documentation and fail when Rust compiles that file directly.
 Keep the warnings and withhold the edits. The host must check all uses of each source revision.
 
-
 ## Compare configured source groups
 
-The [configured cases](../../crates/rsc-lint/tests/fixtures/cases.rs) add two batches of 129 selectors.
-They complete the private comparison list for all 842 pinned rules. Clippy still decides every project result.
+The [configured cases](../../crates/rsc-lint/tests/fixtures/cases.rs) add groups that need package settings or more files.
 Each group covers direct forms with verified facts. Use `Group::Unknown` when the facts are incomplete.
 
 1. Compile the entire group under the active package settings. Keep the original source bytes.
@@ -756,8 +686,7 @@ The [reference cases](../../crates/rsc-lint/tests/fixtures/cases.rs) keep the co
 It reads the type of a parameter or a `let`, the value of a `let`, the bounds of a `for` range, a literal suffix and a cast.
 It also reads the type of a constant, a static, a field of a local struct and the result of a local function.
 It infers nothing. An expression whose type the syntax does not state has none, and a rule that needs that type stays silent.
-The `Numbers` group reads it for `identity_op` and for `unnecessary_cast` to the same type, as in `n as u64` with `n: u64`.
-A mask of all ones, such as `x & 0xffff_ffff` with `x: u32`, needs the stated width. `usize` and `isize` give no mask.
+The `Numbers` group reads it for `unnecessary_cast` to the same type, as in `n as u64` with `n: u64`.
 `unnecessary_map_or` reports `map_or(false, f)` from Rust 1.70. Its edit names `is_some_and` or `is_ok_and`, so it
 needs the variant: the stated type of a local, a field or a function of the file, or a standard method such as `ok`,
 `get` or `find`, also through `as_ref`. A receiver of another stated type has its own `map_or` and gives no finding.
@@ -844,54 +773,6 @@ file (also renamed or by a glob) or a `#[macro_use] extern crate` of the crate r
 The driver finds the format string in the expansion. The native rules take the one string literal whose arguments
 match its placeholders, and stay silent when no literal or more than one literal fits.
 `useless_borrows_in_formatting` and `uninlined_format_args` read marked macros.
-
-### Host facts
-
-The semantic comparisons require independent binding, type and constant facts.
-The [operand fixture](../../crates/rsc-lint/tests/fixtures/stock/methods.rs) supplies these facts for one function in both editions.
-Use [`expressions::integer` and `expressions::comparisons`](../../crates/rsc-lint/src/clippy/source/expressions.rs) on direct, independently typed primitive parameters.
-Supply the actual operands and binding identities. Exclude adjustments, overloads, expansions and bindings that depend on inference.
-Preserve raw identifiers. A comment inside the expression blocks a replacement.
-For [`casts::dangling`](../../crates/rsc-lint/src/clippy/source/casts.rs), verify the literal value, alignment, standard library path and constructor availability.
-The report compares each message, advice, related location and edit independently. A predicate alone cannot authorize a replacement.
-
-Supply an eligible local binding outside test contexts. The defaults are `foo`, `baz` and `quux`.
-Use the identifier's expansion context for `disallowed_name`. Clippy skips an identifier that a macro creates.
-A caller can supply the same identifier as a macro argument. Clippy checks that authored spelling.
-The `disallowed-names` setting replaces the defaults. An entry of `".."` keeps them.
-Use `BinaryOperator` with the original operator bytes and the expression's expansion context.
-An authored expression in a macro argument can retain its original context.
-Both local and dependency macros can trigger `integer_division` and `modulo_one`.
-Keep the original operator location and the expansion chain. Resolve the level at the call site.
-Visit nested constant expressions at their use. An array length can precede a loop in the same expansion.
-Exclude expanded operations from `identity_op`, `eq_op` and `erasing_op`.
-For `identity_op`, supply the simple constant value inside a borrow such as `&0` in `x + &0`.
-Keep the reference for `integer_checks`. For example, `x * &0` gives no `erasing_op` finding.
-Compare the surviving operand with its original grouping. For `&x + 0`, Clippy suggests `x`.
-For `n + 0` with `n: &i32`, Clippy suggests `*n`. The host must check precedence before it uses a suggestion.
-Use the actual primitive integer width and signedness. Exclude overloaded operators and unresolved facts.
-A known nonconstant operand differs from missing analysis. A shift such as `1 << 0` can express a bit mask.
-An identity operation can determine the inferred type. Keeping the operand can change its type and value.
-For example, `a[0] + 0u8` constrains `let a = [128];` to bytes. Removing the addition changes the bitwise complement from 127 to −129.
-A retained operand identifies a comparison candidate only.
-
-For `double_comparisons`, supply two pairs of stable keys in operand order. Both comparisons must use the same primitive domain.
-Exclude effects, overloaded operators and expansions. For floating point, include unordered comparisons even when the example inputs are finite.
-For `manual_dangling_ptr`, check API availability and literal eligibility first. Supply the alignment of the target type on the compilation target.
-The proposed function must produce the exact address of the original pointer.
-
-For `eq_op`, use stable identities for resolved bindings or typed constants. Skip test functions and expansion sites.
-Use `eq_assertion` for direct standard `assert_eq!`, `assert_ne!` and their debug variants outside test functions.
-Resolve the macro identity before the comparison. The range covers both arguments, including their separator.
-For example, `assert_eq!(f64::RADIX, 2, "radix")` selects `f64::RADIX, 2`.
-For floating literals, compare the bit patterns after rounding to the resolved type.
-For example, `1.0 / 1.000000001` has equal operands at `f32` precision. They differ at `f64` precision.
-Keep positive and negative zero distinct. Do not infer a type from spelling alone.
-Use the definition identity for a named user constant. With `const CAP: usize = 8;`, `assert_eq!(CAP, 8)` gives no finding.
-Two uses of `CAP` have the same identity.
-For `integer_checks`, keep literal, negation, reference and other constant forms separate.
-For example, `0 / x` can trigger both `erasing_op` and `integer_division`. Apply their levels independently.
-Clippy supplies the final diagnostics, suggestions and edits.
 
 ## Differences from Clippy
 

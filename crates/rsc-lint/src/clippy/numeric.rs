@@ -1,8 +1,6 @@
 //! Spelling checks on authored numeric expressions. An integer token can have a float suffix.
 
-use std::{borrow::Cow, ops::Range};
-
-use rsc_syntax::{Kind, Literal, LiteralExpr, SyntaxTree};
+use std::borrow::Cow;
 
 /// One candidate on the entire literal. Use the literal's range to resolve source levels.
 #[derive(Debug)]
@@ -277,37 +275,6 @@ impl Default for NumericOptions {
             lint_fractions: true,
         }
     }
-}
-
-/// Compare one validated authored literal with the pinned driver. Skip inactive code and macro expansions.
-/// Apply source levels to each match.
-/// The callback borrows the spelling. No replacement text is built during the scan.
-pub fn numeric_literal<'a>(literal: LiteralExpr<'a>, options: NumericOptions, emit: impl FnMut(NumericMatch<'a>)) {
-    spelling(literal.text(), false, options, emit);
-}
-
-/// Check one compiler-selected number in an expression or pattern. Exclude the unary minus.
-/// Set `expanded` for a token from a local expansion. An authored macro argument can keep its original context.
-/// A macro can consume a number as data. Only pass active numeric ranges from this revision.
-///
-/// # Errors
-///
-/// Return the input range if it does not identify one complete number, including its suffix.
-pub fn numeric_token<'a>(
-    tree: &SyntaxTree<'a>,
-    range: Range<usize>,
-    expanded: bool,
-    options: NumericOptions,
-    emit: impl FnMut(NumericMatch<'a>),
-) -> Result<(), Range<usize>> {
-    if !matches!(
-        tree.token_kind(&range),
-        Some(Kind::Literal(Literal::Integer(_) | Literal::Float))
-    ) {
-        return Err(range);
-    }
-    spelling(&tree.source()[range], expanded, options, emit);
-    Ok(())
 }
 
 pub(super) fn spelling<'a>(

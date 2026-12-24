@@ -342,29 +342,6 @@ fn borrowed_box(prefix: &str, content: SyntaxNode<'_>) -> Result<Option<String>,
     }))
 }
 
-/// Check an unannotated local initialized by the resolved standard mutex constructor.
-/// Supply the primitive argument type on targets that support the corresponding atomic operation.
-///
-/// # Errors
-/// Return the affected range if the argument is absent or invalid.
-pub fn mutex(call: SyntaxNode<'_>, primitive: &str) -> Result<Option<SourceMatch<'static>>, Range<usize>> {
-    if call.kind() != N::Postfix || !call.text().starts_with(b"Mutex::new(") {
-        return Ok(None);
-    }
-    let rule = match primitive {
-        "bool" | "usize" | "isize" => "clippy::mutex_atomic",
-        "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" => "clippy::mutex_integer",
-        _ => return Ok(None),
-    };
-    let value = text(call.child_nodes().nth(1).ok_or_else(|| call.range())?)?;
-    let mut ty = primitive.to_owned();
-    ty.get_mut(..1).ok_or_else(|| call.range())?.make_ascii_uppercase();
-    Ok(Some(
-        SourceMatch::new(rule, call.range(), "using a `Mutex` where an atomic would do")
-            .replace(REVIEW, format!("std::sync::atomic::Atomic{ty}::new({value})")),
-    ))
-}
-
 // The methods that a slice has. A call of one of them on `&Vec<T>` works on the slice.
 const SLICE_METHODS: &[&[u8]] = &[
     b"iter",

@@ -107,6 +107,12 @@ pub(super) fn input(bytes: &[u8]) {
                         let (other, label) = hit.related.as_ref().expect("second primary range");
                         assert!(label.is_empty() && range.end <= other.start && other.end <= node.range().end);
                     }
+                    if rule.starts_with("clippy::pub_with") || rule == "clippy::needless_pub_self" {
+                        let source = &bytes[range.clone()];
+                        assert!(source.starts_with(b"pub") && source.ends_with(b")"));
+                        // Only a comment can put a slash in a validated restricted visibility.
+                        assert_eq!(hit.advice.is_none(), source.contains(&b'/'));
+                    }
                     for (edit, _, replacement) in hit.edits() {
                         if rule == "clippy::single_component_path_imports" {
                             assert!(replacement.is_empty());
@@ -129,6 +135,11 @@ pub(super) fn input(bytes: &[u8]) {
                             "clippy::double_parens" => {
                                 let inner = original.strip_prefix(b"(").and_then(|s| s.strip_suffix(b")"));
                                 assert_eq!(inner.map(<[u8]>::trim_ascii), Some(replacement.as_bytes()));
+                            }
+                            "clippy::separated_literal_suffix" | "clippy::unseparated_literal_suffix" => {
+                                // A suffix edit can only add or remove a separator.
+                                let kept = original.iter().copied().filter(|&b| b != b'_');
+                                assert!(kept.eq(replacement.bytes().filter(|&b| b != b'_')));
                             }
                             _ => {}
                         }
@@ -223,14 +234,6 @@ pub(super) fn input(bytes: &[u8]) {
                     assert!(gap.is_empty());
                 }
             });
-            if node.kind() == rsc_syntax::NodeKind::Item {
-                rsc_lint::clippy::item_visibility(node, |hit| {
-                    let source = &bytes[hit.range];
-                    assert!(source.starts_with(b"pub") && source.ends_with(b")"));
-                    // Only a comment can put a slash in a validated restricted visibility.
-                    assert_eq!(hit.suggestion.is_none(), source.contains(&b'/'));
-                });
-            }
             let Some(literal) = rsc_syntax::LiteralExpr::cast(node) else {
                 continue;
             };
@@ -249,16 +252,6 @@ pub(super) fn input(bytes: &[u8]) {
                 assert_eq!(token.range, 0..edited.len());
                 assert_eq!(quoted_body(literal.text()), quoted_body(&edited));
             }
-            rsc_lint::clippy::numeric_literal(literal, rsc_lint::clippy::NumericOptions::default(), |hit| {
-                assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
-                for (mode, replacement) in hit.suggestions() {
-                    if mode == "MachineApplicable" {
-                        // Automatic suffix edits can only add or remove a separator.
-                        let original = literal.text().iter().copied().filter(|&b| b != b'_');
-                        assert!(original.eq(replacement.bytes().filter(|&b| b != b'_')));
-                    }
-                }
-            });
         }
     }
     match rules.check(&tree, Limits::default()) {

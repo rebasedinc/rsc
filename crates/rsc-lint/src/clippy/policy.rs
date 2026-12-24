@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
-use rsc_syntax::{Kind, NodeKind, SyntaxNode, SyntaxTree, list_member};
+use rsc_syntax::{NodeKind, SyntaxNode, SyntaxTree, list_member};
 
 use crate::{
     CheckError, Finding, Level,
@@ -85,29 +85,6 @@ impl<'a> RulePolicy<'a> {
         self
     }
 
-    /// Detect a conflict with appending `-A` for this rule in a comparison.
-    /// Use the original project policy on each source file. One conflict keeps the complete driver result.
-    /// A source level can restore the rule. The driver must also resolve expectations, even without a finding.
-    /// An absent conflict cannot certify completeness of the host's inputs or authorize a rule transfer.
-    pub fn blocks_suppression(&self, source: &SourcePolicy<'_>) -> bool {
-        self.force_warn
-            || self.direct.1 == Decision::Level(Level::Forbid)
-            || self.targets().any(|target| {
-                source
-                    .levels
-                    .get(&target)
-                    .is_some_and(|entries| entries.iter().any(|s| s.action != Decision::Level(Level::Allow)))
-            })
-            || source.levels.get(&LintTarget::Warnings).is_some_and(|entries| {
-                // The first promoted warning carries the group location. Removing it moves the note to another rule.
-                entries.iter().any(|s| match s.action {
-                    Decision::Expect(_) => true,
-                    Decision::Level(Level::Deny | Level::Forbid) => self.direct.1 == Decision::Level(Level::Warn),
-                    Decision::Level(Level::Allow | Level::Warn) => false,
-                })
-            })
-    }
-
     /// Select a declaration or candidate in this module. Reuse the result for each site in a child file.
     /// Return `None` for a position outside the file.
     pub fn at(&self, source: &SourcePolicy<'_>, module: usize, at: usize) -> Option<Self> {
@@ -117,19 +94,6 @@ impl<'a> RulePolicy<'a> {
     /// Resolve a package check at the crate root. Ignore attributes on the first item.
     pub fn crate_level(&self, source: &SourcePolicy<'_>, module: usize) -> (Option<usize>, Decision) {
         self.clone().select(source, module, None).decision()
-    }
-
-    /// Resolve a package check without a build. Only inner attributes on the file can affect the result.
-    /// Return `None` when a crate condition needs compiler input or a directive lowers a forbidden level.
-    ///
-    /// # Errors
-    /// Returns a blocking syntax error or a work limit.
-    pub fn unconditional_crate_level(
-        &self,
-        tree: &SyntaxTree<'_>,
-        work: usize,
-    ) -> Result<Option<CrateLevel>, CheckError<'static>> {
-        Ok(CratePolicy::read(tree, work, |_| None)?.and_then(|policy| policy.level(self)))
     }
 
     fn targets(&self) -> impl Iterator<Item = LintTarget<'a>> + use<'a> {
@@ -469,41 +433,6 @@ fn missing_reason(allow: bool) -> &'static str {
     } else {
         "`expect` attribute without specifying a reason"
     }
-}
-
-/// Check one compiler-selected outer `allow` or `expect` inside a macro argument.
-/// The argument retains its original source context. The grammar keeps it in a token tree.
-/// Supply the complete attribute and name ranges and the compiler's reason flag for this revision.
-///
-/// # Errors
-/// Return the attribute range when the original tokens do not match the supplied site.
-pub fn attribute_argument(
-    tree: &SyntaxTree<'_>,
-    range: Range<usize>,
-    name: Range<usize>,
-    has_reason: bool,
-) -> Result<impl Iterator<Item = AttributeMatch> + use<>, Range<usize>> {
-    let source = tree.source();
-    let Some(bytes) = source.get(range.clone()) else {
-        return Err(range);
-    };
-    if !bytes.starts_with(b"#[")
-        || !bytes.ends_with(b"]")
-        || name.start < range.start + 2
-        || name.end >= range.end
-        || !matches!(tree.token_kind(&name), Some(Kind::Ident | Kind::Keyword))
-    {
-        return Err(range);
-    }
-    let allow = match &source[name.clone()] {
-        b"allow" => true,
-        b"expect" => false,
-        _ => return Err(range),
-    };
-    Ok(Marker::authored(range, allow, Some(name.start), has_reason)
-        .filter(|_| spells_name(bytes, &source[name]))
-        .into_iter()
-        .flat_map(|m| m.matches()))
 }
 
 /// Scoped source levels for the candidate rules. Reuse the index across findings on the same revision.

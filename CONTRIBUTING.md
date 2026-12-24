@@ -80,7 +80,7 @@ Use the [pinned fixtures](xtask/src/compare.rs) and independent expected results
 | [Source](crates/rsc-lint/tests/fixtures/stock/spelling.rs) | Check [spelling](crates/rsc-lint/tests/fixtures/spelling.rs) and [structure](crates/rsc-lint/tests/fixtures/structure.rs) alone and together in Rust 2021 and 2024. Verify both ranges of a split bound and each part of a [replacement](docs/content/clippy.md#compare-a-group-of-source-rules). |
 | [Expansion](crates/rsc-lint/tests/clippy/expansion.rs) | Check forwarded items, generated modules, both suggestion spans, repeated input, directive offsets and incomplete evidence. |
 | [Methods](crates/rsc-lint/tests/fixtures/stock/methods.rs) | Verify [iterator origins](docs/content/clippy.md#string-and-iterator-calls), both findings on `skip(0).next()` and [binding notes](crates/rsc-lint/tests/fixtures/methods.rs). Identical calls to local methods must stay silent. |
-| [Resolved groups](crates/rsc-lint/tests/fixtures/batches.rs) | Supply [verified facts](crates/rsc-lint/tests/clippy/batches.rs) within the [comparison limits](docs/content/clippy.md#compare-resolved-expressions-and-types). Check `ref_as_ptr` without `borrow_as_ptr`. Check each byte order alone and all three together. |
+| [Container types](crates/rsc-lint/tests/fixtures/batches.rs) | Supply the [export and element size](crates/rsc-lint/tests/clippy/batches.rs) of each type. A boxed element at the size limit stays boxed. |
 | [Probe crates](crates/rsc-lint/tests/fixtures/probes) | Check whole crates through `verified::check_crate`. A native finding that the driver does not give fails the test. |
 
 Run `cargo xtask test -p rsc-analysis` for aliases, reference order, shadowing and stale revisions.

@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, ops::Range, path::MAIN_SEPARATOR};
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
 use super::{Change, Passes, SourceMatch};
-use crate::{attribute::trivia, clippy::visibility::restricted};
+use crate::attribute::trivia;
 
 pub(super) const BINDINGS: &str = "clippy::just_underscores_and_digits";
 pub(super) const STATIC_REFS: &str = "clippy::redundant_static_lifetimes";
@@ -134,18 +134,7 @@ impl Items {
             && vis.text() != b"pub"
             && !associated
         {
-            restricted(vis, |m| {
-                let mut hit = SourceMatch::new(m.rule, m.range, m.message);
-                if let Some((_, text)) = m.suggestion {
-                    hit = hit.advice(if m.rule == "clippy::pub_with_shorthand" {
-                        "add it"
-                    } else {
-                        "remove it"
-                    });
-                    hit.change = Change::Replace(text);
-                }
-                emit(hit);
-            });
+            restricted(vis, emit);
         }
         if run.fields && &bytes[keyword] == b"struct" {
             fields(item, start, emit);
@@ -196,6 +185,61 @@ impl Items {
         emit(SourceMatch::new("clippy::inline_modules", start..item.range().end, "inline module found")
             .advice(format!("move the contents of the module to `{path}.rs` or `{path}{MAIN_SEPARATOR}mod.rs`, and replace this with `{declaration};`")));
         Body::Module(parent)
+    }
+}
+
+// One form can give the redundancy rule and a spelling preference. A comment in the form blocks the edit.
+fn restricted<'a>(vis: SyntaxNode<'a>, emit: &mut impl FnMut(SourceMatch<'a>)) {
+    let mut comment = false;
+    let words = vis
+        .tokens()
+        .filter(|(kind, _)| {
+            comment |= matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_));
+            !trivia(*kind)
+        })
+        .map(|(_, range)| &vis.source()[range])
+        .collect::<Vec<_>>();
+    let (long, scope) = match words[..] {
+        [b"pub", b"(", b"in", scope, b")"] => (true, scope),
+        [b"pub", b"(", scope, b")"] => (false, scope),
+        _ => return,
+    };
+    let (short_form, long_form) = match scope {
+        b"self" => ("pub(self)", "pub(in self)"),
+        b"super" => ("pub(super)", "pub(in super)"),
+        b"crate" => ("pub(crate)", "pub(in crate)"),
+        _ => return,
+    };
+    let mut report = |rule, message, advice, text| {
+        let mut hit = SourceMatch::new(rule, vis.range(), message);
+        if !comment {
+            hit = hit.advice(advice);
+            hit.change = Change::Replace(text);
+        }
+        emit(hit);
+    };
+    if scope == b"self" {
+        let message = if long {
+            "unnecessary `pub(in self)`"
+        } else {
+            "unnecessary `pub(self)`"
+        };
+        report("clippy::needless_pub_self", message, "remove it", "");
+    }
+    if long {
+        report(
+            "clippy::pub_without_shorthand",
+            "usage of `pub` with `in`",
+            "remove it",
+            short_form,
+        );
+    } else {
+        report(
+            "clippy::pub_with_shorthand",
+            "usage of `pub` without `in`",
+            "add it",
+            long_form,
+        );
     }
 }
 

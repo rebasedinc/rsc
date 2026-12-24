@@ -33,10 +33,9 @@ fn feature_driver_policy() {
             level
         });
         let keys = ["_support", "no-", "no_é-support", "with-x-support", "without-std"];
-        let hits = workspace_features(keys.into_iter(), negative, redundant)
+        workspace_features(keys.into_iter(), negative, redundant)
             .map(|hit| (hit.rule, hit.level, hit.suggested))
-            .collect::<Vec<_>>();
-        (hits, rules.map(|rule| rule.blocks_suppression(&source)))
+            .collect::<Vec<_>>()
     };
     let warnings = vec![
         (N, Warn, "é-support"),
@@ -47,14 +46,11 @@ fn feature_driver_policy() {
     let deny = "#![deny(clippy::negative_feature_names)]";
     let group = "#![allow(clippy::cargo)]";
     let restore = "#![warn(clippy::negative_feature_names, clippy::redundant_feature_names)]";
-    assert_eq!(check("", Warn, Forbid, None, false).0, warnings);
-    assert_eq!(check(deny, Warn, Forbid, None, false).0[0], (N, Deny, "é-support"));
-    assert_eq!(check(deny, Warn, Warn, None, false).0, warnings);
-    assert_eq!(check(group, Warn, Forbid, None, false), (vec![], [false; 2]));
-    assert_eq!(
-        check(group, Warn, Forbid, Some(N), false),
-        (vec![(N, Warn, "é-support")], [true, false])
-    );
+    assert_eq!(check("", Warn, Forbid, None, false), warnings);
+    assert_eq!(check(deny, Warn, Forbid, None, false)[0], (N, Deny, "é-support"));
+    assert_eq!(check(deny, Warn, Warn, None, false), warnings);
+    assert_eq!(check(group, Warn, Forbid, None, false), []);
+    assert_eq!(check(group, Warn, Forbid, Some(N), false), [(N, Warn, "é-support")]);
     assert_eq!(
         check(
             "#![cfg_attr(any(), allow(clippy::redundant_feature_names))]",
@@ -62,8 +58,7 @@ fn feature_driver_policy() {
             Forbid,
             None,
             false
-        )
-        .0,
+        ),
         warnings
     );
     assert_eq!(
@@ -73,12 +68,11 @@ fn feature_driver_policy() {
             Forbid,
             None,
             true
-        )
-        .0,
+        ),
         warnings[..1]
     );
-    assert_eq!(check("", Allow, Forbid, None, false), (vec![], [false; 2]));
-    assert_eq!(check(restore, Allow, Forbid, None, false), (warnings, [true; 2]));
+    assert_eq!(check("", Allow, Forbid, None, false), []);
+    assert_eq!(check(restore, Allow, Forbid, None, false), warnings);
 }
 
 const OFF: CargoChecks = CargoChecks {

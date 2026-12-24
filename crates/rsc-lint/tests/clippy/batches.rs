@@ -1,6 +1,6 @@
 //! Independent facts from the declarations in each fixture. No compiler output enters the native predicates.
 
-use rsc_lint::clippy::{SourceMatch, casts, conversions, macros, types};
+use rsc_lint::clippy::{SourceMatch, types};
 use rsc_syntax::{Edition, NodeKind as N, SyntaxNode};
 
 use super::{batches, source_finding, spelling::Finding};
@@ -16,132 +16,6 @@ fn compare(source: &str, expected: &[Finding], collect: impl Fn(SyntaxNode<'_>) 
 
 fn text(node: SyntaxNode<'_>) -> &str {
     str::from_utf8(node.text()).expect("UTF-8 fixture")
-}
-
-fn cast_inputs(node: SyntaxNode<'_>) -> (casts::Operand<'_>, &str) {
-    use casts::Operand::{Constructor, Extremum, Function, Nan, Value, Variant};
-    let input = text(node.child_nodes().next().expect("operand"));
-    let operand = match input {
-        "s" | "s.abs()" => Value("i32"),
-        "t" => Value("u32"),
-        "b" | "a" => Value("u8"),
-        "d" => Value("f64"),
-        "f32::NAN" => Nan("f32"),
-        "'A'" | "'B'" => Value("char"),
-        "0" => Value("i32"),
-        "r" | "&n" => Value("&u8"),
-        "p" | "bytes.as_ptr()" => Value("*const u8"),
-        "q" => Value("*const u32"),
-        "wide" => Value("*const [u32]"),
-        "item" | "f" => Function,
-        "Data::Item" => Constructor,
-        "u16::max" => Extremum("u16"),
-        "Code::Low" => Variant(255),
-        "Code::High" => Variant(256),
-        "std::slice::from_raw_parts(p, len)" => Value("&[u8]"),
-        other => return (Value(other), ""),
-    };
-    let target = match text(node.child_nodes().nth(2).expect("target")) {
-        "_" => "u32",
-        "*const _" => "*const u8",
-        explicit => explicit,
-    };
-    (operand, target)
-}
-
-fn cast_body(root: SyntaxNode<'_>, selected: impl Fn(&'static str) -> bool) -> Vec<SourceMatch<'static>> {
-    let mut out = Vec::new();
-    for item in root.child_nodes().filter(|n| n.kind() == N::Item) {
-        // The body pass examines all uses of each local before the expression pass.
-        for statement in item
-            .descendants()
-            .filter(|n| n.kind() == N::Statement && n.text().starts_with(b"let ") && !n.text().starts_with(b"let _"))
-        {
-            let ty = statement
-                .child_nodes()
-                .find(|n| n.kind() == N::Type)
-                .expect("binding type");
-            let hit = if statement.text().starts_with(b"let a:") {
-                casts::binding(ty, 7, &[Some("i32")])
-            } else {
-                casts::binding(ty, 8, &[None, Some("i32")])
-            };
-            out.extend(hit.filter(|m| selected(m.rule)));
-        }
-        for node in item.descendants() {
-            let inputs = if node.kind() == N::Binary {
-                cast_inputs(node)
-            } else if rsc_analysis::method_name(node) == Some("cast") {
-                (casts::Operand::Value("*const u8"), "*const u32")
-            } else {
-                continue;
-            };
-            out.extend(casts::check(node, inputs.0, inputs.1, 64, &selected).expect("cast facts"));
-        }
-    }
-    out
-}
-
-/// Preserve independent cast warnings, width boundaries and the binding pass. A second use can invalidate the edit.
-/// Disabling the borrow warning restores a reference warning on the same expression.
-#[test]
-fn casts() {
-    let expected = batches::casts(true);
-    compare(batches::CASTS, &expected, |root| cast_body(root, |_| true));
-    let mut only: Vec<_> = expected
-        .into_iter()
-        .filter(|m| m.rule == "clippy::ref_as_ptr")
-        .collect();
-    let start = batches::CASTS.find("&n as *const u8").expect("borrow");
-    let span = start..start + "&n as *const u8".len();
-    only.insert(
-        1,
-        Finding {
-            rule: "clippy::ref_as_ptr",
-            range: span.clone(),
-            message: "reference as raw pointer".into(),
-            advice: None,
-            related: None,
-            edits: vec![(span, "MachineApplicable", "std::ptr::from_ref::<u8>(&n)".into())],
-        },
-    );
-    compare(batches::CASTS, &only, |root| {
-        cast_body(root, |rule| rule == "clippy::ref_as_ptr")
-    });
-}
-
-/// A type annotation, compatible element layout or lazy closure must not produce the corresponding transmute warning.
-/// A null reference must retain both warnings without suggesting an unchecked dereference.
-#[test]
-fn conversions() {
-    use conversions::Layout::{RustStruct, Scalar, Unsigned, Vector};
-    compare(batches::CONVERSIONS, &batches::conversions(true), |root| {
-        let mut out = Vec::new();
-        for parent in root.descendants() {
-            for call in parent
-                .child_nodes()
-                .filter(|n| n.kind() == N::Postfix && n.text().starts_with(b"transmute"))
-            {
-                let path = call.child_nodes().next().expect("callee");
-                let (from, to) = if let Some(params) = path.child_nodes().next() {
-                    let mut types = params.child_nodes().map(text);
-                    let from = types.next().expect("source");
-                    let to = types.next().expect("target");
-                    (from, if to == "NonZeroU32" { "NonZero<u32>" } else { to })
-                } else {
-                    ("u32", "i32")
-                };
-                let layout = match (from, to) {
-                    ("Vec<u8>", "Vec<u32>") => Vector((1, 1), (4, 4)),
-                    ("Pair", "u32") => RustStruct(2),
-                    ("u8", "Bit") => Unsigned(255, 1),
-                    _ => Scalar,
-                };
-                out.extend(conversions::check(call, parent, from, to, layout).expect("transmute facts"));
-            }
-        }
-        out
-    });
 }
 
 /// Keep private and exported types distinct. A vector at the size threshold must keep its boxes.
@@ -168,19 +42,6 @@ fn types() {
             }
             if item.child_nodes().any(|n| n.kind() == N::Block) {
                 out.extend(limits.signature(item, exported).expect("function"));
-            }
-            for call in item
-                .descendants()
-                .filter(|n| n.kind() == N::Postfix && n.text().starts_with(b"Mutex::new("))
-            {
-                let value = call.child_nodes().nth(1).expect("initial value");
-                let ty = match text(value) {
-                    "false" => "bool",
-                    "0usize" => "usize",
-                    "0i32" => "i32",
-                    _ => "String",
-                };
-                out.extend(types::mutex(call, ty).expect("mutex"));
             }
         }
         out
@@ -228,63 +89,6 @@ fn type_uses() {
     );
 }
 
-/// Keep every multipart edit in the original file. A shadowed macro, a message or an embedded newline changes the result.
-#[test]
-fn macros() {
-    compare(batches::MACROS, &batches::macros(true), |root| {
-        let local = batches::MACROS.find("macro_rules! todo").expect("shadow");
-        root.descendants()
-            .filter(|n| n.kind() == N::Expression)
-            .flat_map(|node| macros::check(node, node.range().start < local).expect("standard macro"))
-            .collect()
-    });
-}
-
-/// A whole-expression proposal must retain an intervening comment. Suppressing the warning would hide the defect.
-#[test]
-fn comments() {
-    let source = "fn f(n:u8){ let _ = n /*unit*/ as u16; dbg!(/*trace*/n); }";
-    let expected = [
-        (
-            "n /*unit*/ as u16",
-            "clippy::cast_lossless",
-            "casts from `u8` to `u16` can be expressed infallibly using `From`",
-        ),
-        (
-            "dbg!(/*trace*/n)",
-            "clippy::dbg_macro",
-            "the `dbg!` macro is intended as a debugging tool",
-        ),
-    ]
-    .map(|(part, rule, message)| {
-        let start = source.find(part).expect("expression");
-        Finding {
-            rule,
-            range: start..start + part.len(),
-            message: message.into(),
-            advice: None,
-            related: None,
-            edits: vec![],
-        }
-    });
-    compare(source, &expected, |root| {
-        let mut out = Vec::new();
-        for node in root.descendants() {
-            match node.kind() {
-                N::Binary => out.extend(
-                    casts::check(node, casts::Operand::Value("u8"), "u16", 64, |rule| {
-                        rule == "clippy::cast_lossless"
-                    })
-                    .expect("cast"),
-                ),
-                N::Expression => out.extend(macros::check(node, true).expect("debug expression")),
-                _ => {}
-            }
-        }
-        out
-    });
-}
-
 /// A package limit can change independently of syntax. Equality must not trigger either threshold warning.
 #[test]
 fn limits() {
@@ -326,30 +130,4 @@ fn limits() {
         ),
         Some(("clippy::type_complexity", 9..21))
     );
-}
-
-/// Equal element layouts must stay silent. A parent from another file must not supply annotation or guard facts.
-#[test]
-fn layouts() {
-    use conversions::Layout::Vector;
-    let bytes = b"fn f(v:Vec<u8>){unsafe {let _ = transmute::<Vec<u8>, Vec<i8>>(v);}}";
-    let tree = rsc_syntax::parse(bytes, Edition::E2024);
-    let copy = bytes.to_vec();
-    let other = rsc_syntax::parse(&copy, Edition::E2024);
-    let call = tree
-        .root()
-        .descendants()
-        .find(|n| n.kind() == N::Postfix)
-        .expect("call");
-    for (file, same) in [(&tree, true), (&other, false)] {
-        assert_eq!(file.diagnostics(), &[]);
-        let parent = file
-            .root()
-            .descendants()
-            .find(|n| n.kind() == N::Statement && n.text().starts_with(b"let "))
-            .expect("binding");
-        let actual = conversions::check(call, parent, "Vec<u8>", "Vec<i8>", Vector((1, 1), (1, 1)))
-            .map(|hits| hits.into_iter().map(source_finding).collect::<Vec<_>>());
-        assert_eq!(actual, if same { Ok(vec![]) } else { Err(call.range()) });
-    }
 }

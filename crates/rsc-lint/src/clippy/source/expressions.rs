@@ -2,13 +2,10 @@
 
 use rsc_syntax::{Base, Edition, Element, Kind, Literal, LiteralExpr, NodeKind as N, SyntaxNode};
 
-use super::{Change, MACHINE, Passes, SourceMatch, preserve_comments, text};
+use super::{Change, MACHINE, Passes, SourceMatch, text};
 use crate::{
     attribute::trivia,
-    clippy::{
-        BinaryOperator, FormattingMatch, IDENTITY_OP, IntegerOperand, PrecedenceMatch, PrimitiveOrder, RetainedOperand,
-        binary, double_comparisons, formatting, identity_op, integer_checks, precedence,
-    },
+    clippy::{FormattingMatch, PrecedenceMatch, binary, formatting, precedence},
 };
 
 pub(super) const SHORTHAND: &str = "clippy::redundant_field_names";
@@ -19,84 +16,12 @@ pub(super) const OFFSET: &str = "clippy::int_plus_one";
 pub(super) const RANGE: &str = "clippy::almost_complete_range";
 pub(super) const UNIT: &str = "clippy::unused_unit";
 
-fn authored(op: SyntaxNode<'_>) -> BinaryOperator<'_> {
-    BinaryOperator {
-        text: op.text(),
-        expanded: false,
-    }
-}
-
 // The caller has verified the parameter type. Keep its raw spelling and exclude compound expressions.
 fn parameter(node: SyntaxNode<'_>) -> Option<&str> {
     match node.single_token()? {
         Kind::Ident | Kind::RawIdent => text(node).ok(),
         _ => None,
     }
-}
-
-/// Compare a direct primitive operation on independently typed parameters and integer literals.
-/// Verify the operand facts against this expression. Exclude adjustments, overloads, expansions and inferred bindings.
-/// Use `integer_checks` separately for operations in expansions.
-pub fn integer<T>(node: SyntaxNode<'_>, left: IntegerOperand<T>, right: IntegerOperand<T>) -> Vec<SourceMatch<'static>>
-where
-    T: Copy + Ord + From<bool> + std::ops::Not<Output = T> + std::ops::Sub<Output = T>,
-{
-    let mut hits = Vec::new();
-    let Some([a, op, b]) = binary(node) else { return hits };
-    let value = |x| {
-        if let IntegerOperand::Literal(v) = x {
-            Some(v)
-        } else {
-            None
-        }
-    };
-    let op = authored(op);
-    if let Some(keep) = identity_op(op, value(left), value(right)) {
-        let mut hit = SourceMatch::new(IDENTITY_OP, node.range(), keep.to_string());
-        let (operand, removed) = if keep == RetainedOperand::Left { (a, b) } else { (b, a) };
-        if removed.kind() == N::Literal
-            && let Some(name) = parameter(operand)
-        {
-            hit = hit.replace(MACHINE, name.to_owned());
-        }
-        hits.push(hit);
-    }
-    for (rule, message) in integer_checks(op, left, right) {
-        let mut hit = SourceMatch::new(rule, node.range(), message);
-        if rule == "clippy::integer_division" {
-            hit = hit.advice("division of integers may cause loss of precision. consider using floats");
-        }
-        hits.push(hit);
-    }
-    preserve_comments(node, &mut hits);
-    hits
-}
-
-/// Compare two direct comparisons of stable primitive parameters. Supply the resolved keys in source order.
-/// Exclude expansions, adjustments, effects and overloaded operators. Include unordered pairs for floats.
-pub fn comparisons<K: Eq>(
-    node: SyntaxNode<'_>,
-    order: PrimitiveOrder,
-    first: [K; 2],
-    second: [K; 2],
-) -> Option<SourceMatch<'static>> {
-    let [a, join, b] = binary(node)?;
-    let [x, one, y] = binary(a)?;
-    let [u, two, v] = binary(b)?;
-    let relation = double_comparisons(order, authored(join), (authored(one), first), (authored(two), second))?;
-    let mut hit = SourceMatch::new(
-        "clippy::double_comparisons",
-        node.range(),
-        "this binary expression can be simplified",
-    );
-    if x.text() == u.text()
-        && y.text() == v.text()
-        && let (Some(left), Some(right)) = (parameter(x), parameter(y))
-    {
-        hit = hit.replace(MACHINE, format!("{left} {relation} {right}"));
-    }
-    preserve_comments(node, std::slice::from_mut(&mut hit));
-    Some(hit)
 }
 
 pub(super) fn visit<'a>(node: SyntaxNode<'a>, run: &Passes, mut emit: impl FnMut(SourceMatch<'a>)) {
@@ -796,7 +721,6 @@ pub fn expanded_identity(
         {
             return Err(E::Binding);
         }
-        let retained = identity_op(authored(op), None, Some(0i128)).ok_or(E::Binding)?;
         if !local.value {
             refusal.get_or_insert(Refusal::Context);
         }
@@ -806,9 +730,9 @@ pub fn expanded_identity(
         }
         bindings.push(local.binding);
         checks.push((local.local, local.ty, plus.span.range.start, zero.span.range.start));
-        keep = Some((copy.span.range.end, retained));
+        keep = Some(copy.span.range.end);
     }
-    let (end, retained) = keep.ok_or(E::Origin)?;
+    let end = keep.ok_or(E::Origin)?;
     let level = level.ok_or(E::Policy)?;
     if level == crate::Level::Allow {
         return Ok(None);
@@ -830,7 +754,7 @@ pub fn expanded_identity(
     if source.windows(2).any(|pair| matches!(pair, b"//" | b"/*")) {
         refusal.get_or_insert(Refusal::Comment);
     }
-    let mut finding = SourceMatch::new(IDENTITY_OP, range.clone(), retained.to_string());
+    let mut finding = SourceMatch::new("clippy::identity_op", range.clone(), "this operation has no effect");
     if refusal.is_none() {
         let mut bytes = current.to_vec();
         bytes.drain(end..range.end);

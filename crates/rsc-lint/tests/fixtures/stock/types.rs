@@ -34,9 +34,3 @@ pub struct Exported {
     pub nested: Option<Option<u32>>,
 }
 fn private(o: &Option<u8>) {}
-fn locks() {
-    let _flag = Mutex::new(false);
-    let _total = Mutex::new(0usize);
-    let _index = Mutex::new(0i32);
-    let _name = Mutex::new(String::new());
-}

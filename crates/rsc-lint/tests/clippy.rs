@@ -5,6 +5,8 @@ use rsc_lint::{
     clippy::{NumericOptions, feature_names},
 };
 
+const IDENTITY_OP: &str = "clippy::identity_op";
+
 /// A prefix and suffix produce separate findings. Dropping one hides a second policy violation.
 /// Keep the complete name for navigation and the original UTF-8 bytes in each suggestion.
 #[test]
@@ -79,59 +81,11 @@ fn feature_policy() {
     );
 }
 
-/// A list replaces the default names unless it contains the extension marker.
-/// Clippy checks authored macro arguments. Using a normalized name would also flag raw identifiers and names from expansions.
-#[test]
-fn binding_names() {
-    use rsc_lint::clippy::disallowed_name;
-    let mut names = std::collections::BTreeSet::from(["probe", "β"]);
-    assert_eq!(
-        disallowed_name("foo", false, None).unwrap().to_string(),
-        "use of a disallowed/placeholder name `foo`"
-    );
-    assert!(disallowed_name("foo", true, None).is_none());
-    assert!(disallowed_name("foo", false, Some(&names)).is_none());
-    assert!(disallowed_name("β", false, Some(&names)).is_some());
-    names.insert("..");
-    assert!(disallowed_name("quux", false, Some(&names)).is_some());
-    assert!(disallowed_name("probe", false, Some(&names)).is_some());
-    assert!(disallowed_name("bar", false, Some(&names)).is_none());
-    names.insert("r#baz");
-    assert!(disallowed_name("r#baz", false, Some(&names)).is_none());
-}
-
-/// The integer width controls a mask. Reversing the operands can change a no-op into a real calculation.
-/// A signed remainder comparison must also work at the minimum integer.
-#[test]
-fn integer_operations() {
-    use rsc_lint::clippy::identity_op;
-    let tree = rsc_syntax::parse(
-        b"fn f(){ x & y; x << y; x >> y; x - y; x % y; }",
-        rsc_syntax::Edition::E2024,
-    );
-    let [mask, left, right, sub, rem] = tree.root().operators().collect::<Vec<_>>().try_into().unwrap();
-    assert_eq!(
-        identity_op(mask.into(), None, Some(255u8)),
-        Some(rsc_lint::clippy::RetainedOperand::Left)
-    );
-    assert!(identity_op(mask.into(), None, Some(255u16)).is_none());
-    assert!(identity_op(mask.into(), Some(-1i32), None).is_some());
-    assert!(identity_op(left.into(), Some(1), Some(0)).is_none());
-    assert!(identity_op(left.into(), None, Some(0)).is_some());
-    assert!(identity_op(right.into(), Some(1), Some(0)).is_some());
-    assert!(identity_op(sub.into(), None, Some(0)).is_some());
-    assert!(identity_op(sub.into(), Some(0), None).is_none());
-    assert!(identity_op(rem.into(), Some(i128::MAX), Some(i128::MIN)).is_some());
-    assert!(identity_op(rem.into(), Some(i128::MIN), Some(i128::MAX)).is_none());
-    assert!(identity_op(rem.into(), Some(-1), Some(-3)).is_some());
-    assert!(identity_op(rem.into(), Some(0u128), Some(0u128)).is_none());
-}
-
 /// A scope must end at its owner. The latest rule or group on that owner wins.
 /// An expectation must keep its original span after a UTF-8 edit and undo.
 #[test]
 fn scoped_policy() {
-    use rsc_lint::clippy::{Decision, IDENTITY_OP, SourcePolicy};
+    use rsc_lint::clippy::{Decision, SourcePolicy};
     use rsc_syntax::{Edition, ParseRevision};
     let src = r#"#![deny(warnings)]
 #[allow(clippy::complexity)] mod local {
@@ -305,7 +259,7 @@ fn publication_policy() {
 /// A nested override must not outlive its statement or hide the following arm.
 #[test]
 fn member_policy() {
-    use rsc_lint::clippy::{Decision, IDENTITY_OP, SourcePolicy};
+    use rsc_lint::clippy::{Decision, SourcePolicy};
     let src = br#"fn f(v:i32) {
         let p = Point { #[allow(clippy::identity_op)] x: v + 0, y: v + 0 };
         call(#[allow(clippy::identity_op)] (v + 0), v + 0);
@@ -336,40 +290,18 @@ fn member_policy() {
 /// An inert workspace expectation must leave all three Clippy levels intact.
 #[test]
 fn stock_controls() {
-    use rsc_lint::clippy::{
-        DISALLOWED_NAMES, Decision, EQ_OP, IDENTITY_OP, SourcePolicy, disallowed_name, eq_op, identity_op,
-    };
+    use rsc_lint::clippy::{Decision, SourcePolicy};
     let src = include_str!("fixtures/stock/suppressions.rs");
     let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2021);
     let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
-    let name = "configuration_probe";
-    let config = std::collections::BTreeSet::from([name]);
-    assert!(disallowed_name(name, false, None).is_none());
-    assert!(disallowed_name(name, false, Some(&config)).is_some());
-    let at = src.find("configuration_probe: i32").unwrap();
-    assert_eq!(policy.at(at, DISALLOWED_NAMES, &[], Deny), Some(Decision::Level(Deny)));
-    let compare = tree.root().operators().find(|op| op.text() == b"==").unwrap();
-    assert_eq!(
-        policy.at(compare.range().start, EQ_OP, &[], Deny),
-        Some(Decision::Level(Deny))
-    );
-    assert_eq!(
-        eq_op(compare.into(), Some(at), Some(at)).unwrap().to_string(),
-        "equal expressions as operands to `==`"
-    );
-    assert!(eq_op(compare.into(), Some(at), Some(at + 1)).is_none());
-    assert!(eq_op::<usize>(compare.into(), None, None).is_none());
-    let plus = tree.root().operators().find(|op| op.text() == b"+").unwrap();
-    assert!(eq_op(plus.into(), Some(at), Some(at)).is_none());
-    assert_eq!(plus.range().start, src.find("+ 0").unwrap());
-    assert_eq!(
-        policy.at(plus.range().start, IDENTITY_OP, &[], Deny),
-        Some(Decision::Level(Deny))
-    );
-    assert_eq!(
-        identity_op(plus.into(), None, Some(0i32)).unwrap().to_string(),
-        "this operation has no effect"
-    );
+    for (rule, site) in [
+        ("clippy::disallowed_names", "configuration_probe: i32"),
+        ("clippy::eq_op", "== configuration_probe"),
+        (IDENTITY_OP, "+ 0"),
+    ] {
+        let at = src.find(site).unwrap();
+        assert_eq!(policy.at(at, rule, &[], Deny), Some(Decision::Level(Deny)), "{rule}");
+    }
 }
 
 #[path = "clippy/cargo.rs"]
@@ -642,86 +574,7 @@ fn compare_methods(edition: rsc_syntax::Edition) {
             ),
         ]
     );
-    let function = tree.root().child_nodes().last().expect("operand fixture");
-    compare_operands(function, &mut got);
     assert_eq!(got, methods::expected(true));
-}
-
-// These are the resolved inputs for the last function only. Each parameter has one binding and no shadow.
-// x, y and foo are u32. a and b are f32. All three casts have a four-byte alignment.
-fn compare_operands(function: rsc_syntax::SyntaxNode<'_>, out: &mut Vec<spelling::Finding>) {
-    use rsc_lint::clippy::{
-        BinaryOperator, DISALLOWED_NAMES, EQ_OP,
-        IntegerOperand::{Literal, Other},
-        PrimitiveOrder::{Float, Total},
-        casts, disallowed_name, eq_op, expressions,
-    };
-    use rsc_syntax::{NodeKind as N, SyntaxNode};
-    let mut emit = |node: SyntaxNode<'_>, rule, message| {
-        out.push(spelling::Finding {
-            rule,
-            range: node.range(),
-            message,
-            edits: vec![],
-            advice: None,
-            related: None,
-        })
-    };
-    let names = std::collections::BTreeSet::from(["configuration_probe"]);
-    for param in function.child_nodes().filter(|n| n.kind() == N::Parameter) {
-        let name = param.child_nodes().next().expect("parameter pattern");
-        if let Some(hit) = disallowed_name(
-            str::from_utf8(name.text()).expect("parameter name"),
-            false,
-            Some(&names),
-        ) {
-            emit(name, DISALLOWED_NAMES, hit.to_string());
-        }
-    }
-    let mut expressions = function
-        .descendants()
-        .filter(|n| n.kind() == N::Statement)
-        .flat_map(|n| n.child_nodes().filter(|c| c.kind() == N::Binary));
-    let mut next = || expressions.next().expect("binary expression in the operand fixture");
-    fn parts(node: SyntaxNode<'_>) -> [SyntaxNode<'_>; 3] {
-        let mut children = node.child_nodes();
-        let parts = std::array::from_fn(|_| children.next().expect("operand or operator"));
-        assert!(children.next().is_none());
-        parts
-    }
-    fn op(node: SyntaxNode<'_>) -> BinaryOperator<'_> {
-        BinaryOperator {
-            text: node.text(),
-            expanded: false,
-        }
-    }
-    for keys in [[1, 1], [1, 2]] {
-        let node = next();
-        if let Some(hit) = eq_op(op(parts(node)[1]), Some(keys[0]), Some(keys[1])) {
-            emit(node, EQ_OP, hit.to_string());
-        }
-    }
-    for (left, right) in [
-        (Other, Literal(0u32)),
-        (Literal(0), Other),
-        (Other, Literal(1)),
-        (Literal(0), Other),
-        (Other, Literal(1)),
-        (Other, Literal(2)),
-    ] {
-        let node = next();
-        out.extend(expressions::integer(node, left, right).into_iter().map(source_finding));
-    }
-    assert_eq!(next().text(), b"a / b");
-    for (order, rhs) in [(Total, 2), (Float, 2), (Total, 3)] {
-        let node = next();
-        out.extend(expressions::comparisons(node, order, [1, 2], [1, rhs]).map(source_finding));
-    }
-    let alignment = std::num::NonZeroU64::new(4).expect("u32 alignment");
-    for address in [1, 4, 5] {
-        out.extend(casts::dangling(next(), address, alignment).map(source_finding));
-    }
-    assert!(expressions.next().is_none());
 }
 
 /// A closer trait can redirect only the replacement. Keep the original warning and refuse the edit.
@@ -908,14 +761,18 @@ fn numeric_options() {
     assert_eq!(tree.diagnostics(), &[]);
     let changes = |options| {
         let mut found = Vec::new();
-        for lit in tree.root().literals() {
-            rsc_lint::clippy::numeric_literal(lit, options, |m| {
-                let mut edits = m.suggestions();
-                let (mode, replacement) = edits.next().unwrap();
-                assert_eq!(mode, "MaybeIncorrect");
-                assert_eq!(edits.next(), None);
-                found.push((str::from_utf8(lit.text()).unwrap(), m.rule, replacement));
-            });
+        let mut checks = rsc_lint::clippy::SourceChecks::new(options, false, "");
+        for node in tree.root().descendants() {
+            checks.visit(
+                node,
+                |_, _| true,
+                |hit| {
+                    let rule = hit.rule;
+                    let [(range, mode, replacement)] = <[_; 1]>::try_from(hit.edits()).unwrap();
+                    assert_eq!(mode, "MaybeIncorrect");
+                    found.push((str::from_utf8(&source[range]).unwrap(), rule, replacement));
+                },
+            );
         }
         found
     };
@@ -951,38 +808,11 @@ fn numeric_options() {
     );
 }
 
-/// The numerator alone can erase division. A reference excludes plain integer division.
-/// A constant expression equal to one does not have the same remainder diagnostic as a literal.
-#[test]
-fn arithmetic_forms() {
-    use rsc_lint::clippy::{
-        IntegerOperand::{Constant, Literal, Negated, Other, Reference},
-        integer_checks,
-    };
-    let tree = rsc_syntax::parse(b"fn f(){ x / y; x % y; x & y; }", rsc_syntax::Edition::E2024);
-    let [div, rem, and] = tree.root().operators().collect::<Vec<_>>().try_into().unwrap();
-    let checks = |op: rsc_syntax::SyntaxOperator<'_>, l, r| {
-        integer_checks(op.into(), l, r)
-            .map(|(rule, _)| rule)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        checks(div, Literal(0), Other),
-        ["clippy::erasing_op", "clippy::integer_division"]
-    );
-    assert_eq!(checks(div, Other, Literal(0)), ["clippy::integer_division"]);
-    assert_eq!(checks(div, Constant(0), Reference), ["clippy::erasing_op"]);
-    assert_eq!(checks(and, Other, Constant(0)), ["clippy::erasing_op"]);
-    assert_eq!(checks(rem, Other, Literal(1)), ["clippy::modulo_one"]);
-    assert_eq!(checks(rem, Other, Negated(-1)), ["clippy::modulo_one"]);
-    assert!(checks(rem, Other, Constant(1)).is_empty());
-}
-
 /// A child can override a rule without resetting the parent's warnings group.
 /// Applying the group at the declaration loses the original rule and can assign an expectation to the wrong file.
 #[test]
 fn external_levels() {
-    use rsc_lint::clippy::{Decision, IDENTITY_OP, RulePolicy, SourcePolicy};
+    use rsc_lint::clippy::{Decision, RulePolicy, SourcePolicy};
     use rsc_syntax::{Edition::E2024, parse};
 
     let root = parse(b"#![deny(warnings)] #[expect(clippy::complexity)] mod inner;", E2024);
@@ -1011,7 +841,7 @@ fn external_levels() {
 /// The compiler disables warning output for `-A warnings`. A child can still raise a warning to an error.
 #[test]
 fn command_line_warnings() {
-    use rsc_lint::clippy::{Decision, IDENTITY_OP, RulePolicy, SourcePolicy};
+    use rsc_lint::clippy::{Decision, RulePolicy, SourcePolicy};
     use rsc_syntax::{Edition::E2024, parse};
 
     let tree = parse(b"#[warn(warnings)] fn first() {} #[deny(warnings)] fn last() {}", E2024);
@@ -1032,7 +862,7 @@ fn command_line_warnings() {
 /// A command-line cap lowers a source denial. A forced warning survives even a dependency cap and an expectation.
 #[test]
 fn driver_limits() {
-    use rsc_lint::clippy::{Decision, IDENTITY_OP, RulePolicy, SourcePolicy};
+    use rsc_lint::clippy::{Decision, RulePolicy, SourcePolicy};
     use rsc_syntax::{Edition::E2024, parse};
 
     let tree = parse(
@@ -1050,38 +880,6 @@ fn driver_limits() {
     assert_eq!(forced.decision(), (None, Decision::Level(Warn)));
     let quiet = RulePolicy::new(IDENTITY_OP, &[], Warn, Allow).with_limits(Warn, false);
     assert_eq!(quiet.crate_level(&file, 0), (None, Decision::Level(Allow)));
-}
-
-/// A macro argument can survive as a literal expression. A partial suffix or digits in a string must never supply an edit.
-#[test]
-fn numeric_arguments() {
-    use rsc_lint::clippy::numeric_token;
-    let src = r#"fn f() { let _ = vec![0u8; 4]; let _ = "0u8"; }"#;
-    let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2024);
-    let start = src.find("0u8").unwrap();
-    let quoted = src.rfind("0u8").unwrap();
-    let mut found = Vec::new();
-    let mut check = |range| {
-        numeric_token(&tree, range, false, NumericOptions::default(), |m| {
-            found.push((m.rule, m.suggestions().next()))
-        })
-    };
-    check(start..start + 3).unwrap();
-    for site in [
-        start..start + 1,
-        start..start + 4,
-        quoted..quoted + 3,
-        src.len()..usize::MAX,
-    ] {
-        assert_eq!(check(site.clone()), Err(site));
-    }
-    assert_eq!(
-        found,
-        [(
-            "clippy::unseparated_literal_suffix",
-            Some(("MachineApplicable", "0_u8".into()))
-        )]
-    );
 }
 
 /// A parent can deny warnings while a child restores them. Flattening the inherited levels mislabels one of these findings.
@@ -1131,103 +929,10 @@ fn inherited_attribute_levels() {
     assert!(AttributeMatch::expanded(&expansion, "warn", 5..24, false).is_none());
 }
 
-/// Macro arguments can contain active operators without grammatical operator nodes.
-/// A left identity keeps the right spelling even when both operands have the identity value.
-#[test]
-fn expanded_operators() {
-    use rsc_lint::clippy::{
-        BinaryOperator, IntegerOperand::*, RetainedOperand::Right, eq_op, identity_op, integer_checks,
-    };
-    let source = b"fn f() { consume!(0 + 0u32, 0 / n); }";
-    let tree = rsc_syntax::parse(source, rsc_syntax::Edition::E2024);
-    let plus = BinaryOperator {
-        text: &tree.source()[20..21],
-        expanded: false,
-    };
-    assert_eq!(identity_op(plus, Some(0u32), Some(0)), Some(Right));
-    assert_eq!(
-        identity_op(BinaryOperator { expanded: true, ..plus }, None, Some(0u32)),
-        None
-    );
-    let div = BinaryOperator {
-        text: &tree.source()[30..31],
-        expanded: true,
-    };
-    assert!(
-        eq_op(
-            BinaryOperator {
-                text: b"==",
-                expanded: true
-            },
-            Some(1),
-            Some(1)
-        )
-        .is_none()
-    );
-    assert_eq!(
-        integer_checks(div, Literal(0usize), Other).collect::<Vec<_>>(),
-        [("clippy::integer_division", "integer division")]
-    );
-}
-
-/// An active macro argument retains both authored findings. A quoted copy must never offer an edit.
-#[test]
-fn attribute_arguments() {
-    use rsc_lint::clippy::attribute_argument;
-    let src = br##"select!{#[allow(dead_code)] fn f() {}} const S: &str = "#[allow(dead_code)]";"##;
-    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2024);
-    let got = attribute_argument(&tree, 8..27, 10..15, false)
-        .unwrap()
-        .map(|m| (m.rule, m.suggestion(), m.range))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        got,
-        [
-            (
-                "clippy::allow_attributes",
-                Some(("MachineApplicable", "expect")),
-                10..15
-            ),
-            ("clippy::allow_attributes_without_reason", None, 8..27),
-        ]
-    );
-    let quoted = src.len() - 21;
-    let range = quoted..quoted + 19;
-    assert_eq!(
-        attribute_argument(&tree, range.clone(), quoted + 2..quoted + 7, false).err(),
-        Some(range)
-    );
-}
-
-/// Clippy skips grouping checks in a local expansion. The same token can still require a suffix edit.
-#[test]
-fn expanded_numbers() {
-    use rsc_lint::clippy::numeric_token;
-    let src = b"macro_rules! n { () => { 123456u32 } }";
-    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2024);
-    let mut found = Vec::new();
-    numeric_token(&tree, 25..34, true, NumericOptions::default(), |m| found.push(m.rule)).unwrap();
-    assert_eq!(found, ["clippy::unseparated_literal_suffix"]);
-}
-
-/// An assertion can compare a named constant with its value. Unknown arguments must never match each other.
-#[test]
-fn assertion_constants() {
-    use rsc_lint::clippy::eq_assertion;
-    let radix = f64::RADIX;
-    assert_eq!(
-        eq_assertion("assert_eq", Some(radix), Some(2)).unwrap().to_string(),
-        "identical args used in this `assert_eq!` macro call"
-    );
-    assert!(eq_assertion("assert_ne", Some(radix), Some(3)).is_none());
-    assert!(eq_assertion::<u32>("debug_assert_eq", None, None).is_none());
-    assert!(eq_assertion("matches", Some(2), Some(2)).is_none());
-}
-
 /// An unknown Clippy name must not silence an unrelated warning or lower a denied warning.
 #[test]
 fn warnings_keep_their_namespace() {
-    use rsc_lint::clippy::{Decision, IDENTITY_OP, SourcePolicy};
+    use rsc_lint::clippy::{Decision, SourcePolicy};
     use rsc_syntax::{Edition::E2024, parse};
 
     let source = b"#![deny(warnings)] #[allow(clippy::warnings)] fn f(x:i32)->i32{x+0}";
@@ -1301,68 +1006,13 @@ fn all_group() {
     );
 }
 
-/// Disabling a driver rule can leave a group diagnostic or break a warning expectation.
-/// A forced warning and a project prohibition survive even without source directives.
-/// Removing the first warning can move the location of a group denial to an unrelated diagnostic.
-#[test]
-fn driver_suppression() {
-    use rsc_lint::{
-        Level::Forbid,
-        clippy::{IDENTITY_OP, RulePolicy, SourcePolicy},
-    };
-    use rsc_syntax::{Edition::E2024, parse};
-
-    let blocked = |rule: &RulePolicy<'_>, src: &[u8]| {
-        let tree = parse(src, E2024);
-        let file = SourcePolicy::read(&tree, 1000, |_| false).unwrap();
-        rule.blocks_suppression(&file)
-    };
-    let policy = |level| RulePolicy::new(IDENTITY_OP, &["clippy::complexity"], level, Warn);
-    let quiet = b"#[allow(clippy::identity_op)] #[warn(clippy::style)] fn f() {}";
-    assert!(!blocked(&policy(Deny), quiet));
-    assert!(blocked(&policy(Forbid), quiet));
-    assert!(blocked(&policy(Warn).with_limits(Allow, true), quiet));
-    assert!(blocked(&policy(Allow), b"#![warn(clippy::complexity)]"));
-    assert!(blocked(&policy(Warn), b"#[expect(warnings)] fn g() {}"));
-    assert!(blocked(&policy(Deny), b"#[expect(clippy::identity_op)] fn h() {}"));
-    assert!(blocked(&policy(Warn), b"#![deny(warnings)]"));
-    assert!(blocked(&policy(Warn), b"#![forbid(warnings)]"));
-    assert!(!blocked(&policy(Allow), b"#![deny(warnings)]"));
-    assert!(!blocked(&policy(Warn), b"#![allow(warnings)]"));
-}
-
-/// A comparison with NaN can be neither less nor greater. Replacing the pair with inequality changes its result.
-/// A second comparison that reads another binding cannot share the first pair.
-#[test]
-fn unordered_comparisons() {
-    use rsc_lint::clippy::{
-        PrimitiveOrder::{Float, Total},
-        double_comparisons,
-    };
-    let tree = rsc_syntax::parse(b"fn f(){ a < b || a > b; a == b; }", rsc_syntax::Edition::E2024);
-    let [lt, or, gt, eq] = tree
-        .root()
-        .operators()
-        .map(Into::into)
-        .collect::<Vec<_>>()
-        .try_into()
-        .unwrap();
-    let pair = [1, 2];
-    assert_eq!(double_comparisons(Float, or, (lt, pair), (gt, pair)), None);
-    assert_eq!(double_comparisons(Total, or, (lt, pair), (gt, pair)), Some("!="));
-    assert_eq!(double_comparisons(Float, or, (eq, pair), (gt, pair)), Some(">="));
-    assert_eq!(double_comparisons(Total, or, (eq, pair), (gt, [1, 3])), None);
-}
-
-/// A pointer replacement must preserve the address, including an address below the alignment of its target.
-#[test]
-fn pointer_address() {
-    use rsc_lint::clippy::manual_dangling_ptr;
-    let align = std::num::NonZeroU64::new(4);
-    assert_eq!(manual_dangling_ptr(1, align, false), None);
-    assert_eq!(manual_dangling_ptr(4, align, false), Some("dangling"));
-    assert_eq!(manual_dangling_ptr(4, align, true), Some("dangling_mut"));
-    assert_eq!(manual_dangling_ptr(4, None, true), None);
+// The level of a package check that no build has read. Each condition of the crate is unknown.
+fn unconditional(
+    rule: &rsc_lint::clippy::RulePolicy<'_>,
+    tree: &rsc_syntax::SyntaxTree<'_>,
+) -> Option<rsc_lint::clippy::CrateLevel> {
+    let policy = rsc_lint::clippy::CratePolicy::read(tree, 512, |_| None).expect("bounded source")?;
+    policy.level(rule)
 }
 
 /// A build-free comparison cannot assume a crate condition or let the first item silence the whole crate.
@@ -1371,14 +1021,11 @@ fn package_directives_without_build() {
     use rsc_lint::clippy::{CrateLevel, Decision, LevelLimit, NEGATIVE_FEATURE_NAMES, RulePolicy};
     use rsc_syntax::{Edition::E2024, parse};
     let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Allow, Deny);
-    let decide = |bytes: &[u8]| rule.unconditional_crate_level(&parse(bytes, E2024), 512).unwrap();
+    let decide = |bytes: &[u8]| unconditional(&rule, &parse(bytes, E2024));
     // The cap changes the result. Clients still need the source that requested a denial.
     let case = parse(b"#![deny(clippy::cargo)]", E2024);
     assert_eq!(
-        rule.clone()
-            .with_limits(Warn, false)
-            .unconditional_crate_level(&case, 512)
-            .unwrap(),
+        unconditional(&rule.clone().with_limits(Warn, false), &case),
         Some(CrateLevel {
             limit: Some(LevelLimit::Cap),
             decision: Decision::Level(Warn),
@@ -1388,10 +1035,7 @@ fn package_directives_without_build() {
     // Unknown test mode changes a normal rule. It cannot silence a forced warning.
     let conditional = parse(b"#![cfg_attr(test, allow(clippy::cargo))]", E2024);
     assert_eq!(
-        rule.clone()
-            .with_limits(Allow, true)
-            .unconditional_crate_level(&conditional, 512)
-            .unwrap(),
+        unconditional(&rule.clone().with_limits(Allow, true), &conditional),
         Some(CrateLevel {
             limit: None,
             decision: Decision::Level(Warn),
@@ -1517,7 +1161,7 @@ fn forbidden_groups_and_rules() {
     use rsc_lint::clippy::{CrateLevel, Decision, NEGATIVE_FEATURE_NAMES, RulePolicy};
     use rsc_syntax::{Edition::E2024, parse};
     let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Warn, Warn);
-    let decide = |bytes: &[u8]| rule.unconditional_crate_level(&parse(bytes, E2024), 512).unwrap();
+    let decide = |bytes: &[u8]| unconditional(&rule, &parse(bytes, E2024));
     for (source, level, selector) in [
         (
             "#![forbid(clippy::cargo)]\n#![allow(clippy::negative_feature_names)]",
@@ -1562,7 +1206,7 @@ fn package_directives_keep_the_winning_limit() {
     let group = parse(b"#![warn(warnings)]", E2024);
     let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Warn, Deny);
     assert_eq!(
-        rule.unconditional_crate_level(&group, 512).unwrap(),
+        unconditional(&rule, &group),
         Some(CrateLevel {
             decision: Decision::Level(Warn),
             selector: Some(8..16),
@@ -1573,11 +1217,7 @@ fn package_directives_keep_the_winning_limit() {
     let silent = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Allow, Allow);
     for (cap, limit) in [(Warn, LevelLimit::Warnings), (Allow, LevelLimit::Cap)] {
         assert_eq!(
-            silent
-                .clone()
-                .with_limits(cap, false)
-                .unconditional_crate_level(&denial, 512)
-                .unwrap(),
+            unconditional(&silent.clone().with_limits(cap, false), &denial),
             Some(CrateLevel {
                 decision: Decision::Level(Allow),
                 selector: Some(8..21),
@@ -1594,7 +1234,7 @@ fn package_directives_after_an_unknown_condition() {
     use rsc_lint::clippy::{CrateLevel, Decision, NEGATIVE_FEATURE_NAMES, RulePolicy};
     use rsc_syntax::{Edition::E2024, parse};
     let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Warn, Warn);
-    let decide = |bytes: &[u8]| rule.unconditional_crate_level(&parse(bytes, E2024), 512).unwrap();
+    let decide = |bytes: &[u8]| unconditional(&rule, &parse(bytes, E2024));
     for (source, level, selector) in [
         (
             "#![cfg_attr(test, deny(warnings))]\n#![deny(clippy::cargo)]",

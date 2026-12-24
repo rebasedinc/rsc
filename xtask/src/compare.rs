@@ -197,7 +197,7 @@ enum Input {
     },
 }
 
-fn fixtures() -> [Fixture; 42] {
+fn fixtures() -> [Fixture; 39] {
     [
         Fixture {
             name: "Cargo",
@@ -226,7 +226,6 @@ fn fixtures() -> [Fixture; 42] {
             name: "attributes",
             tests: &[
                 "attribute_suite",
-                "attribute_arguments",
                 "attribute_ranges",
                 "attribute_versions",
                 "inherited_attribute_levels",
@@ -243,7 +242,6 @@ fn fixtures() -> [Fixture; 42] {
             tests: &[
                 "source_spellings",
                 "raw_string_preferences",
-                "numeric_arguments",
                 "numeric_options",
                 "expansion::nested_forwarding",
                 "expansion::unit_order",
@@ -263,17 +261,10 @@ fn fixtures() -> [Fixture; 42] {
             },
         },
         Fixture {
-            name: "methods and operands",
+            name: "methods",
             tests: &[
                 "method_calls_match_driver",
-                "binding_names",
                 "stock_controls",
-                "integer_operations",
-                "arithmetic_forms",
-                "expanded_operators",
-                "assertion_constants",
-                "unordered_comparisons",
-                "pointer_address",
                 "first_replacement",
                 "checked_element_changes",
                 "checked_iterator_changes",
@@ -287,42 +278,12 @@ fn fixtures() -> [Fixture; 42] {
             },
         },
         Fixture {
-            name: "numeric and pointer casts",
-            tests: &["resolved::casts", "resolved::comments"],
-            expected: batches::casts,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/casts.rs",
-                source: batches::CASTS,
-                flags: &["-Aclippy::all"],
-            },
-        },
-        Fixture {
-            name: "transmutes",
-            tests: &["resolved::conversions", "resolved::layouts"],
-            expected: batches::conversions,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/conversions.rs",
-                source: batches::CONVERSIONS,
-                flags: &["-Aclippy::all"],
-            },
-        },
-        Fixture {
             name: "container types",
             tests: &["resolved::types", "resolved::limits"],
             expected: batches::types,
             input: Input::Source {
                 path: "crates/rsc-lint/tests/fixtures/stock/types.rs",
                 source: batches::TYPES,
-                flags: &["-Aclippy::all"],
-            },
-        },
-        Fixture {
-            name: "standard macros",
-            tests: &["resolved::macros", "resolved::comments"],
-            expected: batches::macros,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/macros.rs",
-                source: batches::MACROS,
                 flags: &["-Aclippy::all"],
             },
         },
