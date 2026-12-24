@@ -12270,6 +12270,61 @@ fn a_returned_function_fits_its_callee_before_its_empty_parentheses() {
     check_launch_pairs(split.as_bytes(), target);
 }
 
+/// A called closure of several rows keeps its parentheses on its last row, until the closure itself needs a block.
+/// Rustfmt subtracts the complete last row, `        })`, from the width behind `(|| {`. Behind a pattern of 76 columns
+/// no width is left. Rustfmt then writes `})(` and `),` on two rows, and it moves a call with an argument to a block.
+/// The cases stand on both sides of each width, and `size` is the width of the pattern. The target is the pinned
+/// rustfmt output in both styles, except for `()` behind 79 columns and `(b)` behind 80.
+#[test]
+fn a_called_closure_of_several_rows_keeps_its_parentheses() {
+    let source = br#"fn cells() {
+    match cell {
+        Expression::FlexboxLayoutInfoCrossAxisWithMeasureOfEachCellAndEachRowOfAnIt => (|| { let size = 75; size })(),
+        Expression::FlexboxLayoutInfoCrossAxisWithMeasureOfEachCellAndEachRowOfAnItemLi => (|| { let size = 79; size })(),
+        Expression::FlexboxLayoutInfoCrossAxisWithMeasureOfEachCellAndEachRowOfAnItemLis => (|| { let size = 80; size })(),
+        Expression::FlexboxLayoutInfoCrossAxisWithMeasureOfEachCellAndEachRowOfAnIt => (|b| { let size = 75; size })(b),
+        Expression::FlexboxLayoutInfoCrossAxisWithMeasureOfEachCellAndEachRowOfAnItemLis => (|b| { let size = 80; size })(b),
+        Expression::FlexboxLayoutInfoCrossAxisWithMeasureOfEachCellAndEachRowOfAnItemList => (|b| { let size = 81; size })(b),
+    }
+}
+"#;
+    let target = br#"fn cells() {
+    match cell {
+        Expression::FlexboxLayoutInfoCrossAxisWithMeasureOfEachCellAndEachRowOfAnIt => (|| {
+            let size = 75;
+            size
+        })(),
+        Expression::FlexboxLayoutInfoCrossAxisWithMeasureOfEachCellAndEachRowOfAnItemLi => (|| {
+            let size = 79;
+            size
+        })(),
+        Expression::FlexboxLayoutInfoCrossAxisWithMeasureOfEachCellAndEachRowOfAnItemLis => {
+            (|| {
+                let size = 80;
+                size
+            })()
+        }
+        Expression::FlexboxLayoutInfoCrossAxisWithMeasureOfEachCellAndEachRowOfAnIt => (|b| {
+            let size = 75;
+            size
+        })(b),
+        Expression::FlexboxLayoutInfoCrossAxisWithMeasureOfEachCellAndEachRowOfAnItemLis => (|b| {
+            let size = 80;
+            size
+        })(b),
+        Expression::FlexboxLayoutInfoCrossAxisWithMeasureOfEachCellAndEachRowOfAnItemList => {
+            (|b| {
+                let size = 81;
+                size
+            })(b)
+        }
+    }
+}
+"#;
+    check_launch_pairs(source, target);
+    check_launch_pairs(target, target);
+}
+
 /// A nested call leaves its sole argument the rest of its 60 columns. A macro group and an array pass that width on.
 /// The formatter gave the call inside `vec!` or `[..]` a new 60 columns, so a record started on a row that rustfmt
 /// ends at the opening parenthesis. A macro with several arguments moved below its caller as one row.

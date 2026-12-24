@@ -29,7 +29,7 @@ The formatter preserves [syntax](#tree-comparison), comments, macro tokens and s
 It parses each changed layout and compares it with the source before it returns the text.
 An item or statement without a layout keeps its source. Other items can still change.
 A file with more than 255 nested expressions or types returns `Unqualified` for all its bytes. Rustfmt aborts with a stack overflow at 3,200 nested calls.
-When a layout still changes in the last of four passes, `Unqualified` holds the bytes of its row. In the known case, rustfmt also alternates between two layouts. `#[rustfmt::skip]` on the item helps here too.
+When a layout still changes in the last of four passes, `Unqualified` holds the bytes of its row. It needs unusual settings: 4 of 238,020 files with random settings do this, each with 8 or 13 columns per indentation. `#[rustfmt::skip]` on the item helps here too.
 
 `#[rustfmt::skip]` protects the item, statement or field that carries it. `#[rustfmt::skip::macros(html)]` keeps the input to `html!`, and `#[rustfmt::skip::attributes(flags)]` keeps `#[flags(..)]`.
 Both scoped directives apply to nested items. `skip::macros` also protects a call inside another macro. An inner directive such as `#![rustfmt::skip::macros(html)]` applies to its whole scope.
@@ -148,10 +148,13 @@ Rustfmt then adds the column of the receiver to the method row. It writes `?(` a
 It also moves arguments that fit, such as `(a, b)`, to a row of their own without a final comma.
 The formatter keeps `()` and such arguments on the method row up to the width limit. Past the limit, it splits them as rustfmt does.
 
+A called closure of several rows, such as `(|| { .. })()` behind a wide match pattern, has the same error.
+Rustfmt writes `})(` and `),` on two rows. The formatter writes `})(),`.
+
 Rustfmt counts the indentation twice for an index behind a chain of several rows.
 It breaks `[256 * (x as usize) + y]` after `256`, although the product fits. The formatter keeps the product on one row.
 
-Rustfmt edits the native row in both cases, so the [comparison](#qualification) reports `rustfmt edits` for such a file. [Contract tests](../../crates/rsc-fmt/tests/contracts.rs)
+Rustfmt edits the native row in each case, so the [comparison](#qualification) reports `rustfmt edits` for such a file. [Contract tests](../../crates/rsc-fmt/tests/contracts.rs)
 
 ### Stable output when the reference changes twice
 
