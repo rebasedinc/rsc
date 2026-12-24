@@ -15,6 +15,7 @@ mod comparisons;
 mod copies;
 mod defaults;
 mod definitions;
+mod disallowed;
 mod docs;
 mod eager;
 mod equal;
@@ -179,13 +180,8 @@ pub enum Group<'a> {
         /// The package value of `source-item-ordering`. Clippy checks `enum`, `impl`, `module`, `struct` and `trait`.
         ordering: &'a [&'a str],
     },
-    /// Verified configuration, allow lists, reachable declarations and limits.
-    Settings {
-        /// Forbidden canonical item paths.
-        disallowed: &'a [&'a str],
-        /// Maximum accepted cognitive complexity.
-        complexity: usize,
-    },
+    /// The largest accepted cognitive complexity, and the uses that the `disallowed-*` lists of `clippy.toml` forbid.
+    Settings(usize),
     /// Coroutine type, suspension points, guards, destructor order, auto traits and reachable calls.
     Futures {
         /// Function names and compiler future sizes in bytes.
@@ -645,6 +641,7 @@ fn compare(
                 | Group::Format { .. }
                 | Group::Futures { .. }
                 | Group::Methods(_)
+                | Group::Settings(_)
         ) {
         types = rsc_analysis::Types::new(exports.facts);
         exports.with_types(&types)
@@ -683,7 +680,10 @@ fn compare(
             braces,
             ordering,
         } => modules::run(root, &mut out, files, limit, braces, ordering, exports),
-        Group::Settings { disallowed, complexity } => settings::run(root, &mut out, disallowed, complexity),
+        Group::Settings(complexity) => {
+            settings::run(root, &mut out, complexity);
+            disallowed::run(root, exports, config, &mut out);
+        }
         Group::Futures { sizes, limit, held } => futures::run(root, &mut out, sizes, limit, held, exports),
         Group::Iterators(minor) => iterators::run(root, &mut out, minor, exports),
         Group::Layout {
@@ -818,10 +818,7 @@ fn configure<'a>(group: Group<'a>, config: &ClippyConfig) -> Group<'a> {
             braces,
             ordering,
         },
-        Group::Settings { disallowed, complexity } => Group::Settings {
-            disallowed,
-            complexity: size("cognitive-complexity-threshold", complexity),
-        },
+        Group::Settings(complexity) => Group::Settings(size("cognitive-complexity-threshold", complexity)),
         Group::Futures { sizes, limit, held } => Group::Futures {
             sizes,
             limit: set("future-size-threshold", limit),
@@ -1244,6 +1241,29 @@ fn has_derive(n: Node<'_>, key: &str) -> Option<Span> {
 }
 fn symbol(text: &str) -> &str {
     text.strip_prefix("r#").unwrap_or(text)
+}
+
+// The path of a name of the standard prelude, below its crate. A primitive type has no module.
+fn prelude(name: &str) -> Option<String> {
+    let module = match name {
+        "ToOwned" => "borrow",
+        "Box" => "boxed",
+        "Clone" => "clone",
+        "Eq" | "Ord" | "PartialEq" | "PartialOrd" => "cmp",
+        "AsMut" | "AsRef" | "From" | "Into" | "TryFrom" | "TryInto" => "convert",
+        "Default" => "default",
+        "Future" | "IntoFuture" => "future",
+        "DoubleEndedIterator" | "ExactSizeIterator" | "Extend" | "FromIterator" | "IntoIterator" | "Iterator" => "iter",
+        "Copy" | "Send" | "Sized" | "Sync" | "Unpin" => "marker",
+        "align_of" | "align_of_val" | "drop" | "size_of" | "size_of_val" => "mem",
+        "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce" | "Drop" | "Fn" | "FnMut" | "FnOnce" => "ops",
+        "Option" => "option",
+        "Result" => "result",
+        "String" | "ToString" => "string",
+        "Vec" => "vec",
+        _ => return rsc_resolve::PRELUDE.contains(&name).then(|| name.to_owned()),
+    };
+    Some(format!("{module}::{name}"))
 }
 
 fn occurrences(n: Node<'_>, part: &str) -> impl Iterator<Item = Span> {

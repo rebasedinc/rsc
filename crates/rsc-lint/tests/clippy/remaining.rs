@@ -255,19 +255,10 @@ fn modules() {
 /// Only configured item identities can warn. Similar fields and methods must stay quiet.
 #[test]
 fn settings() {
-    compare(
-        include_str!("../fixtures/stock/groups/settings/lib.rs"),
-        Group::Settings {
-            disallowed: &[
-                "std::ops::Range::start",
-                "std::println",
-                "std::iter::Iterator::sum",
-                "std::collections::HashMap",
-            ],
-            complexity: 2,
-        },
-        cases::settings,
-    );
+    let (config, problems) = ClippyConfig::read(include_bytes!("../fixtures/stock/groups/settings/clippy.toml"));
+    assert!(problems.is_empty(), "{problems:?}");
+    let source = include_str!("../fixtures/stock/groups/settings/lib.rs");
+    configured(source, Group::Settings(25), cases::settings, &config);
 }
 
 /// Track values across suspension points. Rust 2024 shortens the lock lifetime in this case.
@@ -608,13 +599,9 @@ fn complexity_scores() {
 fn b(x: Result<u8, ()>) -> Result<u8, ()> { let y = x?; if y > 1 { return Err(()); } Ok(y) }
 fn c(v: Vec<u8>) { for x in v { match x { 0 => {} 1 if x > 0 => {} _ => {} } } }
 fn d(v: Vec<u8>) { for x in v { info!(\"{x}\"); } }";
-    let group = Group::Settings {
-        disallowed: &[],
-        complexity: 0,
-    };
     let score = |n: u8| format!("the function has a cognitive complexity of ({n}/0)");
     assert_eq!(
-        by_line(input, group, "clippy::cognitive_complexity"),
+        by_line(input, Group::Settings(0), "clippy::cognitive_complexity"),
         [(0, score(2)), (1, score(1)), (2, score(4))]
     );
 }

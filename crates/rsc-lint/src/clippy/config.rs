@@ -444,6 +444,17 @@ pub struct ConfigProblem {
     pub suggestion: Option<String>,
 }
 
+/// An entry of a list such as `disallowed-methods`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Disallowed<'a> {
+    /// The path of the item, as the file writes it.
+    pub path: &'a str,
+    /// Why the package forbids the item.
+    pub reason: Option<&'a str>,
+    /// The code that replaces a use.
+    pub replacement: Option<&'a str>,
+}
+
 /// The settings of one `clippy.toml`.
 #[derive(Clone, Debug, Default)]
 pub struct ClippyConfig {
@@ -562,6 +573,30 @@ impl ClippyConfig {
             values.extend_from_slice(defaults);
         }
         values
+    }
+
+    /// The entries of a list of paths such as `disallowed-methods`.
+    #[must_use]
+    pub fn paths(&self, key: &str) -> Vec<Disallowed<'_>> {
+        let Some(Value::Array(items)) = self.item(key).map(|i| &i.value) else {
+            return Vec::new();
+        };
+        let entries = items.iter().filter_map(|i| {
+            let text = |key: &str| match &i.value {
+                Value::Table(t) => match &t.get(key)?.item.value {
+                    Value::String(s) => Some(s.as_str()),
+                    _ => None,
+                },
+                Value::String(s) if key == "path" => Some(s.as_str()),
+                _ => None,
+            };
+            Some(Disallowed {
+                path: text("path")?,
+                reason: text("reason"),
+                replacement: text("replacement"),
+            })
+        });
+        entries.collect()
     }
 
     /// A list of pairs such as `arithmetic-side-effects-allowed-binary`.

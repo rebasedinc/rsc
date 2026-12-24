@@ -235,7 +235,7 @@ fn use_self(root: Node<'_>, i: Node<'_>, out: &mut Output) {
 }
 
 // Traits of the standard library. A path through one of them names a trait item. `Error` is also a type of `io`.
-const TRAITS: &[&str] = &[
+pub(super) const TRAITS: &[&str] = &[
     "From",
     "Into",
     "TryFrom",

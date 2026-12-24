@@ -310,10 +310,7 @@ pub fn check_crate<'f>(
                 braces: &[],
                 ordering: &["enum", "impl", "module", "struct", "trait"],
             },
-            Group::Settings {
-                disallowed: &[],
-                complexity: 25,
-            },
+            Group::Settings(25),
             Group::Futures {
                 sizes: &[],
                 limit: 16_384,

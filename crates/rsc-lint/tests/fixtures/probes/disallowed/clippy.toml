@@ -1,0 +1,44 @@
+# `std::missing`, `std::string::String::from` and `std::vec::Vec::sort` name no item, so they forbid nothing.
+disallowed-fields = [
+    "std::ops::Range::start",
+    { path = "std::ops::RangeFrom::start", reason = "why" },
+]
+disallowed-macros = [
+    "std::println",
+    { path = "std::vec", reason = "no vectors" },
+    "std::dbg",
+    "std::eprint",
+    "std::thread_local",
+    "std::missing",
+]
+disallowed-methods = [
+    { path = "std::option::Option::unwrap", reason = "name the error" },
+    { path = "std::time::Instant::now", replacement = "clock::now" },
+    { path = "std::mem::drop", reason = "end the scope", replacement = "end" },
+    "core::mem::swap",
+    "slice::sort",
+    "std::clone::Clone::clone",
+    "std::convert::From::from",
+    "std::default::Default::default",
+    "std::env::var",
+    "std::iter::Iterator::sum",
+    "std::path::Path::exists",
+    "std::string::String::from",
+    "std::vec::Vec::new",
+    "std::vec::Vec::sort",
+    "str::len",
+    "str::to_uppercase",
+    "u32::from_str_radix",
+]
+disallowed-names = ["tmp", ".."]
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "use a tree" },
+    "std::collections::HashSet",
+    "std::convert::Into",
+    "std::io::Write",
+    "std::iter::Iterator",
+    "std::net::IpAddr",
+    "std::sync::Mutex",
+    "std::vec::Vec",
+    "u128",
+]

@@ -619,7 +619,7 @@ impl<'t> Model<'t> {
     /// that each module, enum and trait opens.
     pub(crate) fn tables(&self) -> (Vec<Names>, Scopes, Scopes) {
         let key = |d: usize| (self.defs[d].file, self.defs[d].node.range().start);
-        let names = self
+        let mut names: Vec<_> = self
             .scopes
             .iter()
             .map(|scope| {
@@ -649,6 +649,17 @@ impl<'t> Model<'t> {
                 names
             })
             .collect();
+        // An import without a binding names a macro of the crate or generated code.
+        for import in self
+            .imports
+            .iter()
+            .filter(|i| !i.resolved && i.name.is_some() && i.anon == 0)
+        {
+            let names = &mut names[import.scope];
+            for table in [&mut names.types, &mut names.values] {
+                table.entry(import.binding.into()).or_insert(None);
+            }
+        }
         let resolving = (1..self.defs.len()).map(|d| (key(d), self.defs[d].at)).collect();
         let opened = (1..self.defs.len())
             .filter_map(|d| match self.defs[d].kind {

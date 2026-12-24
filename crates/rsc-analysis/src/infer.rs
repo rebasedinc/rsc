@@ -62,7 +62,7 @@ const VALUE_MACROS: [(&str, bool, &str); 11] = [
 
 /// The standard types that the analysis names, by their path below `std`, `core` or `alloc`. The first path of a type is
 /// the one that rustc prints.
-const STANDARD: [(&str, &str); 66] = [
+const STANDARD: [(&str, &str); 69] = [
     ("string::String", "String"),
     ("vec::Vec", "Vec"),
     ("boxed::Box", "Box"),
@@ -129,6 +129,9 @@ const STANDARD: [(&str, &str); 66] = [
     ("task::Waker", "Waker"),
     ("collections::hash_map::Entry", "Entry"),
     ("collections::btree_map::Entry", "Entry"),
+    ("ops::Range", "Range"),
+    ("ops::RangeInclusive", "RangeInclusive"),
+    ("ops::RangeFrom", "RangeFrom"),
 ];
 
 /// The standard types that dereference to their first argument. The last ones are guards, whose drop has an effect.
@@ -202,6 +205,20 @@ impl Ty {
     pub fn items(&self) -> Option<&Self> {
         match self {
             Self::Std("Iterator" | "Lines" | "Range" | "RangeInclusive" | "RangeFrom", item) => item.first(),
+            _ => None,
+        }
+    }
+
+    /// The path of the definition of a standard type, such as `std::collections::HashMap`, or the name of a primitive
+    /// type, such as `str`. An array has the path of its slice.
+    #[must_use]
+    pub fn path(&self) -> Option<String> {
+        match self {
+            Self::Slice(_) | Self::Array(..) => Some("slice".to_owned()),
+            Self::Std(name, _) => {
+                let path = STANDARD.iter().find(|(_, n)| n == name);
+                Some(path.map_or_else(|| (*name).to_owned(), |(path, _)| format!("std::{path}")))
+            }
             _ => None,
         }
     }

@@ -439,6 +439,31 @@ A rule for an exported item reports only when the source proves the export. A ru
 `verified::check` reads the file alone as the root of a crate. Each module file that it declares then counts as empty.
 A method of a type that an unexpanded macro defines, such as a `bitflags!` type, gives no report. Its levels need the expansion.
 
+## Disallowed items
+
+The `disallowed_*` rules find each use of an item that a `disallowed-*` list of `clippy.toml` names.
+Clippy compares the definitions of the compiler. The native rules compare the full path of each use.
+A use gives a finding only when the source proves its path.
+
+1. The matcher of the [workspace rules](workspace-lints.md#match-macros-methods-calls-and-paths) finds each macro and method.
+   Each other written path and each field access is a use too.
+2. The imports and exports of the crate give the path of a macro, a function or a type. They follow a rename, a re-export and a glob import.
+3. The type of the receiver gives the path of a method or a field.
+4. A path of `core` or `alloc` counts as the path of `std`.
+
+The message names the path of the list. A `reason` becomes a note. A `replacement` becomes an edit.
+An entry that names no item gives no finding. Clippy also warns about that entry in `clippy.toml`.
+Clippy reports these uses, and the native rules do not:
+
+- an item of the crate itself
+- an item of a dependency through another path than the path of the list
+- a method or a field of a value whose type the source does not give, such as a value from a dependency
+- a type of a dependency before the name of a function or a constant, such as `Date` in `Date::new()`
+- a method that the analysis cannot give to one trait
+- a name from a glob import in a function body, from the glob import of a dependency, or below a glob re-export
+- a macro whose name the crate also gives to a macro of its own, and a standard macro in a crate with a `#[macro_use]` dependency
+- a use in the body of a `macro_rules!` macro, in a derive or in an attribute
+
 ## Numeric literals
 
 `SourceChecks` reads the package settings from `NumericOptions`. One literal can trigger several rules.
@@ -618,7 +643,7 @@ Each group covers direct forms with verified facts. Use `Group::Unknown` when th
 | [Collections](../../crates/rsc-lint/tests/fixtures/stock/groups/collections/lib.rs) | Resolve standard collection types, key identity, iterator order, later reads and repeated effects. |
 | [Modules](../../crates/rsc-lint/tests/fixtures/stock/groups/modules/lib.rs) | Use test mode. Supply active module files, directory ownership, include contents, byte limit, ordering and brace settings. |
 | [Macros](../../crates/rsc-lint/tests/fixtures/stock/groups/macros/lib.rs) | Supply the external macros in resolution order, including implicit references. Unrelated expansions can suppress this check. |
-| [Settings](../../crates/rsc-lint/tests/fixtures/stock/groups/settings/lib.rs) | Supply canonical disallowed paths, the minimum Rust minor version and the complexity limit. |
+| [Settings](../../crates/rsc-lint/tests/fixtures/stock/groups/settings/lib.rs) | Supply the complexity limit and the [`disallowed-*` lists](#disallowed-items) of `clippy.toml`. |
 | [Futures](../../crates/rsc-lint/tests/fixtures/stock/groups/async/lib.rs) | Verify guard lifetimes, live captures, drop order, auto traits and future sizes. The size limit includes equality. |
 | [Iterators](../../crates/rsc-lint/tests/fixtures/stock/groups/iterators/lib.rs) | Supply the minimum Rust minor version. Check iterator trait selection, termination, hasher identity, receiver types and later iterator uses. |
 | [Layout](../../crates/rsc-lint/tests/fixtures/stock/groups/layout/lib.rs) | Use compiler frame sizes from this revision. Verify byte array sizes, variant layout, representation and argument limits. |

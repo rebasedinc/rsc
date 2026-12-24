@@ -386,7 +386,11 @@ fn segments<'t>(path: SyntaxNode<'_>, source: &'t [u8], words: &mut Vec<&'t [u8]
 
 /// The macro invocation, method call, call through a path or written path that `owner` is, with the range that a
 /// finding reports. Write the segments of its path or its method name to `words`, without generic arguments.
-fn written<'t>(owner: SyntaxNode<'_>, source: &'t [u8], words: &mut Vec<&'t [u8]>) -> Option<(Form, Range<usize>)> {
+pub(crate) fn written<'t>(
+    owner: SyntaxNode<'_>,
+    source: &'t [u8],
+    words: &mut Vec<&'t [u8]>,
+) -> Option<(Form, Range<usize>)> {
     words.clear();
     if owner.kind() == NodeKind::Path {
         segments(owner, source, words);

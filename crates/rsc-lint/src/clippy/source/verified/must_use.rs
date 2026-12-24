@@ -156,20 +156,6 @@ fn standard(path: &str) -> bool {
         .is_some_and(|(module, name)| MARKED.iter().any(|(m, names)| *m == module && names.contains(&name)))
 }
 
-// The path of a name of the standard prelude, below its crate. A name without a meaning for these rules has no module.
-fn prelude(name: &str) -> Option<String> {
-    let module = match name {
-        "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce" | "Fn" | "FnMut" | "FnOnce" => "ops",
-        "Box" => "boxed",
-        "DoubleEndedIterator" | "ExactSizeIterator" | "Iterator" => "iter",
-        "Future" => "future",
-        "Result" => "result",
-        _ if name == "IntoFuture" || rsc_resolve::PRELUDE.contains(&name) => return Some(name.to_owned()),
-        _ => return None,
-    };
-    Some(format!("{module}::{name}"))
-}
-
 /// The `#[must_use]` attribute of an item.
 struct Mark {
     range: Span,
