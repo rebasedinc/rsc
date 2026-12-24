@@ -720,7 +720,7 @@ fn compare(
             config,
         ),
         Group::Bindings(limit) => bindings::run(root, limit, &mut out),
-        Group::Operators(minor) => operators::run(root, &mut out, minor, exports),
+        Group::Operators(minor) => operators::run(root, exports, config, minor, &mut out),
         Group::Patterns(minor) => matches::run(root, exports, config, minor, &enabled, &mut out),
         Group::Loops => loops::run(root, &mut out, exports),
         Group::Format { minor, mixed, macros } => format::run(root, &mut out, minor, mixed, macros, exports),

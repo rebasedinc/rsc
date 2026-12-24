@@ -207,7 +207,7 @@ pub(super) fn unsuffixed(n: Node<'_>) -> bool {
 }
 
 // `a - b`, with parentheses around an operand that binds less.
-fn subtraction(a: Node<'_>, b: Node<'_>) -> String {
+pub(super) fn subtraction(a: Node<'_>, b: Node<'_>) -> String {
     let operator = |n| binary(bare(n)).map_or("", |[_, o, _]| src(o));
     let higher = |o: &str| matches!(o, "" | "*" | "/" | "%" | "as");
     let left = if higher(operator(a)) || operator(a) == "+" {
@@ -639,8 +639,8 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
     float.parse().ok().map(|v| (v, true))
 }
 
-// The rules that read a type that the syntax states: `identity_op` and `unnecessary_cast` to the same type.
-// The stated types of each function come from `rsc_analysis::Declared`, built once per function.
+// The pinned `unnecessary_cast` to the type that the syntax states. The stated types of each function come from
+// `rsc_analysis::Declared`, built once per function.
 fn stated<'a>(
     (root, f, n): (Node<'a>, Node<'a>, Node<'a>),
     span: Span,
@@ -650,8 +650,6 @@ fn stated<'a>(
 ) {
     use rsc_analysis::{INTEGERS, Type};
     let Some([a, o, b]) = binary(n) else { return };
-    let op = src(o);
-    let (va, vb) = (value(a), value(b));
     // The literal form of `unnecessary_cast` owns a numeric literal, also a negated one. A byte literal is not one.
     let numeric = |x: Node<'_>| {
         let x = bare(x);
@@ -662,10 +660,8 @@ fn stated<'a>(
         };
         x.kind() == N::Literal && src(x).starts_with(|c: char| c.is_ascii_digit())
     };
-    let cast = op == "as" && (INTEGERS.contains(&src(b)) || matches!(src(b), "f32" | "f64" | "char")) && !numeric(a);
-    let identity =
-        matches!(op, "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>") && (va.is_some() || vb.is_some());
-    if !cast && !identity {
+    let to = src(b);
+    if src(o) != "as" || !INTEGERS.contains(&to) && !matches!(to, "f32" | "f64" | "char") || numeric(a) {
         return;
     }
     if typed.as_ref().is_none_or(|(r, _)| *r != f.range()) {
@@ -679,107 +675,64 @@ fn stated<'a>(
             .rev()
             .find(|x| !(x.kind() == N::Aggregate && src(*x).starts_with('(') && one(*x).is_some()))
     };
-    if cast {
-        let to = src(b);
-        if d.ty(a) != Some(Type::Stated(to)) {
-            return;
-        }
-        // The pinned rule skips a local whose value calls a function of another crate, which can return an alias.
-        let locals = d.locals();
-        let owners: Vec<Span> = nodes(root, N::Item)
-            .filter(|x| word(*x, "impl") || word(*x, "trait"))
-            .map(|x| x.range())
-            .collect();
-        let free = |name: &str| {
-            nodes(root, N::Item).any(|x| {
-                function(x)
-                    && super::name(x) == Some(name)
-                    && !owners
-                        .iter()
-                        .any(|r| r.start < x.range().start && x.range().end <= r.end)
-            })
-        };
-        let external = nodes(a, N::Path)
-            .filter_map(|p| locals.get(locals.at(p.range().start)?)?.value.clone())
-            .filter_map(|r| d.node(&r))
-            .any(|v| {
-                nodes(v, N::Postfix).any(|c| {
-                    first(c).is_some_and(|callee| {
-                        callee.kind() == N::Path
-                            && slice(c, callee.range().end..c.range().end).starts_with('(')
-                            && !src(callee).starts_with("Self::")
-                            && !free(src(callee))
-                    })
+    if d.ty(a) != Some(Type::Stated(to)) {
+        return;
+    }
+    // The pinned rule skips a local whose value calls a function of another crate, which can return an alias.
+    let locals = d.locals();
+    let owners: Vec<Span> = nodes(root, N::Item)
+        .filter(|x| word(*x, "impl") || word(*x, "trait"))
+        .map(|x| x.range())
+        .collect();
+    let free = |name: &str| {
+        nodes(root, N::Item).any(|x| {
+            function(x)
+                && super::name(x) == Some(name)
+                && !owners
+                    .iter()
+                    .any(|r| r.start < x.range().start && x.range().end <= r.end)
+        })
+    };
+    let external = nodes(a, N::Path)
+        .filter_map(|p| locals.get(locals.at(p.range().start)?)?.value.clone())
+        .filter_map(|r| d.node(&r))
+        .any(|v| {
+            nodes(v, N::Postfix).any(|c| {
+                first(c).is_some_and(|callee| {
+                    callee.kind() == N::Path
+                        && slice(c, callee.range().end..c.range().end).starts_with('(')
+                        && !src(callee).starts_with("Self::")
+                        && !free(src(callee))
                 })
-            });
-        // Removing a cast that holds an unsuffixed literal can change the inference of a method receiver.
-        let unsuffixed = nodes(a, N::Literal).any(|l| {
-            let text = src(l);
-            text.starts_with(|c: char| c.is_ascii_digit())
-                && !INTEGERS.iter().chain(&["f32", "f64"]).any(|t| text.ends_with(t))
+            })
         });
-        if external || unsuffixed && parent().is_some_and(|p| p.kind() == N::Postfix) {
-            return;
-        }
-        let inner = bare(a);
-        let above = parent();
-        let edit = if above.is_some_and(|p| p.kind() == N::Prefix && src(p).starts_with('&')) {
-            format!("{{ {} }}", src(a))
-        } else if above.is_some_and(|p| p.kind() == N::Postfix)
-            && (inner.kind() == N::Prefix || binary(inner).is_some_and(|[_, o, _]| src(o) == "as"))
-            && inner.range() == a.range()
-        {
-            format!("({})", src(a))
-        } else {
-            src(a).to_owned()
-        };
-        out.add(
-            "clippy::unnecessary_cast",
-            format!("casting to the same type is unnecessary (`{to}` -> `{to}`)"),
-            span,
-        )
-        .replace(MACHINE, edit);
+    // Removing a cast that holds an unsuffixed literal can change the inference of a method receiver.
+    let unsuffixed = nodes(a, N::Literal).any(|l| {
+        let text = src(l);
+        text.starts_with(|c: char| c.is_ascii_digit())
+            && !INTEGERS.iter().chain(&["f32", "f64"]).any(|t| text.ends_with(t))
+    });
+    if external || unsuffixed && parent().is_some_and(|p| p.kind() == N::Postfix) {
         return;
     }
-    let (Some(ta), Some(tb), Some(whole)) = (d.ty(a), d.ty(b), d.ty(n)) else {
-        return;
-    };
-    if !ta.integral() || !tb.integral() {
-        return;
-    }
-    // A mask of all ones of the stated unsigned type is `-1` of the pinned constant evaluation.
-    let ones = |v: Option<i128>| match (op, whole, v) {
-        ("&", Type::Stated(t), Some(v)) => match super::super::casts::integer(t) {
-            Some((false, bits)) if bits < 128 && v == (1i128 << bits) - 1 => Some(-1),
-            _ => Some(v),
-        },
-        _ => v,
-    };
-    let operator = crate::clippy::BinaryOperator {
-        text: op.as_bytes(),
-        expanded: false,
-    };
-    let Some(keep) = crate::clippy::identity_op(operator, ones(va), ones(vb)) else {
-        return;
-    };
-    let kept = if keep == crate::clippy::RetainedOperand::Left {
-        a
+    let inner = bare(a);
+    let above = parent();
+    let edit = if above.is_some_and(|p| p.kind() == N::Prefix && src(p).starts_with('&')) {
+        format!("{{ {} }}", src(a))
+    } else if above.is_some_and(|p| p.kind() == N::Postfix)
+        && (inner.kind() == N::Prefix || binary(inner).is_some_and(|[_, o, _]| src(o) == "as"))
+        && inner.range() == a.range()
+    {
+        format!("({})", src(a))
     } else {
-        b
+        src(a).to_owned()
     };
-    let hit = out.add("clippy::identity_op", "this operation has no effect", span);
-    if src(kept).starts_with('&') || bare(kept).kind() == N::Expression {
-        return;
-    }
-    // The driver wraps a kept operation in parentheses inside another expression, not in a statement or a block.
-    let needed =
-        bare(kept).kind() == N::Binary && parent().is_some_and(|p| !matches!(p.kind(), N::Statement | N::Block));
-    let text = if needed {
-        format!("({})", src(kept))
-    } else {
-        src(kept).to_owned()
-    };
-    hit.replace(MACHINE, text);
+    out.add(
+        "clippy::unnecessary_cast",
+        format!("casting to the same type is unnecessary (`{to}` -> `{to}`)"),
+        span,
+    )
+    .replace(MACHINE, edit);
 }
 
 // The value of an integer literal, also negated or in parentheses.

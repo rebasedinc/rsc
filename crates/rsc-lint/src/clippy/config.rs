@@ -564,6 +564,22 @@ impl ClippyConfig {
         values
     }
 
+    /// A list of pairs such as `arithmetic-side-effects-allowed-binary`.
+    #[must_use]
+    pub fn pairs(&self, key: &str) -> Vec<[&str; 2]> {
+        let Some(Value::Array(items)) = self.item(key).map(|i| &i.value) else {
+            return Vec::new();
+        };
+        let pairs = items.iter().filter_map(|i| match &i.value {
+            Value::Array(pair) => match [&pair.first()?.value, &pair.get(1)?.value] {
+                [Value::String(a), Value::String(b)] => Some([a.as_str(), b.as_str()]),
+                _ => None,
+            },
+            _ => None,
+        });
+        pairs.collect()
+    }
+
     /// The minimum Rust version as major, minor and patch. `rust-version` of the package applies when this is none.
     #[must_use]
     pub fn msrv(&self) -> Option<[u64; 3]> {

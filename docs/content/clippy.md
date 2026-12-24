@@ -783,7 +783,7 @@ A C type alias of `std::os::raw`, `std::ffi` or `core::ffi` is its primitive typ
 The value of the last expression of an `unsafe` block or a bare block goes where the value of the block goes.
 
 They give the type that a place states, whether the compiler adjusts a value there, and whether its drop only frees memory.
-They compute a constant expression of integers or `bool` as the pinned `ConstEvalCtxt` does.
+They compute a constant expression as the pinned `ConstEvalCtxt` does.
 
 An unknown part of a type stays unknown, and a rule that needs that part stays silent.
 A call of a function of another crate has no result type.
@@ -951,6 +951,10 @@ A row that names no control has it in the [probe crates](../../crates/rsc-lint/t
 | `manual_ok_err` for `match r { Ok(x) => Some(x), Err(_) => None }` before another use of `r: Result<u8, String>` | Proposes `r.ok()`. | Keeps the warning. Withholds the edit. | The call moves `r`. Rust reports E0382. |
 | `match_str_case_mismatch` for `r#"A"C"#` | Proposes `"a"c"`. | Keeps the warning. Withholds the edit. | The driver's edit does not parse. |
 | `wildcard_enum_match_arm` for `match e { y if test => 1, E::A => 2, _ => 3 }` | Proposes `y @ E::B` for the `_`. | Proposes `E::B`. | Another arm binds `y`. |
+| `bad_bit_mask` for `x & 1 > 1`, `x \| 5 > 3` and a signed `x & 0 > -1` | Says "always true", "always false" and "always false". | Says the opposite. | `x & 1` is at most 1, `x \| 5` is at least 5 and `x & 0` is 0. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) of this and the next three rows is `operator_differences`. |
+| `invalid_upcast_comparisons` for `x as u32 > 300` with `x: i8`, and `(x as i8) < 0` with `x: u32` | Says "always false". | No finding. | `-1_i8 as u32` is 4294967295. `200_u32 as i8` is -56. |
+| `modulo_one` for `n % ONE` and `n % (2 - 1)` with a signed `n` | No finding. | Reports the remainder. | The divisor is 1. |
+| `double_comparisons` for `a < b \|\| a > b` on floats | Proposes `a != b`. | No finding. | With NaN, both orderings are false and `a != b` is true. |
 
 ### Open forms
 

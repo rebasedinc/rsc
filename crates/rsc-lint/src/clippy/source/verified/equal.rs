@@ -64,6 +64,34 @@ pub(super) fn value(a: Node<'_>, b: Node<'_>) -> bool {
     code(a, b) && !a.descendants().any(effect)
 }
 
+/// The same decision with the types of the function: two constant numbers can have different code, and the operands of
+/// `a + b` can change places.
+pub(super) fn typed(body: &super::body::Body<'_, '_, '_>, a: Node<'_>, b: Node<'_>) -> bool {
+    matching(a, b, &|a, b| joined(body, a, b)) && !a.descendants().any(effect)
+}
+
+fn joined(body: &super::body::Body<'_, '_, '_>, a: Node<'_>, b: Node<'_>) -> bool {
+    let typed = body.typed;
+    let constant = |n| typed.evaluated(n, None).filter(|_| typed.fixed(n));
+    if let (Some(x), Some(y)) = (typed.number(a), typed.number(b))
+        && (x == y || x.starts_with('{') || y.starts_with('{'))
+        && let Some(value) = constant(a)
+    {
+        return constant(b) == Some(value);
+    }
+    let equal = |a, b| same(a, b, &|a, b| joined(body, a, b));
+    match (binary(unwrapped(a)), binary(unwrapped(b))) {
+        (Some([v, o, w]), Some([x, p, y])) => {
+            src(o) == src(p)
+                && matches!(src(o), "+" | "*" | "&&" | "||" | "&" | "|" | "^")
+                && (typed.number(v).is_some() || matches!(typed.ty(v), Some(rsc_analysis::Ty::Std("bool", _))))
+                && equal(v, y)
+                && equal(w, x)
+        }
+        _ => false,
+    }
+}
+
 // `todo!`, `unimplemented!`, a closure, an `async` block, a type with a trait object or a function pointer, the
 // definition of a type and a function that uses its parameters equal nothing.
 fn comparable(n: Node<'_>) -> bool {
@@ -111,9 +139,9 @@ fn same(a: Node<'_>, b: Node<'_>, equal: &dyn Fn(Node<'_>, Node<'_>) -> bool) ->
 
 // The `return` in a block of its own. The pinned `eq_expr` ignores such a block.
 fn reduced(n: Node<'_>) -> Node<'_> {
-    let n = bare(n);
+    let n = unwrapped(n);
     let statement = one(n).filter(|s| n.kind() == N::Block && s.kind() == N::Statement && !word(*s, "let"));
-    let jump = statement.and_then(one).map(bare);
+    let jump = statement.and_then(one).map(unwrapped);
     jump.filter(|v| v.kind() == N::Expression && word(*v, "return"))
         .unwrap_or(n)
 }

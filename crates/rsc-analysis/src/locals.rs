@@ -33,7 +33,8 @@ pub struct Local {
     pub kind: LocalKind,
     /// The bytes of the declaring name in the file.
     pub name: Range<usize>,
-    /// The bytes of the type that a parameter or a `let` states, when its pattern binds this name alone.
+    /// The bytes of the type that a parameter, a const parameter or a `let` states, when its pattern binds this name
+    /// alone.
     pub ty: Option<Range<usize>>,
     /// The bytes of the value of a `let`, when its pattern binds this name alone.
     pub value: Option<Range<usize>>,
@@ -406,15 +407,7 @@ impl Walk<'_> {
         for child in item.child_nodes() {
             match child.kind() {
                 N::Generics => self.generics(child),
-                N::Parameter => {
-                    let mut bound = Bound::new();
-                    self.parameter(child, &mut bound);
-                    let alone = sole(child, &bound);
-                    self.bind(bound, LocalKind::Parameter);
-                    if alone && let Some(local) = self.locals.last_mut() {
-                        local.ty = child.child_nodes().find(|n| n.kind() == N::Type).map(|n| n.range());
-                    }
-                }
+                N::Parameter => self.parameter(child, LocalKind::Parameter),
                 N::Type | N::Where => self.ty(child),
                 N::Block => self.expr(child),
                 _ => {}
@@ -442,7 +435,11 @@ impl Walk<'_> {
                 Element::Token(Kind::Ident | Kind::RawIdent, range)
                     if keyword(generics, index.checked_sub(1).and_then(|i| elements.get(i)), b"const") =>
                 {
-                    self.declare(Space::Value, LocalKind::Generic, name(source, range), range.clone());
+                    let local = self.declare(Space::Value, LocalKind::Generic, name(source, range), range.clone());
+                    // The type follows the name and the `:`.
+                    if let Some(Element::Node(ty)) = elements.get(index + 2) {
+                        self.locals[local].ty = Some(ty.range());
+                    }
                 }
                 _ => {}
             }
@@ -462,8 +459,19 @@ impl Walk<'_> {
         }
     }
 
+    /// Declares the names of a parameter, with the type that it states for a single name.
+    fn parameter(&mut self, parameter: SyntaxNode<'_>, kind: LocalKind) {
+        let mut bound = Bound::new();
+        self.pattern_names(parameter, &mut bound);
+        let alone = sole(parameter, &bound);
+        self.bind(bound, kind);
+        if alone && let Some(local) = self.locals.last_mut() {
+            local.ty = parameter.child_nodes().find(|n| n.kind() == N::Type).map(|n| n.range());
+        }
+    }
+
     /// Walks the type of a parameter and gives the names that its pattern binds, `self` included.
-    fn parameter(&mut self, parameter: SyntaxNode<'_>, bound: &mut Bound) {
+    fn pattern_names(&mut self, parameter: SyntaxNode<'_>, bound: &mut Bound) {
         if self.removed(&parameter.range()) {
             return;
         }
@@ -834,15 +842,11 @@ impl Walk<'_> {
     /// A closure: its parameters bind names for its body.
     fn closure(&mut self, node: SyntaxNode<'_>) {
         let mark = self.mark();
-        let mut bound = Bound::new();
         for child in node.child_nodes() {
             match child.kind() {
-                N::Parameter => self.parameter(child, &mut bound),
+                N::Parameter => self.parameter(child, LocalKind::Binding),
                 N::Type => self.ty(child),
-                _ => {
-                    self.bind(core::mem::take(&mut bound), LocalKind::Binding);
-                    self.expr(child);
-                }
+                _ => self.expr(child),
             }
         }
         self.reset(mark, node.range().end);

@@ -39,9 +39,14 @@ impl<'a> Body<'_, '_, 'a> {
         place.filter(|p| !closure(*p))
     }
 
-    /// Whether an expression stands in a constant, a static or a `const` block, and not in a closure there.
+    /// Whether an expression stands in a constant, a static, a `const` block or the length of an array, and not in a
+    /// closure there.
     pub(super) fn compiled(&self, n: Node<'a>) -> bool {
-        self.constant(n).is_some_and(|p| !function(p))
+        let length = |p: Node<'a>| {
+            let repeats = || p.kind() == N::Aggregate && word(p, ";");
+            p.kind() == N::Type || repeats() && arg(p).is_some_and(|l| l.range().start <= n.range().start)
+        };
+        self.constant(n).is_some_and(|p| !function(p)) || self.around(n).any(length)
     }
 
     /// The type of an expression, or the type that its place states.
@@ -55,9 +60,7 @@ impl<'a> Body<'_, '_, 'a> {
     /// The value of a number that no constant of the crate and no size of the target decides, as the pinned `eval_local`
     /// reads it.
     pub(super) fn counted(&self, n: Node<'a>) -> Option<i128> {
-        let sized = |p: Node<'a>| matches!(src(p), "isize::MIN" | "isize::MAX" | "usize::MAX");
-        let named = |p: Node<'a>| sized(p) || self.typed.constant(p);
-        self.typed.integer(n).filter(|_| !nodes(n, N::Path).any(named))
+        self.typed.integer(n).filter(|_| self.typed.fixed(n))
     }
 
     /// The name of the standard type of an expression.

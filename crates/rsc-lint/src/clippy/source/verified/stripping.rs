@@ -83,7 +83,9 @@ fn check(f: Node<'_>, test: Span, condition: Node<'_>, then: Node<'_>, typed: &T
     ) else {
         return;
     };
-    let Some(sized) = string(typed, target).filter(|_| target.kind() == N::Path) else {
+    // The driver finds no use of a constant of a type, such as `Self::NAME`.
+    let named = target.kind() == N::Path && typed.qualifier(target) == Ty::Unknown;
+    let Some(sized) = string(typed, target).filter(|_| named) else {
         return;
     };
     let strip = Strip {

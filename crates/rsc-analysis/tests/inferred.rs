@@ -22,7 +22,7 @@ fn ask_in<T>(
     let input = Input {
         edition,
         crates: &["dependency"],
-        cfg: &|_, _| Some(false),
+        cfg: &|key, value| Some(key == "target_pointer_width" && value == Some("32")),
     };
     let facts = Crate::read("lib.rs", &input, &mut |path: &str| {
         (path == "lib.rs").then_some(source.as_bytes())
@@ -127,9 +127,61 @@ fn types() {
             "mod m { pub struct Weak; } use m::*; fn f(a: Weak) { let x = «a»; }",
             Ty::Local(0, 8, Vec::new()),
         ),
+        ("fn f<const N: u8>() { «N»; }", byte()),
+        ("struct S; impl S { const N: u8 = 1; } fn f() { «S::N»; }", byte()),
+        ("fn f() { let g = |a: u8| «a»; }", byte()),
     ];
     for (source, expected) in cases {
         let found = ask(source, |_, typed, n| typed.ty(n));
+        assert_eq!(found.unwrap_or(Ty::Unknown), expected, "{source}");
+    }
+}
+
+/// Contract: an operator gives the type that its implementation in the library or in the crate states. A path to a
+/// function of a standard type names the function of the library before one of a trait of the crate. Defect: a rule
+/// takes the result of `TcpStream::shutdown` for the `()` of a trait function (ureq 3.5.2).
+#[test]
+fn results() {
+    let byte = || std("u8", &[]);
+    let cases = [
+        ("fn f(a: Wrapping<u8>) { «a * a»; }", std("Wrapping", &[byte()])),
+        ("fn f(a: Duration) { «a * 2»; }", std("Duration", &[])),
+        ("fn f(a: Instant, b: Instant) { «a - b»; }", Ty::Unknown),
+        ("fn f(a: u8, b: NonZeroU8) { «a / b»; }", byte()),
+        ("fn f(a: f16) { «a * 2.0»; }", std("f16", &[])),
+        (
+            "struct S; impl Add for S { type Output = u8; } fn f(a: S, b: S) { «a + b»; }",
+            byte(),
+        ),
+        ("fn f(a: u8) { «a.wrapping_mul(3)»; }", byte()),
+        ("fn f(a: u8) { «a.ilog2()»; }", std("u32", &[])),
+        ("fn f(a: f32) { «a.is_nan()»; }", std("bool", &[])),
+        ("fn f() { «size_of::<u8>()»; }", std("usize", &[])),
+        ("fn f(a: u8) { «std::hint::black_box(a)»; }", byte()),
+        (
+            "trait Zero { fn zero() -> Self; } impl Zero for u8 { fn zero() -> Self { 0 } } fn f() { «u8::zero()»; }",
+            byte(),
+        ),
+        (
+            "trait Stop { fn halt(&self); } impl Stop for TcpStream { fn halt(&self) { «TcpStream::halt(self)»; } }",
+            Ty::Tuple(vec![]),
+        ),
+        (
+            "trait Stop { fn shutdown(&self); } impl Stop for TcpStream { fn shutdown(&self) { «TcpStream::shutdown(self)»; } }",
+            Ty::Unknown,
+        ),
+        (
+            "trait Stop { fn shutdown(&self); } impl Stop for TcpStream { fn shutdown(&self) { «self.shutdown()»; } }",
+            Ty::Unknown,
+        ),
+        (
+            "trait Power { fn pow(self) -> bool; } impl Power for u8 { fn pow(self) -> bool { «u8::pow(self)» } }",
+            byte(),
+        ),
+    ];
+    let uses = "use std::{net::TcpStream, num::{NonZeroU8, Wrapping}, ops::Add, time::{Duration, Instant}};";
+    for (source, expected) in cases {
+        let found = ask(&format!("{uses} {source}"), |_, typed, n| typed.ty(n));
         assert_eq!(found.unwrap_or(Ty::Unknown), expected, "{source}");
     }
 }
@@ -414,14 +466,28 @@ fn selections() {
 }
 
 /// Contract: a constant expression has the value that the pinned Clippy computes. It computes none for `-128_i8`, for
-/// a `static` or for an overflow. Defect: a rule reports a comparison that has two results.
+/// a `static` or for an overflow. The type drops the bits that a shift moves out. Defect: a rule reports a comparison
+/// that has two results.
 #[test]
 fn constants() {
     let integers = [
         ("fn f() { «1 + 2 * 3»; }", Some(7)),
         ("fn f() { «!0_u8»; }", Some(255)),
+        ("fn f() { «0x81_u8 << 1»; }", Some(2)),
+        ("fn f() { «0x41_i8 << 1»; }", Some(-126)),
+        ("fn f() { «200_u8 + 100»; }", None),
+        ("fn f() { «b'a'»; }", Some(97)),
+        ("fn f() { «u16::BITS»; }", Some(16)),
+        ("fn f() { «if 1 > 2 { 3 } else { 4 }»; }", Some(4)),
+        ("fn f() { «*&5»; }", Some(5)),
+        ("fn f() { «[1, 2][1]»; }", None),
         ("const N: u8 = 4; fn f() { «{ N - 1 }»; }", Some(3)),
+        ("const N: u8 = 0x81 << 1; fn f() { «N»; }", Some(2)),
         ("fn f() { «i8::MIN»; }", Some(-128)),
+        ("fn f() { «usize::MAX»; }", Some(u32::MAX.into())),
+        ("fn f() { «isize::MIN»; }", Some(i32::MIN.into())),
+        ("fn f() { «std::i8::MIN»; }", Some(-128)),
+        ("mod i8 { pub const MIN: u8 = 1; } fn f() { «i8::MIN»; }", Some(1)),
         ("fn f() { «-128_i8»; }", None),
         ("static N: u8 = 4; fn f() { «N»; }", None),
         ("fn f(a: u8) { «a + 1»; }", None),
@@ -432,6 +498,9 @@ fn constants() {
     }
     let truths = [
         ("fn f() { «2 > 1 && !false»; }", Some(true)),
+        ("fn f() { «1.5 < 2.5»; }", Some(true)),
+        ("fn f() { «'a' == 'b'»; }", Some(false)),
+        ("fn f(a: bool) { «false && a»; }", Some(false)),
         ("fn f(a: bool) { «a && false»; }", None),
     ];
     for (source, expected) in truths {
@@ -442,6 +511,79 @@ fn constants() {
         [limits("i8"), limits("u8"), limits("f32")],
         [Some((-128, 127)), Some((0, 255)), None]
     );
+}
+
+/// Contract: a value that only the expression decides is fixed. A constant of the crate and the size of the target can
+/// change it. Defect: a rule reports code that is right for another configuration.
+#[test]
+fn fixed() {
+    let cases = [
+        ("fn f() { «1 + u8::MAX»; }", true),
+        ("fn f() { «usize::MIN»; }", true),
+        ("fn f() { «usize::MAX»; }", false),
+        ("const N: u8 = 4; fn f() { «N + 1»; }", false),
+        ("fn f(a: u8) { «a»; }", false),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(
+            ask(source, |_, typed, n| Some(typed.fixed(n))),
+            Some(expected),
+            "{source}"
+        );
+    }
+}
+
+/// Contract: a number has the name of its type, or the open name that rustc prints. Defect: a rule reads a type of the
+/// crate as a number.
+#[test]
+fn numbers() {
+    let cases = [
+        ("fn f(a: u8) { «a + 1»; }", Some("u8")),
+        ("fn f(a: &u8) { «1 & *a»; }", Some("u8")),
+        ("fn f(a: &&f32) { «a»; }", Some("f32")),
+        ("fn f() { «1 + 2»; }", Some("{integer}")),
+        ("fn f() { let a = 1.5; «-a»; }", Some("{float}")),
+        ("struct S; fn f(a: S) { «a»; }", None),
+        ("fn f(a: dependency::Value) { «a + 1»; }", None),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(ask(source, |_, typed, n| typed.number(n)), expected, "{source}");
+    }
+}
+
+/// Contract: the library and the crate decide whether an operator takes two types. An unknown type decides nothing.
+/// Defect: an edit does not compile.
+#[test]
+fn operators() {
+    let own = "#[derive(PartialEq)] struct S; impl std::ops::Add<u8> for S { type Output = u16; } fn f(a: S) { «a»; }";
+    let shared = |ty: Ty| Ty::Ref(false, Box::new(ty));
+    let vector = |item| std("Vec", &[std(item, &[])]);
+    let [byte, wide, text] = ["u8", "u16", "str"].map(|name| std(name, &[]));
+    let cases = [
+        (byte.clone(), "ops::Add", shared(byte.clone()), Some(true)),
+        (byte.clone(), "ops::Add", wide.clone(), Some(false)),
+        (byte.clone(), "ops::Shl", wide.clone(), Some(true)),
+        (byte.clone(), "cmp::PartialEq", shared(byte.clone()), Some(false)),
+        (std("String", &[]), "cmp::PartialEq", shared(text.clone()), Some(true)),
+        (std("String", &[]), "ops::AddAssign", shared(text), Some(true)),
+        (vector("u8"), "cmp::PartialEq", vector("u8"), Some(true)),
+        (vector("u8"), "cmp::PartialEq", byte.clone(), None),
+        (Ty::Unknown, "ops::Add", byte.clone(), None),
+    ];
+    for (a, path, b, expected) in cases {
+        assert_eq!(
+            ask(own, |types, _, _| types.operates(&a, path, &b)),
+            expected,
+            "{a:?} {path} {b:?}"
+        );
+    }
+    let found = ask(own, |types, typed, n| {
+        let ty = typed.ty(n)?;
+        let fits =
+            [("ops::Add", &byte), ("ops::Add", &wide), ("cmp::PartialEq", &ty)].map(|(p, b)| types.operates(&ty, p, b));
+        Some((fits, types.operated(&ty, "ops::Add", &byte)))
+    });
+    assert_eq!(found, Some(([Some(true), Some(false), Some(true)], Some(wide))));
 }
 
 /// Contract: a shared reference to a cell changes its value, but not through a pointer in the type. `From` holds where

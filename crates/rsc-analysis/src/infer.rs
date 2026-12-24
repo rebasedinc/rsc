@@ -17,12 +17,15 @@ mod consts;
 mod drops;
 mod traits;
 
+pub use consts::{Value, unescape};
+pub use traits::operation;
+
 /// The deepest chain of locals, aliases and operands that one answer follows.
 const DEPTH: usize = 16;
 
-const PRIMITIVES: [&str; 17] = [
+const PRIMITIVES: [&str; 19] = [
     "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
-    "f32", "f64",
+    "f16", "f32", "f64", "f128",
 ];
 
 /// The types of the standard prelude.
@@ -59,7 +62,7 @@ const VALUE_MACROS: [(&str, bool, &str); 11] = [
 
 /// The standard types that the analysis names, by their path below `std`, `core` or `alloc`. The first path of a type is
 /// the one that rustc prints.
-const STANDARD: [(&str, &str); 64] = [
+const STANDARD: [(&str, &str); 66] = [
     ("string::String", "String"),
     ("vec::Vec", "Vec"),
     ("boxed::Box", "Box"),
@@ -104,6 +107,8 @@ const STANDARD: [(&str, &str); 64] = [
     ("mem::MaybeUninit", "MaybeUninit"),
     ("ptr::NonNull", "NonNull"),
     ("num::NonZero", "NonZero"),
+    ("num::Saturating", "Saturating"),
+    ("num::Wrapping", "Wrapping"),
     ("io::BufReader", "BufReader"),
     ("io::Lines", "Lines"),
     ("io::Stdin", "Stdin"),
@@ -339,6 +344,10 @@ pub struct Types<'a> {
     impls: BTreeMap<(usize, usize), Vec<(usize, SyntaxNode<'a>)>>,
     /// The trait implementations of each type of the crate, with the index of their file.
     traits: BTreeMap<(usize, usize), Vec<(usize, SyntaxNode<'a>)>>,
+    /// The trait implementations that the crate writes for each standard type.
+    extensions: BTreeMap<&'static str, Vec<(usize, SyntaxNode<'a>)>>,
+    /// The trait implementations of the crate by the last name in the path of the trait.
+    named: BTreeMap<&'a str, Vec<(usize, SyntaxNode<'a>)>>,
     /// The type of the crate that each implementation is for.
     owners: BTreeMap<(usize, usize), (usize, usize)>,
     /// The only `Deref` implementation of a type of the crate, with the index of its file.
@@ -389,10 +398,23 @@ fn library(whole: &str, path: &str) -> bool {
         .any(|c| whole.strip_prefix(c) == Some(path))
 }
 
+// The branches of an `if` or a `match`: each block of an `if`, or the body of each arm.
+fn branches(expr: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNode<'_>> {
+    expr.child_nodes()
+        .skip(usize::from(has(expr, "match")))
+        .filter(|p| !matches!(p.kind(), N::Pattern | N::Condition | N::Attribute))
+}
+
 // The value of a constant or a static.
 fn initial(item: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let valued = (has(item, "const") || has(item, "static")) && !has(item, "fn") && has(item, "=");
     item.child_nodes().last().filter(|_| valued)
+}
+
+// Whether a member of an implementation or a trait is the function or the constant with this name.
+fn associated(member: SyntaxNode<'_>, word: &str, name: &str) -> bool {
+    let kind = has(member, word) && (word == "fn" || !has(member, "fn"));
+    member.kind() == N::Item && kind && named(member) == Some(name)
 }
 
 // The names of the type parameters that an item declares.
@@ -444,6 +466,8 @@ impl<'a> Types<'a> {
             items: BTreeMap::new(),
             impls: BTreeMap::new(),
             traits: BTreeMap::new(),
+            extensions: BTreeMap::new(),
+            named: BTreeMap::new(),
             owners: BTreeMap::new(),
             derefs: BTreeMap::new(),
             macros: BTreeSet::new(),
@@ -466,26 +490,35 @@ impl<'a> Types<'a> {
                     own: Ty::Unknown,
                     params: generics(item).into_iter().map(|g| (g, Ty::Unknown)).collect(),
                 };
-                match types.lower(own, &scope, DEPTH) {
-                    Ty::Local(f, s, _) => Some(((f, s), file, start, item)),
-                    _ => None,
-                }
+                Some((types.lower(own, &scope, DEPTH), file, start, item))
             })
             .collect();
         let mut several = Vec::new();
-        for (key, file, start, item) in implementations {
+        for (own, file, start, item) in implementations {
+            // The trait is the first type of the implementation.
+            let of_trait = child(item, N::Type)
+                .filter(|_| has(item, "for"))
+                .and_then(|t| child(t, N::Path));
+            let names = of_trait.and_then(segments).map(|(names, _)| names).unwrap_or_default();
+            if let Some(name) = names.last() {
+                types.named.entry(name).or_default().push((file, item));
+            }
+            let key = match own {
+                Ty::Local(f, s, _) => (f, s),
+                Ty::Std(name, _) => {
+                    types.extensions.entry(name).or_default().push((file, item));
+                    continue;
+                }
+                _ => continue,
+            };
             types.owners.insert((file, start), key);
             if !has(item, "for") {
                 types.impls.entry(key).or_default().push((file, item));
                 continue;
             }
             types.traits.entry(key).or_default().push((file, item));
-            // The trait is the first type of the implementation.
-            let deref = child(item, N::Type)
-                .and_then(|t| child(t, N::Path))
-                .and_then(segments)
-                .and_then(|(names, _)| facts.named(file, start, &names, false))
-                .is_some_and(|n| matches!(n, Named::Foreign(p) if p == "std::ops::Deref" || p == "core::ops::Deref"));
+            let deref =
+                matches!(facts.named(file, start, &names, false), Some(Named::Foreign(p)) if library(&p, "ops::Deref"));
             if deref && types.derefs.insert(key, (file, item)).is_some() {
                 several.push(key);
             }
@@ -736,14 +769,11 @@ impl<'a> Types<'a> {
         })
     }
 
-    /// Each implementation of a trait of the standard library that the crate writes for a type of the crate, with the
-    /// index of its file.
+    /// Each implementation of a trait of the standard library that the crate writes for a type of the crate or for a
+    /// standard type, with the index of its file.
     #[must_use]
     pub fn implementations(&self, ty: &Ty, path: &str) -> Vec<(usize, SyntaxNode<'a>)> {
-        let Ty::Local(file, start, _) = ty else {
-            return Vec::new();
-        };
-        let all = self.traits.get(&(*file, *start)).into_iter().flatten();
+        let all = self.of_traits(ty).into_iter().flatten();
         all.filter(|(f, i)| self.of_trait(*f, *i, path)).copied().collect()
     }
 
@@ -789,7 +819,7 @@ impl<'a> Types<'a> {
             .into_iter()
             .flatten()
             .flat_map(|(f, i)| i.child_nodes().map(move |m| (*f, m)))
-            .filter(|(_, m)| m.kind() == N::Item && has(*m, "fn") && named(*m) == Some(name))
+            .filter(|(_, m)| associated(*m, "fn", name))
             .collect()
     }
 
@@ -811,14 +841,15 @@ impl<'a> Types<'a> {
             .collect()
     }
 
-    // Whether a bound names the trait `Copy` of the standard library in the scope of the item at `item`.
-    fn marker(&self, file: usize, item: usize, bound: SyntaxNode<'_>) -> bool {
+    // Whether a bound names a trait of the standard library without arguments, such as `marker::Copy`, in the scope of
+    // the item at `item`.
+    fn marker(&self, file: usize, item: usize, bound: SyntaxNode<'_>, path: &str) -> bool {
         let Some((names, None)) = segments(bound) else {
             return false;
         };
         match self.facts.named(file, item, &names, false) {
-            Some(Named::Free | Named::Glob(true)) => names == ["Copy"],
-            Some(Named::Foreign(whole)) => whole == "core::marker::Copy" || whole == "std::marker::Copy",
+            Some(Named::Free | Named::Glob(true)) => path.rsplit_once("::").is_some_and(|(_, n)| names == [n]),
+            Some(Named::Foreign(whole)) => library(&whole, path),
             _ => false,
         }
     }
@@ -846,7 +877,7 @@ impl<'a> Types<'a> {
         let mut found = self.traits.get(&(file, start)).into_iter().flatten().filter(|(f, i)| {
             child(*i, N::Type)
                 .and_then(|t| child(t, N::Path))
-                .is_some_and(|p| self.marker(*f, i.range().start, p))
+                .is_some_and(|p| self.marker(*f, i.range().start, p, "marker::Copy"))
         });
         let (Some(&(f, implementation)), None) = (found.next(), found.next()) else {
             return false;
@@ -870,7 +901,7 @@ impl<'a> Types<'a> {
         let key = implementation.range().start;
         stated
             .iter()
-            .all(|(name, bound)| names.contains(name) && self.marker(f, key, *bound))
+            .all(|(name, bound)| names.contains(name) && self.marker(f, key, *bound, "marker::Copy"))
             && scope
                 .params
                 .iter()
@@ -969,35 +1000,36 @@ impl<'a> Types<'a> {
     // The only inherent function with this name of a type of the crate. A second one, as under `cfg`, gives none.
     fn member(&self, own: &Ty, name: &str) -> Option<Callee<'a>> {
         let Ty::Local(file, start, _) = own else { return None };
-        let mut found = self
-            .impls
-            .get(&(*file, *start))
-            .into_iter()
-            .flatten()
-            .flat_map(|(f, i)| i.child_nodes().map(move |m| (*f, *i, m)))
-            .filter(|(_, _, m)| m.kind() == N::Item && has(*m, "fn") && named(*m) == Some(name));
-        let (f, implementation, item) = found.next()?;
-        if found.next().is_some() {
-            return None;
-        }
-        let mut scope = self.members(f, implementation, own);
-        scope
-            .params
-            .extend(generics(item).into_iter().map(|g| (g, Ty::Unknown)));
-        Some(Callee { item, scope })
+        self.only(self.impls.get(&(*file, *start))?, own, "fn", name)
     }
 
-    // The method with this name in the trait implementations of a type of the crate, when only one of them has it. A
-    // trait that the standard library implements for each type can also have the method.
+    // The function with this name in the trait implementations of the crate for a type, when only one of them has it. A
+    // trait that the standard library implements for each type can also have the method. A standard type prefers its
+    // own function.
     fn provided(&self, own: &Ty, name: &str) -> Option<Callee<'a>> {
-        let Ty::Local(file, start, _) = own else { return None };
-        if matches!(name, "borrow" | "borrow_mut" | "into" | "try_into" | "type_id") {
+        if matches!(name, "borrow" | "borrow_mut" | "into" | "try_into" | "type_id")
+            || matches!(own, Ty::Std(owner, _) if crate::stability::inherent(owner, name))
+        {
             return None;
         }
-        let all = self.traits.get(&(*file, *start)).into_iter().flatten();
+        self.only(self.of_traits(own)?, own, "fn", name)
+    }
+
+    // The trait implementations that the crate writes for a type.
+    fn of_traits(&self, own: &Ty) -> Option<&Vec<(usize, SyntaxNode<'a>)>> {
+        match own {
+            Ty::Local(file, start, _) => self.traits.get(&(*file, *start)),
+            Ty::Std(name, _) => self.extensions.get(name),
+            _ => None,
+        }
+    }
+
+    // The only function or constant with this name in these implementations of a type, with the scope of its signature.
+    fn only(&self, all: &[(usize, SyntaxNode<'a>)], own: &Ty, word: &str, name: &str) -> Option<Callee<'a>> {
         let mut found = all
+            .iter()
             .flat_map(|(f, i)| i.child_nodes().map(move |m| (*f, *i, m)))
-            .filter(|(_, _, m)| m.kind() == N::Item && has(*m, "fn") && named(*m) == Some(name));
+            .filter(|(_, _, m)| associated(*m, word, name));
         let (Some((f, implementation, item)), None) = (found.next(), found.next()) else {
             return None;
         };
@@ -1393,8 +1425,11 @@ fn parsed(value: Ty) -> Ty {
     let error = match &value {
         Ty::Std("bool", _) => Ty::std("ParseBoolError"),
         Ty::Std("char", _) => Ty::std("ParseCharError"),
-        Ty::Std("f32" | "f64", _) => Ty::std("ParseFloatError"),
-        Ty::Std(name, _) if PRIMITIVES.contains(name) => Ty::std("ParseIntError"),
+        Ty::Std(name, _) if PRIMITIVES.contains(name) => Ty::std(if name.starts_with('f') {
+            "ParseFloatError"
+        } else {
+            "ParseIntError"
+        }),
         _ => Ty::Unknown,
     };
     Ty::Std("Result", vec![value, error])
@@ -1457,8 +1492,11 @@ fn library_call(path: &str, argument: impl FnOnce() -> Ty) -> Ty {
             Ty::Ref(true, inner) => *inner,
             _ => Ty::Unknown,
         },
+        "cmp::max" | "cmp::min" | "convert::identity" | "hint::black_box" => argument(),
+        "num::Saturating" => Ty::Std("Saturating", vec![argument()]),
+        "num::Wrapping" => Ty::Std("Wrapping", vec![argument()]),
         "mem::swap" | "mem::forget" | "mem::drop" => Ty::Tuple(Vec::new()),
-        "mem::size_of" | "mem::align_of" | "mem::size_of_val" => Ty::std("usize"),
+        "mem::size_of" | "mem::align_of" | "mem::size_of_val" | "mem::align_of_val" => Ty::std("usize"),
         _ => Ty::Unknown,
     }
 }
@@ -1621,7 +1659,7 @@ fn standard(own: &Ty, name: &str) -> Option<Standard> {
     let (text, bytes) = (|| Ty::shared(Ty::std("str")), || Ty::Slice(Box::new(Ty::std("u8"))));
     let iterator = own.items().is_some();
     let integer = INTEGERS.contains(&ty);
-    let float = matches!(ty, "f32" | "f64");
+    let float = PRIMITIVES.contains(&ty) && ty.starts_with('f');
     let map = matches!(ty, "HashMap" | "BTreeMap");
     let set = matches!(ty, "HashSet" | "BTreeSet");
     let string = matches!(ty, "String" | "str");
@@ -1747,21 +1785,34 @@ fn standard(own: &Ty, name: &str) -> Option<Standard> {
         {
             method(Value, option(own.clone()))
         }
-        "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" | "saturating_add" | "saturating_sub"
-        | "saturating_mul" | "rem_euclid" | "div_euclid" | "pow" | "abs" | "signum" | "swap_bytes" | "rotate_left"
-        | "rotate_right"
+        "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" | "wrapping_div" | "wrapping_rem"
+        | "wrapping_shl" | "wrapping_shr" | "wrapping_pow" | "saturating_add" | "saturating_sub" | "saturating_mul"
+        | "saturating_div" | "saturating_pow" | "swap_bytes" | "reverse_bits" | "rotate_left" | "rotate_right"
+        | "isqrt" | "div_ceil" | "next_multiple_of" | "next_power_of_two"
             if integer =>
         {
             method(Value, own.clone())
         }
-        "sqrt" | "abs" | "floor" | "ceil" | "round" | "trunc" | "powi" | "powf" | "min" | "max" | "exp" | "ln"
-        | "recip" | "clamp"
+        "rem_euclid" | "div_euclid" | "abs" | "signum" if integer || float => method(Value, own.clone()),
+        "pow" if integer => method(Value, own.clone()),
+        "sqrt" | "cbrt" | "floor" | "ceil" | "round" | "trunc" | "fract" | "powi" | "powf" | "min" | "max"
+        | "clamp" | "mul_add" | "recip" | "hypot" | "copysign" | "exp" | "exp2" | "ln" | "log" | "log2" | "log10"
+        | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "to_degrees" | "to_radians"
             if float =>
         {
             method(Value, own.clone())
         }
+        "is_nan" | "is_finite" | "is_infinite" | "is_sign_negative" | "is_sign_positive" if float => {
+            method(Value, truth())
+        }
+        "is_power_of_two" | "is_multiple_of" if integer => method(Value, truth()),
         "min" | "max" | "clamp" if integer || matches!(ty, "char" | "bool") => provided(Value, own.clone()),
-        "count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros" if integer => method(Value, Ty::std("u32")),
+        "count_ones" | "count_zeros" | "leading_ones" | "leading_zeros" | "trailing_ones" | "trailing_zeros"
+        | "ilog" | "ilog2" | "ilog10"
+            if integer =>
+        {
+            method(Value, Ty::std("u32"))
+        }
         "len_utf8" if ty == "char" => method(Value, size()),
         "to_ascii_lowercase" | "to_ascii_uppercase" if ty == "char" || ty == "u8" => method(Shared, own.clone()),
         "is_ascii"
@@ -2173,7 +2224,11 @@ impl<'t, 'a> Typed<'t, 'a> {
                     ("&mut", operand) => Ty::Ref(true, Box::new(operand)),
                     ("*", Ty::Std("*const" | "*mut", target)) => target.into_iter().next().unwrap_or(Ty::Unknown),
                     ("*", operand) => self.types.deref(&operand, depth),
-                    (_, operand) => operated(operand).unwrap_or(Ty::Unknown),
+                    (sign, operand) => {
+                        let path = if sign == "-" { "ops::Neg" } else { "ops::Not" };
+                        let own = self.types.operated(&operand, path, &operand);
+                        own.or_else(|| operated(operand)).unwrap_or(Ty::Unknown)
+                    }
                 }
             }
             // A range with a start gives items. Its item has the type of a bound.
@@ -2192,11 +2247,19 @@ impl<'t, 'a> Typed<'t, 'a> {
                 [a, operator, b] => match text(*operator) {
                     "as" if b.kind() == N::Type => self.types.lower(*b, &self.here(b.range().start), depth),
                     "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||" => Ty::std("bool"),
-                    "+" if self.typed(*a, depth) == Ty::std("String") => Ty::std("String"),
                     // A number literal without a suffix takes the type of the other operand.
-                    "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" => {
+                    sign @ ("+" | "-" | "*" | "/" | "%" | "&" | "|" | "^") => {
                         let (left, right) = (self.typed(*a, depth), self.typed(*b, depth));
-                        match (operated(left), operated(right)) {
+                        if let Some(result) = operation(sign).and_then(|path| self.types.operated(&left, path, &right))
+                        {
+                            return result;
+                        }
+                        let right = match right {
+                            // A number that is not zero divides a number of its type.
+                            Ty::Std("NonZero", mut number) if matches!(sign, "/" | "%") => number.pop(),
+                            right => operated(right),
+                        };
+                        match (operated(left), right) {
                             (Some(left), right) if Some(&left) == right.as_ref() || unsuffixed(*b) => left,
                             (None, Some(right)) if unsuffixed(*a) => right,
                             _ => Ty::Unknown,
@@ -2227,15 +2290,9 @@ impl<'t, 'a> Typed<'t, 'a> {
             N::Expression if (has(expr, "for") || has(expr, "while")) && !has(expr, "|") => Ty::Tuple(Vec::new()),
             N::Expression if has(expr, "unsafe") && parts.len() == 1 => self.typed(parts[0], depth),
             N::Expression if has(expr, "match") || has(expr, "if") => {
-                // The branches: each arm of `match` after its value, or the blocks of `if`.
-                let matched = has(expr, "match");
-                let branches: Vec<_> = parts
-                    .iter()
-                    .skip(usize::from(matched))
-                    .filter(|p| !matches!(p.kind(), N::Pattern | N::Condition | N::Attribute))
-                    .collect();
+                let branches: Vec<_> = branches(expr).collect();
                 // An `if` without `else` has the unit type.
-                if !matched && branches.len() < 2 {
+                if !has(expr, "match") && branches.len() < 2 {
                     return Ty::Tuple(Vec::new());
                 }
                 // The first branch that stays in the expression gives the type. A later branch gives it when its
@@ -2243,10 +2300,10 @@ impl<'t, 'a> Typed<'t, 'a> {
                 let (mut first, mut unread) = (true, false);
                 let (mut unit, mut loose) = (None, None);
                 for branch in branches {
-                    let ty = self.typed(*branch, depth);
+                    let ty = self.typed(branch, depth);
                     if ty == Ty::Tuple(Vec::new()) {
                         // Another branch with a value shows that control never reaches the end of this one.
-                        unit = unit.or(Some(*branch));
+                        unit = unit.or(Some(branch));
                         continue;
                     }
                     let plain = !matches!(ty, Ty::Unknown | Ty::Ref(..) | Ty::Std("Box" | "Rc" | "Arc", _));
@@ -2256,8 +2313,8 @@ impl<'t, 'a> Typed<'t, 'a> {
                     } else if plain || (first && ty != Ty::Unknown) {
                         return ty;
                     }
-                    first &= leaves(*branch);
-                    unread |= !leaves(*branch);
+                    first &= leaves(branch);
+                    unread |= !leaves(branch);
                 }
                 if let Some(branch) = unit.filter(|_| loose.is_none())
                     && !(unread && self.unread(branch, depth))
@@ -2409,19 +2466,54 @@ impl<'t, 'a> Typed<'t, 'a> {
         let Some((names, None)) = segments(expr) else {
             return Ty::Unknown;
         };
-        if let [owner, constant] = names.as_slice()
-            && let Some(primitive) = PRIMITIVES.iter().find(|p| *p == owner)
-            && self.free(owner, false, expr.range().start)
-        {
-            return match *constant {
-                "MAX" | "MIN" | "EPSILON" | "INFINITY" | "NEG_INFINITY" | "NAN" | "MIN_POSITIVE" => Ty::std(primitive),
-                "BITS" => Ty::std("u32"),
-                _ => Ty::Unknown,
-            };
-        }
         self.stated(expr.range().start, &names, depth)
+            .or_else(|| self.generic(expr))
             .or_else(|| self.unit(expr))
+            .or_else(|| {
+                let (primitive, constant) = self.primitive(expr, None)?;
+                match constant.as_str() {
+                    "MAX" | "MIN" | "EPSILON" | "INFINITY" | "NEG_INFINITY" | "NAN" | "MIN_POSITIVE" => {
+                        Some(Ty::std(primitive))
+                    }
+                    "BITS" => Some(Ty::std("u32")),
+                    _ => constant.starts_with("consts::").then(|| Ty::std(primitive)),
+                }
+            })
+            .or_else(|| {
+                let found = self.member_constant(expr.range().start, &names)?;
+                Some(self.types.lower(child(found.item, N::Type)?, &found.scope, depth))
+            })
             .unwrap_or(Ty::Unknown)
+    }
+
+    /// The type of a constant parameter, such as `const N: usize`, of the item around the function.
+    #[must_use]
+    pub fn generic(&self, path: SyntaxNode<'_>) -> Option<Ty> {
+        let list = child(self.owner?, N::Generics)?;
+        let named = |ty: &SyntaxNode<'_>| {
+            let before = text(list).get(..ty.range().start - list.range().start);
+            let before = before.and_then(|t| t.trim_end().strip_suffix(':')?.trim_end().strip_suffix(text(path)));
+            before.is_some_and(|t| t.trim_end().ends_with("const"))
+        };
+        let ty = list.child_nodes().filter(|t| t.kind() == N::Type).find(named)?;
+        Some(self.types.lower(ty, &self.here(ty.range().start), DEPTH))
+    }
+
+    // The constant of a type of the crate, or of the trait around the function, that names such as `Self::NAME` name at
+    // byte `at`.
+    fn member_constant(&self, at: usize, names: &[&str]) -> Option<Callee<'a>> {
+        let (name, owner) = names.split_last()?;
+        let own = self.owner(at, owner);
+        match &own {
+            Ty::Local(file, start, _) => [self.types.impls.get(&(*file, *start)), self.types.of_traits(&own)]
+                .into_iter()
+                .find_map(|all| self.types.only(all?, &own, "const", name)),
+            Ty::Param(_) if *owner == ["Self"] => Some(Callee {
+                item: self.owner?.child_nodes().find(|m| associated(*m, "const", name))?,
+                scope: self.here(at).into_owned(),
+            }),
+            _ => None,
+        }
     }
 
     // The type of a path that names a unit struct or a variant without fields.
@@ -3010,8 +3102,11 @@ impl<'t, 'a> Typed<'t, 'a> {
         let Some(path) = self.origin(path).filter(|p| p.kind() == N::Path) else {
             return Ty::Unknown;
         };
-        if let Some(callee) = self.callee(path) {
+        if let Some(callee) = self.callee(path).or_else(|| self.through_trait(path)) {
             return self.types.result(&self.instance(callee, path, parts, depth), depth);
+        }
+        if let Some(own) = self.through(path, "default::Default", "default") {
+            return own;
         }
         if let Some((ty, _)) = self.constructed(path) {
             return ty;
@@ -3039,8 +3134,11 @@ impl<'t, 'a> Typed<'t, 'a> {
             Some("Err") => return Ty::Std("Result", vec![part(0, false), part(1, true)]),
             _ => {}
         }
-        if names == ["drop"] && self.free("drop", true, at) {
-            return Ty::Tuple(Vec::new());
+        // Some functions of `mem` are in the prelude.
+        if let [name @ ("drop" | "size_of" | "size_of_val" | "align_of" | "align_of_val")] = names[..]
+            && self.free(name, true, at)
+        {
+            return library_call(&format!("mem::{name}"), argument);
         }
         if let Some(Named::Foreign(whole)) = self.types.facts.named(self.scope.file, self.key(at), &names, true)
             && let Some((_, path)) = whole.split_once("::")
@@ -3087,6 +3185,7 @@ impl<'t, 'a> Typed<'t, 'a> {
             ("CStr", "from_bytes_with_nul" | "from_bytes_until_nul") => fallible(Ty::shared(Ty::std(own))),
             ("File", "options") => Ty::std("OpenOptions"),
             ("File", "open" | "create" | "create_new") => fallible(Ty::std(own)),
+            ("Cow", "Owned") if argument() == Ty::std("String") => Ty::Std(own, vec![Ty::std("str")]),
             ("Cow", "from" | "Borrowed") => match first() {
                 Some(Ty::Ref(false, target)) if unsized_target(&target) => Ty::Std("Cow", vec![*target]),
                 _ => Ty::Unknown,
@@ -3125,6 +3224,22 @@ impl<'t, 'a> Typed<'t, 'a> {
                 other => other,
             },
         }
+    }
+
+    // The function of a trait implementation of the crate that `T::name` or `<T as Trait>::name` names.
+    fn through_trait(&self, path: SyntaxNode<'a>) -> Option<Callee<'a>> {
+        let at = path.range().start;
+        let (own, name) = match segments(path) {
+            Some((names, _)) => {
+                let (name, owner) = names.split_last().filter(|(_, owner)| !owner.is_empty())?;
+                (self.owner(at, owner), *name)
+            }
+            None => (
+                self.types.lower(child(path, N::Type)?, &self.here(at), DEPTH),
+                words(path).last()?.1,
+            ),
+        };
+        self.types.provided(&own, name)
     }
 
     // The function with the generic parameters that a call states: by the arguments of its path, or by the first value
@@ -3377,7 +3492,7 @@ impl<'t, 'a> Typed<'t, 'a> {
 
     /// Whether a value of this type is `Copy`, by what the crate states: a primitive type other than `str`, a
     /// `Duration`, an `Instant`, a `NonZero`, an IP address, a shared reference, a tuple or an array of such types, an
-    /// `Option` or a `Poll` of one, a type of the crate that derives `Copy` or implements it with `Copy` bounds only, or
+    /// `Option`, a `Poll`, a `Saturating` or a `Wrapping` of one, a type of the crate that derives `Copy` or implements it with `Copy` bounds only, or
     /// a generic parameter with a `Copy` bound. Each other type is not.
     #[must_use]
     pub fn copy(&self, ty: &Ty) -> bool {
@@ -3390,7 +3505,9 @@ impl<'t, 'a> Typed<'t, 'a> {
         };
         match ty {
             Ty::Ref(mutable, _) => !mutable,
-            Ty::Std("Option" | "Poll", args) => args.len() == 1 && args.iter().all(|a| self.copied(a, depth)),
+            Ty::Std("Option" | "Poll" | "Saturating" | "Wrapping", args) => {
+                args.len() == 1 && args.iter().all(|a| self.copied(a, depth))
+            }
             Ty::Std("Result", args) => args.len() == 2 && args.iter().all(|a| self.copied(a, depth)),
             Ty::Std("Duration" | "Instant" | "NonZero" | "NonNull" | "FileType" | "*const" | "*mut", _) => true,
             Ty::Std("IpAddr" | "Ipv4Addr" | "Ipv6Addr", _) => true,
@@ -3398,17 +3515,18 @@ impl<'t, 'a> Typed<'t, 'a> {
             Ty::Tuple(parts) => parts.iter().all(|p| self.copied(p, depth)),
             Ty::Array(element, _) => self.copied(element, depth),
             Ty::Local(file, start, args) => self.types.copy_local(*file, *start, args, &|a| self.copied(a, depth)),
-            Ty::Param(name) => self.bounded(name),
+            Ty::Param(name) => self.bounded(name, "marker::Copy"),
             Ty::Slice(_) | Ty::Unknown => false,
         }
     }
 
-    // Whether the function or the item that holds it bounds the generic parameter `name` by `Copy`. A trait bounds
-    // `Self` by its supertraits.
-    fn bounded(&self, name: &str) -> bool {
+    /// Whether the function or the item that holds it bounds the generic parameter `name` by a trait of the standard
+    /// library without arguments, such as `marker::Copy`. A trait bounds `Self` by its supertraits.
+    #[must_use]
+    pub fn bounded(&self, name: &str, path: &str) -> bool {
         [Some(self.function), self.owner].into_iter().flatten().any(|item| {
             let key = item.range().start;
-            let marker = |b: SyntaxNode<'_>| self.types.marker(self.scope.file, key, b);
+            let marker = |b: SyntaxNode<'_>| self.types.marker(self.scope.file, key, b, path);
             let supertrait =
                 name == "Self" && has(item, "trait") && item.child_nodes().any(|b| b.kind() == N::Path && marker(b));
             supertrait || bounds(item).into_iter().any(|(n, b)| n == name && marker(b))
@@ -3747,9 +3865,9 @@ impl<'t, 'a> Typed<'t, 'a> {
                         && parent.child_nodes().next().is_some_and(|s| s.range() != at.range())
                 }
                 N::Expression if has(parent, "if") => at.kind() != N::Condition,
-                // An `unsafe` block and a bare block give the value of their last expression.
+                // An `unsafe` or `const` block and a bare block give the value of their last expression.
                 N::Expression => {
-                    at.kind() == N::Block && (text(parent).starts_with("unsafe") || text(parent).starts_with('{'))
+                    at.kind() == N::Block && ["unsafe", "const", "{"].iter().any(|w| text(parent).starts_with(w))
                 }
                 _ => false,
             };

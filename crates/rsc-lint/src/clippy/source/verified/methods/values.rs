@@ -60,6 +60,8 @@ pub(super) fn saturating<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, checked: 
         Some(n) if src(n).ends_with("::max_value()") => true,
         Some(n) if src(n).ends_with("::min_value()") => false,
         Some(n) if !matches!(n.kind(), N::Literal | N::Path | N::Prefix) || body.typed.constant(n) => return,
+        // The driver does not know the constants of the old modules, such as `std::u32::MAX`.
+        Some(n) if defaults::words(n).len() > 2 => return,
         Some(n) if body.typed.value(n) == Some(greatest) => true,
         Some(n) if body.typed.integer(n) == Some(least) => false,
         Some(_) => return,

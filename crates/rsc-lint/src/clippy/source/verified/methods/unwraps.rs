@@ -84,12 +84,15 @@ impl<'a> Body<'_, '_, 'a> {
 
     // A local has the type that it states, or the type of its value.
     fn named(&self, path: Node<'a>, hops: u32) -> bool {
+        if src(path) == "self" {
+            return true;
+        }
         let locals = self.typed.locals();
         let Some(local) = locals.at(path.range().start).and_then(|i| locals.get(i)) else {
             let primitive = src(path)
                 .split_once("::")
                 .is_some_and(|(owner, _)| integer_type(owner) || matches!(owner, "f32" | "f64"));
-            return src(path) == "self" || !primitive && self.typed.ty(path).is_some_and(|ty| certain(&ty));
+            return !primitive && self.typed.ty(path).is_some_and(|ty| certain(&ty));
         };
         let node = |r: &Option<Span>| r.as_ref().and_then(|r| spanning(self.function, r));
         node(&local.ty).is_some_and(spelled)
@@ -115,11 +118,21 @@ impl<'a> Body<'_, '_, 'a> {
             let Some(item) = self.exports.definition(file, start) else {
                 return false;
             };
-            let mut types = nodes(item, N::Generics)
-                .take(1)
-                .flat_map(|g| nodes(g, N::TypeParameter));
-            // Each type of the function needs an argument that states it.
-            let open = types.any(|t| !params(item).any(|p| token(p, src(t)).is_some()));
+            // Each parameter of the function needs an argument that states it. None states a constant, or a lifetime
+            // that a bound names.
+            let header = || [N::Generics, N::Where].into_iter().filter_map(|kind| child(item, kind));
+            let bound = |l| {
+                let names = header()
+                    .flat_map(|n| n.tokens())
+                    .filter(|(_, r)| slice(item, r.clone()) == src(l));
+                names.count() > 1
+            };
+            let open = child(item, N::Generics).is_some_and(|g| {
+                let unstated = |p| !params(item).any(|a| token(a, src(p)).is_some());
+                word(g, "const")
+                    || nodes(g, N::TypeParameter).any(unstated)
+                    || nodes(g, N::LifetimeParameter).any(|l| unstated(l) || bound(l))
+            });
             let owned = self.typed.qualifier(path);
             return (owned == Ty::Unknown || certain(&owned)) && !open && known();
         }

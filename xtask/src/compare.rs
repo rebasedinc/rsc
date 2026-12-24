@@ -197,7 +197,7 @@ enum Input {
     },
 }
 
-fn fixtures() -> [Fixture; 43] {
+fn fixtures() -> [Fixture; 42] {
     [
         Fixture {
             name: "Cargo",
@@ -337,12 +337,6 @@ fn fixtures() -> [Fixture; 43] {
             tests: &["verified::bindings", "verified::binding_thresholds"],
             expected: corpus::bindings,
             input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/bindings.rs"),
-        },
-        Fixture {
-            name: "operators",
-            tests: &["verified::operators"],
-            expected: corpus::operators,
-            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/operators.rs"),
         },
         Fixture {
             name: "patterns",

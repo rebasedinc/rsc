@@ -797,42 +797,34 @@ fn h() {}";
     );
 }
 
-/// Four operator rules propose a method that a minimum Rust version below 1.87, 1.73, 1.85 and 1.97 lacks.
-/// The edit then fails to compile. bindgen 0.73.2 states Rust 1.71 and has `size % next_align == 0`.
-/// The pinned driver needs unsigned operands for `is_multiple_of` and `div_ceil`, and a divisor that is no literal.
+/// The pinned driver contradicts the result of Rust on lines 0 to 6 and 9, and it misses both remainders by 1. It calls
+/// lines 0 and 3 always true and lines 1, 2, 4, 5 and 6 always false, but `-1_i8 as u32` is above 300 and
+/// `200_u32 as i8` is below 0. On line 9 it proposes `a != b`, which is true for a NaN.
 #[test]
-fn operator_versions() {
-    let input = b"fn a(a: u32, b: u32) -> bool { a % b == 0 }
-fn b(a: u32, b: &u32) -> bool { 0 < a % b }
-fn c(a: u32, b: u32) -> bool { a % (b + 1) != 0 }
-fn d(a: i32, b: i32) -> bool { a % b == 0 }
-fn e(a: u32) -> bool { a % 4 == 0 }
-fn f(a: u32) -> u32 { (a + 7) / 8 }
-fn g(a: i32) -> i32 { (a + 7) / 8 }
-fn h(a: u32) -> u32 { a & a.wrapping_neg() }
-fn i(a: u32, b: u32) -> u32 { (a + b) / 2 }
-fn j(a: i32, b: i32) -> i32 { (a + b) / 2 }
-fn k(a: usize, b: usize) -> bool { (a + 1) % b == 0 }
-fn l(a: u32) -> u32 { (7 + a) / 8 }
-fn m(a: u32, b: u32) -> bool { a % b == 0u32 }";
-    let edits = |minor| replacements(input, Group::Operators(minor), "clippy::manual_");
+fn operator_differences() {
+    let input = b"fn a(x: u8) -> bool { x & 1 > 1 }
+fn b(x: u8) -> bool { x & 1 <= 1 }
+fn c(x: u8) -> bool { x | 5 > 3 }
+fn d(x: u8) -> bool { x | 5 <= 3 }
+fn e(x: i32) -> bool { x & 0 > -1 }
+fn f(x: i8) -> bool { x as u32 > 300 }
+fn g(x: u32) -> bool { (x as i8) < 0 }
+fn h(n: i32) -> i32 { n % ONE }
+fn i(n: i32) -> i32 { n % (2 - 1) }
+fn j(a: f32, b: f32) -> bool { a < b || a > b }
+const ONE: i32 = 1;";
+    let found = |rule| by_line(input, Group::Operators(u32::MAX), rule);
+    let masks = [(0, "false"), (1, "true"), (2, "true"), (3, "false"), (4, "true")];
     assert_eq!(
-        edits(u32::MAX),
-        [
-            "a.is_multiple_of(b)",
-            "!a.is_multiple_of(*b)",
-            "!a.is_multiple_of(b + 1)",
-            "a.div_ceil(8)",
-            "a.isolate_lowest_one()",
-            "u32::midpoint(a, b)",
-            "i32::midpoint(a, b)",
-            "(a + 1).is_multiple_of(b)",
-            "a.div_ceil(8)",
-            "a.is_multiple_of(b)"
-        ]
+        found("clippy::bad_bit_mask"),
+        masks.map(|(line, result)| (line, format!("this comparison is always {result}")))
     );
-    assert_eq!(edits(86), ["a.div_ceil(8)", "u32::midpoint(a, b)", "a.div_ceil(8)"]);
-    assert!(edits(72).is_empty());
+    assert_eq!(
+        found("clippy::modulo_one"),
+        [7, 8].map(|line| (line, "any number modulo 1 will be 0".to_owned()))
+    );
+    assert_eq!(found("clippy::invalid_upcast_comparisons"), []);
+    assert_eq!(found("clippy::double_comparisons"), []);
 }
 
 /// Six rules that are on by default gave a finding in bindgen 0.73.2 where Clippy gives none.

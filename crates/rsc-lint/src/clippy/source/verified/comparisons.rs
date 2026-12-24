@@ -61,7 +61,7 @@ fn nothing(n: Node<'_>) -> bool {
 }
 
 // The pinned `peel_ref_operators`: the expression without `&`, and without `*` on a reference. A method call adds them.
-fn dereferenced<'a>(typed: &Typed<'_, '_>, n: Node<'a>) -> Node<'a> {
+pub(super) fn dereferenced<'a>(typed: &Typed<'_, '_>, n: Node<'a>) -> Node<'a> {
     let mut n = n;
     while let Some((operator, value)) = prefix(bare(n))
         && (operator.starts_with('&') || operator == "*" && typed.ty(value).is_some_and(|ty| ty.is_ref()))

@@ -54,3 +54,8 @@ fn c04(a: &str) { eprintln!("{}", { let b = a.len() + 0; b }); write!(String::ne
 fn c05(a: &str) { assert_ne!(a, format! {"{a}x"}); let v = vec! {1, 2}; let v = vec![vec! {1, 2}]; println! {"{}", vec!(1).len()}; dbg!(vec!(1, 2)); }
 fn take(v: &[u8]) {}
 unsafe fn c06(p: *const [u8], q: &Vec<u8>, r: &&Vec<u8>) { (&(*p)).len(); (&*p).len(); (&(*q)).len(); (&*q).len(); take(&(*q)); take(&*q); take(&(*(q))); take(&(**r)); take(&(*(*r))); }
+trait Stop { fn shutdown(&self); fn halt(&self); }
+impl Stop for std::net::TcpStream {
+    fn shutdown(&self) { let _ = std::net::TcpStream::shutdown(self, std::net::Shutdown::Both); let a = Stop::halt(self); }
+    fn halt(&self) { let a = std::net::TcpStream::halt(self); let b = self.shutdown(std::net::Shutdown::Both); let c = self.halt(); }
+}

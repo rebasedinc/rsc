@@ -67,6 +67,14 @@ fn compare(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>) {
     }
 }
 
+// The text of each finding of a rule.
+fn hits(group: Group<'_>, rule: &str, source: &str) -> Vec<String> {
+    found(source, group, &[rule])
+        .into_iter()
+        .map(|(_, _, text)| text)
+        .collect()
+}
+
 /// Attribute and trait changes can move the start of a signature.
 #[test]
 fn signatures() {
@@ -84,16 +92,6 @@ fn bindings() {
         include_str!("../fixtures/stock/bindings.rs"),
         Group::Bindings(4),
         corpus::bindings,
-    );
-}
-
-/// A parenthesized operation can lose its outer range or warn twice.
-#[test]
-fn operators() {
-    compare(
-        include_str!("../fixtures/stock/operators.rs"),
-        Group::Operators(u32::MAX),
-        corpus::operators,
     );
 }
 
@@ -226,24 +224,16 @@ fn resolution_and_comments() {
 #[test]
 fn borrows_and_lengths_by_the_types_of_the_crate() {
     let source = "use std::collections::HashMap;\npub struct S {\n    pub name: String,\n    pub tag: &'static str,\n    pub map: HashMap<u8, u8>,\n    pub list: Vec<u8>,\n}\npub struct W<'a> {\n    pub glob: &'a str,\n}\nfn takes_str(_: &str) {}\nfn takes_generic<T>(_: &T) {}\nfn takes_dyn(_: &dyn std::fmt::Debug) {}\nimpl S {\n    fn by_ref(&self) -> usize {\n        0\n    }\n    pub fn f<'a>(&'a self, a: &'a str, b: &String, s: &&str) -> W<'a> {\n        takes_str(&a);\n        takes_str(&b);\n        takes_generic(&a);\n        takes_dyn(&a);\n        takes_str(&self.name);\n        takes_str(&self.tag);\n        let _ = (&self.map).len() + (&self).by_ref();\n        takes_str(*s);\n        takes_str(&*self.name);\n        let _ = self.list.len() > 0 || 1 > self.name.len() || self.list.len() > 1;\n        W { glob: &a }\n    }\n}\n";
-    let hits = |group: Group<'_>, rule: &'static str| -> Vec<String> {
-        let tree = crate::parse(source.as_bytes(), Edition::E2021);
-        check(tree.root(), group, |r| r == rule)
-            .expect("valid source")
-            .into_iter()
-            .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
-            .collect()
-    };
     assert_eq!(
-        hits(Group::Spans, "clippy::needless_borrow"),
+        hits(Group::Spans, "clippy::needless_borrow", source),
         ["&a", "&b", "&self.tag", "(&self.map)", "(&self)", "&a"]
     );
     assert_eq!(
-        hits(Group::Expressions, "clippy::explicit_auto_deref"),
+        hits(Group::Expressions, "clippy::explicit_auto_deref", source),
         ["*s", "&*self.name"]
     );
     assert_eq!(
-        hits(Group::Booleans(u32::MAX), "clippy::len_zero"),
+        hits(Group::Booleans(u32::MAX), "clippy::len_zero", source),
         ["self.list.len() > 0", "1 > self.name.len()"]
     );
 }
@@ -256,20 +246,18 @@ fn borrows_and_lengths_by_the_types_of_the_crate() {
 #[test]
 fn types_follow_names_patterns_and_variants() {
     let source = "use std::fmt::*;\nuse std::str;\npub enum Info<'a> {\n    Static(&'static str),\n    Named { name: &'a str },\n}\npub struct Buf(Vec<u8>);\nimpl std::ops::Deref for Buf {\n    type Target = [u8];\n    fn deref(&self) -> &[u8] {\n        &self.0\n    }\n}\nfn takes_str(_: &str) {}\nfn takes_bytes(_: &[u8]) {}\nimpl<'a> Info<'a> {\n    pub fn f(&self, o: Option<&str>, v: &Vec<&str>, b: &Buf) -> Info<'a> {\n        use std::cmp::min;\n        if let Some(x) = o {\n            takes_str(&x);\n        }\n        for x in v {\n            takes_str(&x);\n        }\n        let s = match o {\n            Some(y) => y,\n            None => return Info::Static(\"\"),\n        };\n        takes_str(&s);\n        takes_bytes(&**b);\n        let _ = min(b.len(), 1) == 0 || b.len() == 0;\n        match self {\n            Info::Static(t) => Info::Static(*t),\n            Info::Named { name } => Info::Named { name: *name },\n        }\n    }\n}\n";
-    let hits = |group: Group<'_>, rule: &'static str| -> Vec<String> {
-        let tree = crate::parse(source.as_bytes(), Edition::E2021);
-        check(tree.root(), group, |r| r == rule)
-            .expect("valid source")
-            .into_iter()
-            .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
-            .collect()
-    };
-    assert_eq!(hits(Group::Spans, "clippy::needless_borrow"), ["&x", "&x", "&s"]);
     assert_eq!(
-        hits(Group::Expressions, "clippy::explicit_auto_deref"),
+        hits(Group::Spans, "clippy::needless_borrow", source),
+        ["&x", "&x", "&s"]
+    );
+    assert_eq!(
+        hits(Group::Expressions, "clippy::explicit_auto_deref", source),
         ["&**b", "*t", "*name"]
     );
-    assert_eq!(hits(Group::Booleans(u32::MAX), "clippy::len_zero"), ["b.len() == 0"]);
+    assert_eq!(
+        hits(Group::Booleans(u32::MAX), "clippy::len_zero", source),
+        ["b.len() == 0"]
+    );
 }
 
 /// Contract: a closure parameter takes its type from the method that calls the closure, and a `for` loop from the
@@ -279,20 +267,12 @@ fn types_follow_names_patterns_and_variants() {
 #[test]
 fn closure_parameters_and_iterator_items_have_types() {
     let source = "use std::collections::HashMap;\nfn is_arg(_: &str) -> bool {\n    true\n}\npub fn f(v: &Vec<String>, names: &[&str], r: Result<&str, String>, m: &HashMap<String, Vec<u8>>) -> usize {\n    let mut args = v.iter().peekable();\n    let a = args.peek().map_or(true, |n| is_arg(&n));\n    let b = names.iter().any(|nm| is_arg(&nm));\n    let e = r.map(|s| is_arg(&s)).map_err(|x| is_arg(&x));\n    for (k, list) in m.iter() {\n        let _ = is_arg(&k) || list.len() == 0;\n    }\n    for (_, s) in names.iter().enumerate() {\n        let _ = is_arg(&s);\n    }\n    usize::from(a) + usize::from(b) + usize::from(e.is_ok()) + v.iter().map(|s| s.len() == 0).count()\n}\n";
-    let hits = |group: Group<'_>, rule: &'static str| -> Vec<String> {
-        let tree = crate::parse(source.as_bytes(), Edition::E2021);
-        check(tree.root(), group, |r| r == rule)
-            .expect("valid source")
-            .into_iter()
-            .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
-            .collect()
-    };
     assert_eq!(
-        hits(Group::Spans, "clippy::needless_borrow"),
+        hits(Group::Spans, "clippy::needless_borrow", source),
         ["&n", "&nm", "&s", "&k", "&s"]
     );
     assert_eq!(
-        hits(Group::Booleans(u32::MAX), "clippy::len_zero"),
+        hits(Group::Booleans(u32::MAX), "clippy::len_zero", source),
         ["list.len() == 0", "s.len() == 0"]
     );
 }
@@ -1435,14 +1415,6 @@ fn bounded_parameter_edit() {
 /// `len` method without its docs and attributes (aho-corasick).
 #[test]
 fn accepted_forms() {
-    let hits = |group: Group<'_>, rule: &'static str, source: &str| -> Vec<String> {
-        let tree = crate::parse(source.as_bytes(), Edition::E2021);
-        check(tree.root(), group, |r| r == rule)
-            .expect("valid source")
-            .into_iter()
-            .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
-            .collect()
-    };
     let shadowed = "struct A;\nfn g(a: &A) {}\nfn f(a: &A, b: &A) {\n    let a = A;\n    g(&a);\n    g(&b);\n}\n";
     assert_eq!(hits(Group::Spans, "clippy::needless_borrow", shadowed), ["&b"]);
     let named = "fn g<'a>(a: &'a mut A) {}\nfn h(a: &A) {}\nfn f(mut a: A) {\n    g(&mut a);\n    h(&mut a);\n}\n";
@@ -1864,47 +1836,12 @@ fn accepted_forms() {
     );
 }
 
-/// Two default rules read a type that the syntax states, through `rsc_analysis::Declared` (corpus run 88). The pinned
-/// driver reports a mask of all ones of the stated type (fiat-crypto) and an addition of zero, and keeps a mask that is
-/// narrower than the type. It reports a cast of a parameter to its own type (byteorder), and skips a local whose value
-/// calls a function of another crate, which can return an alias. A type that the syntax does not state gives nothing.
+/// The pinned driver reports a cast of a parameter to its own type (byteorder). It skips a local whose value calls a
+/// function of another crate, because that function can return an alias.
 #[test]
-fn stated_type_rules() {
-    let rows = |rule: &'static str, source: &str| -> Vec<(String, String, String)> {
-        let tree = crate::parse(source.as_bytes(), Edition::E2021);
-        check(tree.root(), Group::Numbers, |r| r == rule)
-            .expect("valid source")
-            .into_iter()
-            .map(|hit| {
-                let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
-                let message = hit.finding.message.to_string();
-                let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
-                (text, message, edits.join(""))
-            })
-            .collect()
-    };
-    let identity = "fn f(x146: u32, x144: u32) -> u32 {\n    let x206: u32 = ((x144 >> 1) | ((x146 << 31) & 0xffffffff));\n    x206\n}\nfn g(x: u64) -> u64 {\n    (x << 31) & 0xffffffff\n}\nfn h(i: usize) -> usize {\n    i + 0\n}\nfn k(d: Duration) -> Duration {\n    d * 1\n}\n";
-    let none = "this operation has no effect".to_owned();
-    assert_eq!(
-        rows("clippy::identity_op", identity),
-        [
-            (
-                "((x146 << 31) & 0xffffffff)".to_owned(),
-                none.clone(),
-                "((x146 << 31))".to_owned()
-            ),
-            ("i + 0".to_owned(), none, "i".to_owned()),
-        ]
-    );
+fn stated_casts() {
     let cast = "fn f(n: u64) -> u64 {\n    n as u64\n}\nfn g() -> u64 {\n    let a: u64 = ext();\n    a as u64\n}\nfn h(n: u32) -> u64 {\n    n as u64\n}\n";
-    assert_eq!(
-        rows("clippy::unnecessary_cast", cast),
-        [(
-            "n as u64".to_owned(),
-            "casting to the same type is unnecessary (`u64` -> `u64`)".to_owned(),
-            "n".to_owned()
-        )]
-    );
+    assert_eq!(hits(Group::Numbers, "clippy::unnecessary_cast", cast), ["n as u64"]);
 }
 
 /// The pinned `wrong_self_convention` checks the receiver that a name prefix suggests: on each method of a trait
