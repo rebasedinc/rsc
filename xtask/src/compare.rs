@@ -246,7 +246,6 @@ fn fixtures() -> [Fixture; 43] {
                 "numeric_arguments",
                 "numeric_options",
                 "expansion::nested_forwarding",
-                "expansion::forwarded_comment",
                 "expansion::unit_order",
                 "expansion::literal_origins",
                 "expansion::signature_origins",
@@ -964,12 +963,7 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
             && span.contains(r#""is_primary":true"#)
     };
     let no_edit = r#""suggested_replacement":null,"suggestion_applicability":null"#;
-    let labeled = matches!(
-        hit.rule,
-        "clippy::repr_packed_without_abi"
-            | "clippy::empty_line_after_doc_comments"
-            | "clippy::empty_line_after_outer_attr"
-    );
+    let labeled = hit.rule == "clippy::repr_packed_without_abi";
     let labels: &[(std::ops::Range<usize>, &str)] = if hit.rule == "clippy::lint_groups_priority" {
         if !line.contains(&format!(r#""message":"{}","code":null,"level":"note""#, packages::NOTE)) {
             return false;

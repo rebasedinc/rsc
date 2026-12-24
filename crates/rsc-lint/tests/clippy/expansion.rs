@@ -90,35 +90,6 @@ fn unit_order() {
     );
 }
 
-/// A forwarded doc comment becomes an outer attribute. Preserve the second CRLF and the declaration label.
-/// A local expansion with the same original bytes must not repeat the warning.
-#[test]
-fn forwarded_comment() {
-    let src = b"emit!{/// A\r\n   \r\npub fn f() {}}";
-    let tree = parse(src, Edition::E2024);
-    let item = SourceItem::parse(0, &tree, 6..src.len() - 1).expect("complete function");
-    let [hit] = item
-        .check(
-            &[Caller("src"), LocalExpansion],
-            64,
-            |name| name.starts_with("clippy::empty_line_after_"),
-            |_, _, _| Some(Warn),
-        )
-        .expect("known contexts")
-        .try_into()
-        .expect("one forwarded warning");
-    let attr = "clippy::empty_line_after_outer_attr";
-    assert_eq!(
-        (hit.occurrence, hit.finding.rule, hit.finding.range.clone()),
-        (0, attr, 6..16)
-    );
-    assert_eq!(
-        hit.finding.related,
-        Some((18..26, "the attribute applies to this function"))
-    );
-    assert_eq!(hit.finding.edits(), [(11..16, "MaybeIncorrect", String::new())]);
-}
-
 /// A forwarded literal keeps the file offsets of both delimiters and each expression edit.
 /// Generated numbers and operators skip grouping checks. An unknown plain-string policy must block the whole item.
 #[test]

@@ -157,8 +157,6 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `needless_raw_string_hashes` | `r#"\d+"#` gives `r"\d+"` under the default setting. | `r#"a"b"#` needs its hashes. |
 | `octal_escapes` | `b"\01"` contains a null byte and one digit. | `b"\\01"` starts with a literal backslash. |
 | `tabs_in_doc_comments` | Two adjacent tabs in a doc comment give one warning. | An ordinary comment has no documentation effect. |
-| `empty_line_after_doc_comments` | A blank line separates `/// Text` from its function. | A paragraph inside a block comment stays intact. |
-| `empty_line_after_outer_attr` | A blank line separates `#[inline]` from its function. | A line break alone keeps the attribute attached. |
 | `cfg_not_test` | `#[cfg(not(test))]` excludes an item from tests. | `#[cfg(any(test, not(test)))]` includes both modes. |
 | `almost_complete_range` | `'a'..'z'` excludes `'z'`. | `'a'..='z'` includes both bounds. |
 | `int_plus_one` | `low + 1 <= high` uses a one-unit offset. | `low + 2 <= high` has a different boundary. |
@@ -206,10 +204,8 @@ Review the endpoint before you change `..` to `..=`. Only the operator changes. 
 For an integer offset, review overflow and overloaded operators. With overflow checks, `low + 1` can panic when `low` equals `u8::MAX`.
 The strict comparison `low < high` omits the addition. The check keeps the warning and withholds the replacement.
 
-The [blank line checks](../../crates/rsc-lint/src/clippy/source/items/spacing.rs) label the declaration that owns the attribute.
+The [blank line checks](../../crates/rsc-lint/src/clippy/source/verified/gaps.rs) label the declaration that owns the attribute.
 Review all gaps in that warning together. The proposed edits remove only whitespace. They preserve comments and the final line ending.
-A forwarded doc comment becomes an outer attribute. Exclude generated items and attributes that lose their original range.
-The check recognizes an inactive `cfg_attr(any(), ...)`. Other conditional attributes need verified ranges.
 
 ## Check imports
 

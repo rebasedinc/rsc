@@ -154,7 +154,6 @@ impl<'s> SourceItem<'s> {
                 continue;
             }
             run.expanded = expanded;
-            run.forwarded = !expanded;
             let mut checks = SourceChecks::with_passes(run, self.numbers, self.allow_one_hash, directory);
             let mut resolve = |rule, site| {
                 level(occurrence, rule, site).ok_or(ItemError::Policy {
@@ -230,8 +229,6 @@ fn in_expansion(rule: &str) -> bool {
         rule,
         super::items::BINDINGS
             | super::items::RECEIVER
-            | super::items::DOC_GAP
-            | super::items::ATTRIBUTE_GAP
             | super::items::STATIC_REFS
             | super::expressions::GROUPINGS
             | "clippy::precedence"
@@ -255,11 +252,6 @@ impl SourceMatch<'_> {
             Change::Multipart(_, parts) => {
                 for (range, _) in parts {
                     *range = start + range.start..start + range.end;
-                }
-            }
-            Change::BlankLines(gaps) => {
-                for gap in gaps {
-                    *gap = start + gap.start..start + gap.end;
                 }
             }
             _ => {}

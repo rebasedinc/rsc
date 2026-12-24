@@ -23,6 +23,7 @@ mod external;
 mod flow;
 mod format;
 mod futures;
+mod gaps;
 mod imports;
 mod indexing;
 mod iterators;
@@ -112,7 +113,8 @@ pub enum Group<'a> {
         /// in the code. [`format_macros`] reads them from the source of a dependency. A local macro needs no entry.
         macros: &'a [&'a str],
     },
-    /// Line and block documentation. Supply the resolved include path and text when available.
+    /// Line and block documentation and the empty lines after an attribute. Supply the resolved include path and text
+    /// when available.
     Docs(Option<(&'a str, &'a str)>),
     /// Unsigned shifts, signed remainders and direct floating constants.
     Numbers,
@@ -722,7 +724,10 @@ fn compare(
         Group::Patterns(minor) => matches::run(root, exports, config, minor, &enabled, &mut out),
         Group::Loops => loops::run(root, &mut out, exports),
         Group::Format { minor, mixed, macros } => format::run(root, &mut out, minor, mixed, macros, exports),
-        Group::Docs(include) => docs::run(root, &mut out, include, exports),
+        Group::Docs(include) => {
+            docs::run(root, &mut out, include, exports);
+            gaps::run(root, exports, &mut out);
+        }
         Group::Numbers => numbers::run(root, exports, &mut out),
         Group::Booleans(minor) => booleans::run(root, &mut out, &enabled, minor, exports, config),
         Group::Spans => spans::run(root, &mut out, exports),

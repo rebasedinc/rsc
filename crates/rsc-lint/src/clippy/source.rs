@@ -81,7 +81,6 @@ enum Change<'a> {
     Alternatives(&'static str, Vec<Vec<(Range<usize>, String)>>),
     Octal(u8),
     Tabs,
-    BlankLines(Vec<Range<usize>>),
     Number(NumericMatch<'a>),
     Raw(RawStringMatch, usize),
     Precedence(PrecedenceMatch<'a>, usize),
@@ -130,7 +129,6 @@ impl<'a> SourceMatch<'a> {
             Change::Remove(range) => vec![(range, automatic, String::new())],
             Change::Multipart(mode, parts) => parts.into_iter().map(|(r, text)| (r, mode, text)).collect(),
             Change::Tabs => vec![(self.range.clone(), "MaybeIncorrect", "    ".repeat(self.range.len()))],
-            Change::BlankLines(gaps) => gaps.into_iter().map(|r| (r, "MaybeIncorrect", String::new())).collect(),
             Change::Alternatives(mode, choices) => {
                 choices.into_iter().flatten().map(|(r, text)| (r, mode, text)).collect()
             }
@@ -182,8 +180,6 @@ struct Passes {
     raw: bool,
     octal: bool,
     tabs: bool,
-    spacing: bool,
-    forwarded: bool,
     numbers: bool,
     expanded: bool,
     visibility: bool,
@@ -251,8 +247,6 @@ impl Passes {
             ranges: include(expressions::RANGE),
             octal: include(tokens::OCTAL),
             tabs: include(tokens::TABS),
-            spacing: include(items::DOC_GAP) || include(items::ATTRIBUTE_GAP),
-            forwarded: false,
             visibility: include("clippy::pub_with_shorthand")
                 || include("clippy::pub_without_shorthand")
                 || include("clippy::needless_pub_self"),
@@ -420,7 +414,6 @@ impl SourceChecks {
             N::File if run.singles => self.items.index_imports(node, false),
             N::Item
                 if run.visibility
-                    || run.spacing
                     || run.fields
                     || run.bindings
                     || run.static_refs

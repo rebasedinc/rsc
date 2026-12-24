@@ -459,52 +459,6 @@ pub fn continued()
 pub fn one_tuple() -> ((),) { ((),) }
 pub fn statement() { (); }
 
-/// A gap.
-
-pub fn blank_doc() {}
-
-#[inline]
-// Keep the explanation.
-
-pub fn blank_attr() {}
-
-#[must_use]
-
-#[inline]
-
-pub fn two_gaps() -> u8 { 1 }
-
-/** A longer gap. */
-
-
-pub struct Gap;
-
-/// Attached.
-#[inline]
-pub fn attached() {}
-
-/// A block comment follows.
-/* Keep
-
-   the paragraph. */
-pub fn paragraph() {}
-
-#[allow(clippy::empty_line_after_outer_attr, reason = "control")]
-
-pub fn quiet_gap() {}
-
-#[derive ( Clone )]
-
-pub struct Consumed;
-
-#[cfg_attr(all(), inline)]
-
-pub fn transformed() {}
-
-#[cfg_attr(any(), inline)]
-
-pub fn inactive_attr() {}
-
 macro_rules! emit_items {
     ($caller:item) => {
         $caller

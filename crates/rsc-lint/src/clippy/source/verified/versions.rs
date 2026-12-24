@@ -35,17 +35,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, scopes
     let skipped = ["use", "mod", "macro_rules", "extern"];
     // An attribute macro, such as `rustversion::since`, can rewrite its item.
     let rewritten = |i: Node<'_>| {
-        i.child_nodes().filter(|a| a.kind() == N::Attribute).any(|a| {
-            let path = src(a)
-                .trim_start_matches(['#', '!', '['])
-                .split(['(', '=', ']', ' '])
-                .next()
-                .unwrap_or_default();
-            path.contains("::")
-                && !["clippy::", "rustfmt::", "diagnostic::"]
-                    .iter()
-                    .any(|t| path.starts_with(t))
-        })
+        let mut attributes = i.child_nodes().filter(|a| a.kind() == N::Attribute);
+        attributes.any(|a| gaps::path(a).is_some_and(gaps::external))
     };
     let imported = |name: &str| nodes(root, N::Item).any(|i| word(i, "use") && src(i).contains(name));
     let free = |start: usize, name: &str| {

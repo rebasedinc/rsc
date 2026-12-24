@@ -2,11 +2,9 @@
 
 mod imports;
 mod signatures;
-mod spacing;
 
 pub use imports::{SINGLE_COMPONENT_PATH_IMPORTS, import_deletions};
 pub(super) use signatures::{INLINE_BOUNDS, RECEIVER, SPLIT_BOUNDS};
-pub(super) use spacing::{ATTRIBUTE_GAP, DOC_GAP};
 
 use std::{collections::BTreeMap, ops::Range, path::MAIN_SEPARATOR};
 
@@ -74,14 +72,6 @@ impl Items {
             }
         }
         let parent = self.scopes.last().map(|(_, body)| body);
-        // The pinned pass checks no item of an `extern` block.
-        if run.spacing
-            && start != item.range().start
-            && !matches!(parent, Some(Body::Foreign))
-            && let Some(hit) = spacing::check(item, start, keyword.start, run.forwarded)
-        {
-            emit(hit);
-        }
         let associated = matches!(parent, Some(Body::Associated | Body::Foreign | Body::Trait));
         let in_trait = matches!(parent, Some(Body::Trait));
         let has = |word: &[u8]| {

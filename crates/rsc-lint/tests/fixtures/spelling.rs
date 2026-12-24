@@ -418,7 +418,6 @@ fn units(out: &mut Vec<Finding>, native: bool) {
         " where F: Fn(u8) -> ()",
         true,
     ));
-    spacing(out);
     out.extend(super::structure::expanded());
     out.extend([arrow, commented]);
     out.push(unit("return ();", "()", "unneeded `()`", "remove the `()`", true));
@@ -428,62 +427,6 @@ fn units(out: &mut Vec<Finding>, native: bool) {
         if native && context.starts_with("//") {
             hit.edits[0].0.start += "\n    ".len();
         }
-        out.push(hit);
-    }
-}
-
-// Each range starts at the affected comment or attribute. Only the blank separators can change.
-fn spacing(out: &mut Vec<Finding>) {
-    let doc = "clippy::empty_line_after_doc_comments";
-    let attr = "clippy::empty_line_after_outer_attr";
-    let function = "the attribute applies to this function";
-    let one = "if the empty line is unintentional, remove it";
-    let many = "if the empty lines are unintentional, remove them";
-    let single = (attr, "empty line after outer attribute", function, one);
-    let pair = (attr, "empty lines after outer attribute", function, many);
-    let note = (
-        doc,
-        "empty line after doc comment",
-        "the comment documents this function",
-        one,
-    );
-    let block = (
-        doc,
-        "empty lines after doc comment",
-        "the comment documents this struct",
-        many,
-    );
-    for ((rule, message, label, help), part, declaration, blanks) in [
-        (note, "/// A gap.\n", "pub fn blank_doc", &[(10, 11)][..]),
-        (
-            single,
-            "#[inline]\n// Keep the explanation.\n",
-            "pub fn blank_attr",
-            &[(34, 35)],
-        ),
-        (
-            pair,
-            "#[must_use]\n\n#[inline]\n",
-            "pub fn two_gaps",
-            &[(11, 12), (22, 23)],
-        ),
-        (block, "/** A longer gap. */\n\n", "pub struct Gap", &[(20, 22)]),
-        (
-            single,
-            "#[cfg_attr(any(), inline)]\n",
-            "pub fn inactive_attr",
-            &[(26, 27)],
-        ),
-    ] {
-        let owner = anchor(declaration);
-        let mut hit = simple(part, rule, message, None);
-        let start = hit.range.start;
-        hit.related = Some((owner..owner + declaration.len(), label.into()));
-        hit.advice = Some(("help", help.into()));
-        hit.edits = blanks
-            .iter()
-            .map(|&(a, b)| (start + a..start + b, "MaybeIncorrect", String::new()))
-            .collect();
         out.push(hit);
     }
 }

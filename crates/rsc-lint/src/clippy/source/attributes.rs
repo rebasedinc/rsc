@@ -182,23 +182,6 @@ struct Hits<'a> {
     late: Vec<SourceMatch<'a>>,
 }
 
-// A derive or an active conditional can replace the attribute before Clippy examines its location.
-// Only an empty `any()` proves a conditional inert here. Other conditions need verified expansion ranges.
-pub(super) fn keeps_range(node: SyntaxNode<'_>) -> bool {
-    use arguments::arguments;
-    let Some(attr) = Meta::cast(node, node.source()) else {
-        return node.single_token().is_some();
-    };
-    match attr.name {
-        b"derive" => false,
-        b"cfg_attr" => attr
-            .body
-            .and_then(|args| arguments(args).next())
-            .is_some_and(|a| a.name == b"any" && a.list.is_some_and(|p| arguments(p).next().is_none())),
-        _ => true,
-    }
-}
-
 fn proposal<'a>(mut hit: SourceMatch<'a>, mode: &'static str, text: impl Into<Cow<'a, str>>) -> SourceMatch<'a> {
     hit.change = Change::Proposal(mode, text.into());
     hit
