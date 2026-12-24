@@ -121,6 +121,44 @@ fn scoped_policy() {
     }
 }
 
+/// An attribute sets the level of a rustc lint by its name or by a group, as the pinned rustc applies it.
+/// Before, the policy kept no name of such a lint, and each query gave the inherited level.
+#[test]
+fn rustc_levels() {
+    use rsc_lint::clippy::{Decision, SourcePolicy};
+    let src = r#"fn f() { let a = 1; #[allow(unused_variables)] let b = 1; #[allow(unused)] { let c = 1; } #[deny(unused)] { let d = 1; } }
+#[expect(unused_variables)] fn g() { let e = 1; }
+#[allow(unused)] fn h() { let i = 1; #[warn(unused_variables)] let j = 1; }
+#[deny(unused_variables)] #[allow(unused)] fn k() { let l = 1; }
+#[allow(unused)] #[deny(unused_variables)] fn m() { let n = 1; }
+#[allow(r#unused_variables, clippy::all)] fn o() { let p = 1; }
+#[allow(dead_code)] fn q() { let r = 1; }"#;
+    let tree = parse(src.as_bytes(), rsc_syntax::Edition::E2024);
+    let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
+    let level = |name: &str| {
+        let at = src.find(&format!("let {name}")).unwrap();
+        policy.at(at, "unused_variables", &["unused"], Warn).unwrap()
+    };
+    let expected = [
+        ("a", Warn),
+        ("b", Allow),
+        ("c", Allow),
+        ("d", Deny),
+        ("i", Allow),
+        ("j", Warn),
+        ("l", Allow),
+        ("n", Deny),
+        ("p", Allow),
+        ("r", Warn),
+    ];
+    for (name, expected) in expected {
+        assert_eq!(level(name), Decision::Level(expected), "{name}");
+    }
+    let marker = "#[expect(unused_variables)]";
+    let start = src.find(marker).unwrap();
+    assert_eq!(level("e"), Decision::Expect(start..start + marker.len()));
+}
+
 /// The first item's level must never suppress a manifest warning. Invalid input must not look clean.
 #[test]
 fn crate_policy() {

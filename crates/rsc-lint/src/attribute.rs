@@ -51,6 +51,15 @@ fn parts<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> impl Iterator<Item = Par
 pub(super) enum LintTarget<'a> {
     Warnings,
     Clippy(&'a str),
+    /// A lint or a group of rustc.
+    Rustc(&'a str),
+}
+
+impl<'a> LintTarget<'a> {
+    /// The target of a rule or a group by its name in the catalog.
+    pub(super) fn named(name: &'a str) -> Self {
+        name.strip_prefix("clippy::").map_or(Self::Rustc(name), Self::Clippy)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -388,7 +397,12 @@ impl<'a> Attribute<'a> {
                     visit(LintTarget::Warnings, span(name).into())
                 }
                 [Some(Part::Text(name)), None, None, None]
-                    if str::from_utf8(name).is_ok_and(crate::definition::identifier) => {}
+                    if str::from_utf8(name).is_ok_and(crate::definition::identifier) =>
+                {
+                    if let Ok(name) = str::from_utf8(name) {
+                        visit(LintTarget::Rustc(name), span(name.as_bytes()).into());
+                    }
+                }
                 [None, None, None, None] => (),
                 _ => args.unsupported = true,
             }

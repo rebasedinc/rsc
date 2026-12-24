@@ -522,13 +522,15 @@ fn fixtures() -> [Fixture; 39] {
     ]
 }
 
-/// Count each selector once. A control can appear in several fixtures.
+/// Count each selector of the Clippy catalog once. A control can appear in several fixtures. rustc owns
+/// `unreachable_pub`.
 pub(super) fn selectors() -> Result<BTreeSet<String>, String> {
     let probes = recorded::chosen(&BTreeSet::new())?;
     let hits = fixtures().into_iter().flat_map(|fixture| (fixture.expected)(false));
     let names = probes
         .iter()
         .flat_map(recorded::selected)
+        .filter(|rule| *rule != "unreachable_pub")
         .chain(hits.map(|hit| hit.rule));
     Ok(names.map(str::to_owned).collect())
 }

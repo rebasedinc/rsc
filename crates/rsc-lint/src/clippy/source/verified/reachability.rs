@@ -3,11 +3,25 @@
 use rsc_resolve::{Crate, Effective, Item, Owner, Visibility};
 
 use super::{Element, Kind, MACHINE, N, Node, Report, Span, child, declared, slice};
-use crate::attribute::trivia;
+use crate::{
+    Level,
+    attribute::trivia,
+    catalog::{Entry, Provider},
+};
+
+/// The rule in the compiler. Only `warnings` groups it.
+pub(super) const RULE: Entry<'static> = Entry {
+    name: "unreachable_pub",
+    default: Level::Allow,
+    description: "`pub` items not reachable from crate root",
+    groups: &[],
+    provider: Provider::Clippy,
+};
 
 /// The keywords that stand before the name of an item.
 const NAMED: &[&str] = &["enum", "macro_rules", "mod", "struct", "trait", "type", "union"];
 
+/// Each report with the index of its file. Partial facts give none.
 pub(super) fn run(facts: &Crate<'_>) -> Vec<(usize, Report)> {
     let mut out = Vec::new();
     if facts.partial().is_some() {
@@ -25,7 +39,7 @@ pub(super) fn run(facts: &Crate<'_>) -> Vec<(usize, Report)> {
             {
                 continue;
             }
-            let mut report = Report::new("unreachable_pub", "unreachable `pub` item", definition(node));
+            let mut report = Report::new(RULE.name, "unreachable `pub` item", definition(node));
             let scope = |effective| restriction(facts, item, effective);
             if scope(item.effective) == scope(item.largest) {
                 report.edit(vis.range(), MACHINE, scope(item.effective));

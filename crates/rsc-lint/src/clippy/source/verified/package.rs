@@ -1,5 +1,6 @@
 //! One crate as the driver checks it in one build: each group, [`SourceChecks`], [`AttributeChecks`] and
-//! [`types::Limits`] on each module file, with the levels of the package, the crate and each file.
+//! [`types::Limits`] on each module file, and rustc `unreachable_pub`, with the levels of the package, the crate and each
+//! file.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -138,6 +139,14 @@ pub fn check_crate<'f>(
         }
         Some(inherited)
     };
+    // The level of a rule at an offset of a file, or none where the rule is off or expected.
+    let on = |file: usize, e: Entry<'static>, at: usize| -> Option<Level> {
+        let policy = policies.get(file)?.as_ref().ok()?;
+        match policy.at(at, e.name, e.groups, inherit(file, e)?)? {
+            Decision::Level(l) if l != Level::Allow => Some(l),
+            _ => None,
+        }
+    };
     let limits = types::Limits {
         avoid_breaking_exported_api: config
             .boolean("avoid-breaking-exported-api")
@@ -222,21 +231,8 @@ pub fn check_crate<'f>(
                 return;
             }
             let Some(e) = clippy(hit.rule) else { return };
-            // The level at an offset of a file, or none where the rule is off or expected.
-            let on = |policy: &SourcePolicy<'_>, file: usize, at: usize| match policy.at(
-                at,
-                hit.rule,
-                e.groups,
-                inherit(file, e)?,
-            )? {
-                Decision::Level(l) if l != Level::Allow => Some(l),
-                _ => None,
-            };
-            let off = |(f, at): (usize, usize)| {
-                let policy = policies.get(f).and_then(|p| p.as_ref().ok());
-                policy.is_none_or(|p| on(p, f, at).is_none())
-            };
-            if let Some(l) = on(policy, file, site).filter(|_| !definition.is_some_and(off)) {
+            let off = |(f, at): (usize, usize)| on(f, e, at).is_none();
+            if let Some(l) = on(file, e, site).filter(|_| !definition.is_some_and(off)) {
                 out.push((file, Ok((l, hit))));
             }
         };
@@ -399,6 +395,12 @@ pub fn check_crate<'f>(
                     emit(hit.site, if error { 81 } else { 0 }, None, hit);
                 }
             }
+        }
+    }
+    // This rule also reads the selected branch of a `cfg_if!`.
+    for (file, report) in reachability::run(facts) {
+        if let Some(level) = on(file, reachability::RULE, report.finding.range.start) {
+            out.push((file, Ok((level, report.finding))));
         }
     }
     out

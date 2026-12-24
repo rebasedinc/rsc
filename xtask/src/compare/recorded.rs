@@ -81,9 +81,10 @@ fn findings(channel: &str, probe: &Probe) -> Result<Findings, String> {
         return Err(format!("{status}\n{}", errors.collect::<Vec<_>>().join("\n")));
     }
     let mut found = Findings::new();
+    let codes = [r#""code":{"code":"clippy::"#, r#""code":{"code":"unreachable_pub""#];
     for line in output
         .lines()
-        .filter(|line| line.contains(r#""code":{"code":"clippy::"#))
+        .filter(|line| codes.iter().any(|code| line.contains(code)))
     {
         let (key, edits) = finding(probe, line).ok_or_else(|| format!("unreadable diagnostic {line}"))?;
         found.insert(key, edits);

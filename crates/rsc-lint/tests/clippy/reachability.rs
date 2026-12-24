@@ -1,8 +1,15 @@
 //! Compare the native `unreachable_pub` with rustc on one crate of three files.
 //! The expected rows are the findings of the pinned rustc for the same item forms (remote run 35, probe `visibility`).
 
-use rsc_lint::clippy::verified::unreachable_pub;
-use rsc_lint::resolve::{Crate, Input};
+use rsc_lint::{
+    CheckError, Level,
+    clippy::{
+        SourceMatch,
+        config::ClippyConfig,
+        verified::{Found, Package, check_crate},
+    },
+    resolve::{Crate, Input},
+};
 use rsc_syntax::Edition;
 
 const LIB: &str = r#"pub mod open;
@@ -175,12 +182,11 @@ fn unreachable_items() {
     assert!(!paths.contains(&"holder/gone.rs"), "{paths:?}");
     let mut rows: Vec<_> = unreachable_pub(&facts)
         .into_iter()
-        .map(|(file, report)| {
+        .map(|(file, hit)| {
             let source = files.iter().find(|f| f.0 == paths[file]).map_or("", |f| f.1);
-            let help = report.finding.advice.is_some();
-            let range = report.finding.range.clone();
-            let edits: Vec<_> = report
-                .finding
+            let help = hit.advice.is_some();
+            let range = hit.range.clone();
+            let edits: Vec<_> = hit
                 .edits()
                 .into_iter()
                 .map(|(r, mode, text)| (source.get(r).unwrap_or_default(), mode, text))
@@ -231,6 +237,26 @@ fn unreachable_items() {
     assert_eq!(found, expected);
 }
 
+// What the crate check gives with one rule at a level of the project and each other rule off.
+fn checked<'f>(facts: &'f Crate<'_>, rule: &str, level: Level, minor: u32) -> Vec<(usize, Found<'f>)> {
+    let config = ClippyConfig::default();
+    let package = Package {
+        minor,
+        patch: 0,
+        config: &config,
+        crates: &[],
+        macros: &[],
+    };
+    check_crate(facts, &package, |e| if e.name == rule { level } else { Level::Allow })
+}
+
+fn unreachable_pub<'f>(facts: &'f Crate<'_>) -> Vec<(usize, SourceMatch<'f>)> {
+    checked(facts, "unreachable_pub", Level::Warn, u32::MAX)
+        .into_iter()
+        .map(|(file, found)| (file, found.expect("valid source").1))
+        .collect()
+}
+
 fn read(files: &[(&str, &'static str)]) -> Crate<'static> {
     let input = Input {
         edition: Edition::E2021,
@@ -269,13 +295,6 @@ fn single_imports_in_public_modules() {
 /// A defect in the level order, in code removal or in the error of a file changes a row.
 #[test]
 fn crate_check() {
-    use rsc_lint::{
-        CheckError, Level,
-        clippy::{
-            config::ClippyConfig,
-            verified::{Package, check_crate},
-        },
-    };
     const ROOT: &str = "#[allow(clippy::needless_return)]\nmod quiet;\nmod loud;\nmod broken;\n#[cfg(feature = \"off\")]\nfn gone() -> u32 {\n    return 1;\n}\n#[test]\nfn t() -> Result<(), ()> {\n    return Ok(());\n}\npub fn f() -> u32 {\n    return 1;\n}\n";
     const BODY: &str = "pub fn g() -> u32 {\n    return 1;\n}\n";
     let facts = read(&[
@@ -284,18 +303,9 @@ fn crate_check() {
         ("loud.rs", BODY),
         ("broken.rs", "fn f( {}\n"),
     ]);
-    let config = ClippyConfig::default();
-    let package = Package {
-        minor: u32::MAX,
-        patch: 0,
-        config: &config,
-        crates: &[],
-        macros: &[],
-    };
     let rule = "clippy::needless_return";
-    let level = |e: rsc_lint::catalog::Entry<'static>| if e.name == rule { Level::Deny } else { Level::Allow };
     let paths: Vec<&str> = facts.files().map(|(p, _)| p).collect();
-    let mut found: Vec<_> = check_crate(&facts, &package, level)
+    let mut found: Vec<_> = checked(&facts, rule, Level::Deny, u32::MAX)
         .into_iter()
         .map(|(file, r)| {
             let r = r.map(|(level, hit)| (level, hit.rule, hit.range.start));
@@ -344,10 +354,9 @@ fn selected_branches() {
     let paths: Vec<&str> = facts.files().map(|(p, _)| p).collect();
     let found: Vec<_> = unreachable_pub(&facts)
         .into_iter()
-        .map(|(file, r)| {
-            let range = r.finding.range.clone();
-            let edits: Vec<_> = r
-                .finding
+        .map(|(file, hit)| {
+            let range = hit.range.clone();
+            let edits: Vec<_> = hit
                 .edits()
                 .into_iter()
                 .map(|(at, _, text)| (lib.get(at), text))
@@ -375,7 +384,7 @@ fn duplicate_name() {
     assert_eq!(facts.partial(), None);
     let found: Vec<_> = unreachable_pub(&facts)
         .into_iter()
-        .map(|(_, r)| lib.get(r.finding.range))
+        .map(|(_, hit)| lib.get(hit.range))
         .collect();
     assert_eq!(found, [Some("pub fn g()")]);
 }
@@ -406,13 +415,6 @@ fn declarations() {
 
 // The findings of one rule on a crate of one file for a 64-bit target, with the text of each span and its message.
 fn crate_findings(lib: &'static str, rule: &'static str, minor: u32) -> Vec<(String, String)> {
-    use rsc_lint::{
-        Level,
-        clippy::{
-            config::ClippyConfig,
-            verified::{Package, check_crate},
-        },
-    };
     let input = Input {
         edition: Edition::E2024,
         crates: &[],
@@ -421,16 +423,7 @@ fn crate_findings(lib: &'static str, rule: &'static str, minor: u32) -> Vec<(Str
     let facts = Crate::read("lib.rs", &input, &mut |p: &str| {
         (p == "lib.rs").then_some(lib.as_bytes())
     });
-    let config = ClippyConfig::default();
-    let package = Package {
-        minor,
-        patch: 0,
-        config: &config,
-        crates: &[],
-        macros: &[],
-    };
-    let level = |e: rsc_lint::catalog::Entry<'static>| if e.name == rule { Level::Warn } else { Level::Allow };
-    check_crate(&facts, &package, level)
+    checked(&facts, rule, Level::Warn, minor)
         .into_iter()
         .filter_map(|(_, found)| found.ok())
         .map(|(_, hit)| {

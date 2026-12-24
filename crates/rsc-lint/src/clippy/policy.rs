@@ -102,7 +102,7 @@ impl<'a> RulePolicy<'a> {
         std::iter::once(self.rule)
             .chain(self.groups.iter().copied())
             .chain(all)
-            .filter_map(|name| name.strip_prefix("clippy::").map(LintTarget::Clippy))
+            .map(LintTarget::named)
     }
 
     fn direct_scope<'s>(&self, source: &'s SourcePolicy<'_>, at: Option<usize>) -> Option<&'s Scope>
@@ -279,7 +279,7 @@ impl<'a> CratePolicy<'a> {
                 unknown_direct = change.uncertain;
                 if !change.uncertain {
                     if change.action == Decision::Level(Level::Forbid) {
-                        forbidden = rule.rule.strip_prefix("clippy::").map(LintTarget::Clippy) == Some(change.target);
+                        forbidden = LintTarget::named(rule.rule) == change.target;
                     }
                     selected.direct = (Some(i), change.action.clone());
                 } else if protected(&change.action) || protected(&selected.direct.1) {
@@ -579,7 +579,8 @@ impl<'a> SourcePolicy<'a> {
         };
         let mut used = false;
         let args = item.lint_arguments(source, |name, marker| {
-            used = true;
+            // The scope of a rustc lint is its owner at each place.
+            used |= !matches!(name, LintTarget::Rustc(_));
             let entries = self.levels.entry(name).or_default();
 
             if let Some(last) = entries.last_mut().filter(|s| s.owner == *span && s.file == file) {

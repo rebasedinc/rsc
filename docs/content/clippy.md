@@ -22,7 +22,9 @@ driver does in one build without tests. A host calls it once for each crate.
 3. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
 
 The check runs each group, `SourceChecks`, `AttributeChecks` and `types::Limits` on each module file.
+It also gives the rustc lint [`unreachable_pub`](#unreachable-public-items).
 The attributes of the crate root, of each `mod` item above a file and of the file then decide each level.
+An attribute names a Clippy rule, a rustc lint, or a group of either, such as `clippy::style`, `unused` or `warnings`.
 After expansion, the check skips inactive code and `#[test]` functions.
 Rules that run before expansion, such as `non_minimal_cfg`, can report removed code.
 `question_mark` reads the level of `question_mark_used` for the whole file. Another such pair of rules reads the level at the finding.
@@ -418,7 +420,7 @@ The candidate checks literal expressions. Macro arguments still require the expa
 
 ## Unreachable public items
 
-`verified::unreachable_pub` compares the rustc lint `unreachable_pub` on one crate. It reads the module facts of `rsc-resolve`.
+`check_crate` gives the rustc lint `unreachable_pub` with its level. It reads the module facts of `rsc-resolve`.
 The host supplies the crate root, a file loader, the edition, the external crate names and a decision for each `cfg` option.
 Each report has the message, the definition range and the edit of rustc. The edit replaces `pub` with `pub(crate)`.
 The edit is `pub(super)` when the reachable scope is the parent of the module of the item, and that parent is not the crate root.
