@@ -147,6 +147,41 @@ fn clippy_keys() {
     assert_eq!(config.msrv(), Some([1, 70, 0]));
 }
 
+/// The pinned driver stops at an unknown key, a value of the wrong type or a missing key in a table of a list. The rows
+/// are its errors for this file. A reader that takes such a table gives findings that the driver does not give.
+#[test]
+fn table_keys() {
+    let text = r#"disallowed-macros = [{ path = "a", recommendation = "x" }, { path = "b", reasn = "x", reason = 1 }, 2]
+disallowed-methods = [{ path = "c", reason = "x", replacement = "y", allow-invalid = true }, { allow-invalid = "x" }]
+await-holding-invalid-types = [{ path = "d", replacement = "x" }]
+enforced-import-renames = [{ path = 1, rename = "e" }]
+"#;
+    let (_, problems) = ClippyConfig::read(text.as_bytes());
+    let rows: Vec<_> = problems
+        .iter()
+        .map(|p| {
+            (
+                text.get(p.range.clone()).unwrap_or_default(),
+                p.message.as_str(),
+                p.suggestion.as_deref(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("recommendation", "unknown key", None),
+        ("reasn", "unknown key", Some("reason")),
+        ("1", "expected a string", None),
+        ("2", "expected either a string or an inline table", None),
+        ("\"x\"", "expected a boolean", None),
+        ("{ allow-invalid = \"x\" }", "missing required field `path`", None),
+        ("replacement", "unknown key", None),
+        ("1", "expected a string", None),
+        ("{ path = 1, rename = \"e\" }", "missing required field `path`", None),
+    ];
+    assert_eq!(rows, expected);
+    assert!(problems.iter().all(|p| p.severity == Severity::Error));
+}
+
 /// A `".."` item adds the pinned defaults to a list such as `doc-valid-idents`. Without it the list replaces them.
 /// A list without defaults keeps `".."` as a value.
 #[test]

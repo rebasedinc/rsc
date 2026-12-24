@@ -540,7 +540,7 @@ The host reads the file. No rule reads a file.
    The list settings of the groups, such as `allowed-idents-below-min-chars`, still come from the host.
 
 The reader follows TOML 1.0 without dates and times. It has no third-party dependency, and it accepts at most 1 MiB.
-An unknown key is an error with the nearest key name. A deprecated key is a warning, and its value applies under the current name.
+An unknown key is an error with the nearest key name, also in a table of a list. A deprecated key is a warning, and its value applies under the current name.
 A value of the wrong type is an error, and the key keeps its default. A list keeps its valid elements.
 In a list with a default, such as `doc-valid-idents`, a `".."` element adds the defaults. Other lists keep `".."` as a value.
 The five ordering keys of `arbitrary_source_item_ordering` pass without a check. An integer above `i64::MAX` is an error.

@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use toml::{Item, Value};
+use toml::{Item, Table, Value};
 
 /// The kind and the default of one key.
 #[derive(Clone, Copy, Debug)]
@@ -23,8 +23,8 @@ enum Kind {
     Strings(&'static [&'static str]),
     // A list of strings whose `".."` item adds the defaults.
     Extendable(&'static [&'static str]),
-    // Paths as strings or as tables with a `path` key.
-    Paths,
+    // Paths as strings, or as tables with these keys. Each table needs `path`, the first one.
+    Paths(&'static [&'static str]),
     // Arrays of two strings.
     Pairs,
     // Tables with these string keys.
@@ -36,6 +36,8 @@ enum Kind {
     // A deprecated name of another key.
     Renamed(&'static str),
 }
+
+const DISALLOWED: &[&str] = &["path", "reason", "replacement", "allow-invalid"];
 
 /// The default `doc-valid-idents` of the pinned driver.
 pub(crate) const DOC_VALID_IDENTS: &[&str] = &[
@@ -180,7 +182,10 @@ const KEYS: &[(&str, Kind)] = &[
         },
     ),
     ("avoid-breaking-exported-api", Kind::Bool(true)),
-    ("await-holding-invalid-types", Kind::Paths),
+    (
+        "await-holding-invalid-types",
+        Kind::Paths(&["path", "reason", "allow-invalid"]),
+    ),
     ("blacklisted-names", Kind::Renamed("disallowed-names")),
     ("cargo-ignore-publish", Kind::Bool(false)),
     ("check-grouped-late-init", Kind::Bool(true)),
@@ -205,11 +210,11 @@ const KEYS: &[(&str, Kind)] = &[
         "cyclomatic-complexity-threshold",
         Kind::Renamed("cognitive-complexity-threshold"),
     ),
-    ("disallowed-fields", Kind::Paths),
-    ("disallowed-macros", Kind::Paths),
-    ("disallowed-methods", Kind::Paths),
+    ("disallowed-fields", Kind::Paths(DISALLOWED)),
+    ("disallowed-macros", Kind::Paths(DISALLOWED)),
+    ("disallowed-methods", Kind::Paths(DISALLOWED)),
     ("disallowed-names", Kind::Extendable(&["foo", "baz", "quux"])),
-    ("disallowed-types", Kind::Paths),
+    ("disallowed-types", Kind::Paths(DISALLOWED)),
     ("doc-valid-idents", Kind::Extendable(DOC_VALID_IDENTS)),
     ("enable-raw-pointer-heuristic-for-send", Kind::Bool(true)),
     ("enforce-iter-loop-reborrow", Kind::Bool(false)),
@@ -485,7 +490,8 @@ impl ClippyConfig {
             }
             let Some(&(mut name, mut kind)) = KEYS.iter().find(|(name, _)| *name == entry.key) else {
                 let mut hit = problem(Severity::Error, entry.range.clone(), "unknown field name".into());
-                hit.suggestion = closest(&entry.key).map(str::to_owned);
+                let current = KEYS.iter().filter(|(_, kind)| !matches!(kind, Kind::Renamed(_)));
+                hit.suggestion = closest(&entry.key, current.map(|(name, _)| *name));
                 problems.push(hit);
                 continue;
             };
@@ -650,13 +656,12 @@ fn version(text: &str) -> Option<[u64; 3]> {
 }
 
 // The nearest key within an edit distance of 4, with `_` read as `-` and without case.
-fn closest(key: &str) -> Option<&'static str> {
+fn closest<'a>(key: &str, names: impl Iterator<Item = &'a str>) -> Option<String> {
     let key = key.replace('_', "-").to_ascii_lowercase();
-    KEYS.iter()
-        .filter(|(_, kind)| !matches!(kind, Kind::Renamed(_)))
-        .filter_map(|(name, _)| distance(&key, name).filter(|d| *d <= 4).map(|d| (d, *name)))
+    names
+        .filter_map(|name| distance(&key, name).filter(|d| *d <= 4).map(|d| (d, name)))
         .min_by_key(|(d, _)| *d)
-        .map(|(_, name)| name)
+        .map(|(_, name)| name.to_owned())
 }
 
 // The Levenshtein distance of two short keys.
@@ -677,33 +682,58 @@ fn distance(a: &str, b: &str) -> Option<usize> {
     row.last().copied()
 }
 
+// The problems of one element of a list.
+fn element(kind: Kind, item: &Item, problems: &mut Vec<ConfigProblem>) {
+    let message = match (kind, &item.value) {
+        (Kind::Strings(_) | Kind::Extendable(_) | Kind::Paths(_), Value::String(_)) => return,
+        (Kind::Pairs, Value::Array(pair))
+            if pair.len() == 2 && pair.iter().all(|p| matches!(p.value, Value::String(_))) =>
+        {
+            return;
+        }
+        (Kind::Paths(keys), Value::Table(t)) => return fields(t, keys, 1, &item.range, problems),
+        (Kind::Tables(keys), Value::Table(t)) => return fields(t, keys, keys.len(), &item.range, problems),
+        (Kind::Paths(_), _) => "expected either a string or an inline table",
+        (Kind::Pairs, _) => "expected an array of length `2`",
+        (Kind::Tables(_), _) => "expected a table",
+        _ => "expected a string",
+    };
+    problems.push(problem(Severity::Error, item.range.clone(), message.into()));
+}
+
+// The problems of a table at `range` with these keys, of which it needs the first ones.
+fn fields(table: &Table, keys: &[&str], needed: usize, range: &Range<usize>, problems: &mut Vec<ConfigProblem>) {
+    for entry in &table.entries {
+        let at = &entry.item.range;
+        let mut suggestion = None;
+        let (range, message) = match (entry.key.as_str(), &entry.item.value) {
+            (key, _) if !keys.contains(&key) => {
+                suggestion = closest(key, keys.iter().copied());
+                (&entry.range, "unknown key")
+            }
+            ("allow-invalid", Value::Boolean(_)) => continue,
+            ("allow-invalid", _) => (at, "expected a boolean"),
+            (_, Value::String(_)) => continue,
+            _ => (at, "expected a string"),
+        };
+        problems.push(ConfigProblem {
+            suggestion,
+            ..problem(Severity::Error, range.clone(), message.into())
+        });
+    }
+    let given = |key: &str| table.get(key).is_some_and(|e| matches!(e.item.value, Value::String(_)));
+    if let Some(key) = keys.iter().take(needed).find(|key| !given(key)) {
+        let message = format!("missing required field `{key}`");
+        problems.push(problem(Severity::Error, range.clone(), message));
+    }
+}
+
 // Check one value against its kind as the driver's deserializers do. A false result keeps the default.
 // A list keeps its valid elements, and each other element is an error, as in the driver.
 fn check(kind: Kind, item: &Item, problems: &mut Vec<ConfigProblem>) -> bool {
     let mut fail = |range: &Range<usize>, message: &str| {
         problems.push(problem(Severity::Error, range.clone(), message.to_owned()));
         false
-    };
-    let string = |i: &Item| matches!(i.value, Value::String(_));
-    let element: fn(Kind, &Item) -> Option<String> = |kind, i| {
-        let ok = match (kind, &i.value) {
-            (Kind::Strings(_) | Kind::Extendable(_), Value::String(_)) => true,
-            (Kind::Paths, Value::String(_)) => true,
-            (Kind::Paths, Value::Table(t)) => matches!(t.get("path").map(|e| &e.item.value), Some(Value::String(_))),
-            (Kind::Pairs, Value::Array(pair)) => {
-                pair.len() == 2 && pair.iter().all(|p| matches!(p.value, Value::String(_)))
-            }
-            (Kind::Tables(keys), Value::Table(t)) => keys
-                .iter()
-                .all(|k| matches!(t.get(k).map(|e| &e.item.value), Some(Value::String(_)))),
-            _ => false,
-        };
-        (!ok).then(|| match kind {
-            Kind::Paths => "expected a path string or a table with a `path` string".to_owned(),
-            Kind::Pairs => "expected an array of length `2`".to_owned(),
-            Kind::Tables(keys) => format!("expected a table with the string keys `{}`", keys.join("`, `")),
-            _ => "expected a string".to_owned(),
-        })
     };
     match (kind, &item.value) {
         (Kind::Bool(_), Value::Boolean(_)) => true,
@@ -720,16 +750,17 @@ fn check(kind: Kind, item: &Item, problems: &mut Vec<ConfigProblem>) -> bool {
             version(text).is_some() || fail(&item.range, "failed to parse rust version")
         }
         (Kind::Version, _) => fail(&item.range, "expected a version string"),
-        (Kind::Strings(_) | Kind::Extendable(_) | Kind::Paths | Kind::Pairs | Kind::Tables(_), Value::Array(items)) => {
+        (
+            Kind::Strings(_) | Kind::Extendable(_) | Kind::Paths(_) | Kind::Pairs | Kind::Tables(_),
+            Value::Array(items),
+        ) => {
             for i in items {
-                if let Some(message) = element(kind, i) {
-                    fail(&i.range, &message);
-                }
+                element(kind, i, problems);
             }
             if matches!(kind, Kind::Extendable(_))
                 && items
                     .iter()
-                    .filter(|i| string(i) && matches!(&i.value, Value::String(s) if s == ".."))
+                    .filter(|i| matches!(&i.value, Value::String(s) if s == ".."))
                     .count()
                     > 1
             {
@@ -741,7 +772,7 @@ fn check(kind: Kind, item: &Item, problems: &mut Vec<ConfigProblem>) -> bool {
             }
             true
         }
-        (Kind::Strings(_) | Kind::Extendable(_) | Kind::Paths | Kind::Pairs | Kind::Tables(_), _) => {
+        (Kind::Strings(_) | Kind::Extendable(_) | Kind::Paths(_) | Kind::Pairs | Kind::Tables(_), _) => {
             fail(&item.range, "expected an array")
         }
         (Kind::Choice(names), Value::String(text)) => {
