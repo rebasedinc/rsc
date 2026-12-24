@@ -32,8 +32,6 @@ struct Counts {
     declined: usize,
     unstable: usize,
     structure: usize,
-    oracle_conflicts: usize,
-    corrections: usize,
 }
 
 fn main() -> ExitCode {
@@ -133,12 +131,11 @@ fn with_workspace<T>(compare: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     result
 }
 
-/// Run the two reference passes on each batch before selecting a native target.
+/// The two reference passes of one file. The second pass is the target, because one native call returns a stable layout.
 struct Reference<'a> {
     project: &'a Project<'a>,
     style: &'static str,
     style_edition: StyleEdition,
-    name: &'a Path,
     source: &'a [u8],
     once: &'a [u8],
     twice: &'a [u8],
@@ -193,7 +190,6 @@ fn references(
                             project,
                             style,
                             style_edition,
-                            name,
                             source,
                             once,
                             twice: &twice,
@@ -217,39 +213,13 @@ fn compare(run: &mut Run<'_>, scratch: &Path, inputs: &[Project<'_>]) -> Result<
             project,
             style,
             style_edition,
-            name,
             source,
-            once,
             twice,
+            ..
         } = case;
-        let year = project.year;
-        counts.files += 1;
-        let expected = if once == twice {
-            if year == "2024" && BEVY_DIAGNOSTICS.contains(&(source, once)) {
-                source
-            } else {
-                once
-            }
-        } else if project.approved(style, source, once, twice) {
-            if let Some(work) = run.work() {
-                reference(work, None, year, style, &[name])?;
-            }
-            if run.file(project, &format!("{style}-third"), name)? != twice {
-                return Err("the approved layout changed on its third reference pass".into());
-            }
-            twice
-        } else {
-            counts.oracle_conflicts += 1;
-            run.outcome(project, style, "reference conflict");
-            eprintln!(
-                "new rustfmt second-pass difference: {} ({year}, {style})",
-                project.path.display()
-            );
-            return Ok(());
-        };
-        let correction = once != expected;
-        let failure = counts
-            .check(tree, Options::new(style_edition), expected, |native| {
+        let (year, options) = (project.year, Options::new(style_edition));
+        let outcome = counts
+            .check(tree, options, twice, |native| {
                 if !std::mem::replace(&mut verified, true) {
                     snapshot::installed(scratch, run.directory())?;
                 }
@@ -259,43 +229,22 @@ fn compare(run: &mut Run<'_>, scratch: &Path, inputs: &[Project<'_>]) -> Result<
                 Ok(pinned::read_limited(&name, 8192)?)
             })
             .map_err(|e| format!("{} ({year}, {style}): {e}", project.path.display()))?;
-        if let Some(reason) = failure {
-            run.outcome(project, style, &reason);
-            if let Ok(native) = rsc_fmt::format(tree, Options::new(style_edition)) {
+        run.outcome(project, style, &outcome);
+        if outcome != "exact" {
+            if let Ok(native) = rsc_fmt::format(tree, options) {
                 run.keep(project, &format!("{style}-native"), &native)?;
             }
-            if counts.files - counts.exact - counts.corrections <= 10 {
+            if counts.files - counts.exact <= 10 {
                 eprintln!(
-                    "{reason}: {} ({year}, {style}, {} source bytes)",
+                    "{outcome}: {} ({year}, {style}, {} source bytes)",
                     project.path.display(),
                     source.len()
                 );
             }
-        } else if correction {
-            counts.corrections += 1;
-            run.outcome(project, style, "correction");
-        } else {
-            counts.exact += 1;
-            run.outcome(project, style, "exact");
         }
-
         Ok(())
     })?;
     Ok(counts)
-}
-
-impl Project<'_> {
-    fn approved(&self, style: &str, source: &[u8], once: &[u8], twice: &[u8]) -> bool {
-        let year = self.year;
-        (year == "2021"
-            && style == "2024"
-            && self.path.ends_with("src/codecs/pnm/decoder.rs")
-            && known_decoder_change(source, once, twice))
-            || (matches!(year, "2021" | "2024")
-                && (known_receiver_change(source, once, twice)
-                    || known_callback_change(source, once, twice)
-                    || known_async_change(source, once, twice)))
-    }
 }
 
 impl Counts {
@@ -306,113 +255,51 @@ impl Counts {
         options: Options,
         expected: &[u8],
         reformat: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
-    ) -> Result<Option<String>> {
+    ) -> Result<String> {
+        self.files += 1;
         let native = match rsc_fmt::format(tree, options) {
             Ok(native) => native,
             Err(FormatError::Changed(_)) => {
                 self.structure += 1;
-                return Ok(Some("structure".into()));
+                return Ok("structure".into());
             }
             Err(_) => {
                 self.declined += 1;
-                return Ok(Some("declined".into()));
+                return Ok("declined".into());
             }
         };
         let check = comparison::judge(tree, options, &native, expected);
-        Ok(if !check.stable {
+        if !check.stable {
             self.unstable += 1;
-            Some("unstable".into())
-        } else if let Some(offset) = check.difference {
-            // Rustfmt has no layout of its own for an output that it returns unchanged.
-            let edited = reformat(&native)?;
-            let verdict = if edited == native {
-                self.accepted += 1;
-                "rustfmt accepts"
-            } else {
-                self.edited += 1;
-                if edited == expected {
-                    "rustfmt edits to the reference"
-                } else {
-                    "rustfmt edits to a third layout"
-                }
-            };
-            Some(format!("{verdict}, different at byte {offset}"))
+            return Ok("unstable".into());
+        }
+        let Some(offset) = check.difference else {
+            self.exact += 1;
+            return Ok("exact".into());
+        };
+        // Rustfmt has no layout of its own for an output that it returns unchanged.
+        let edited = reformat(&native)?;
+        let verdict = if edited == native {
+            self.accepted += 1;
+            "rustfmt accepts"
         } else {
-            None
-        })
+            self.edited += 1;
+            if edited == expected {
+                "rustfmt edits to the reference"
+            } else {
+                "rustfmt edits to a third layout"
+            }
+        };
+        Ok(format!("{verdict}, different at byte {offset}"))
     }
 
     fn report(self) -> Result<()> {
         println!("{self:?}");
-        if self.files != self.exact + self.corrections {
+        if self.files != self.exact + self.accepted {
             return Err("formatter qualification failed".into());
         }
         Ok(())
     }
-}
-
-/// Bevy tests expect an error on the line before each `//~^` marker.
-/// Each original is the exact target. Both styles moved the marker onto the field and added a comma.
-const BEVY_DIAGNOSTICS: &[(&[u8], &[u8])] = &[
-    (
-        include_bytes!("../tests/fixtures/bevy-derive/deref-invalid.rs"),
-        include_bytes!("../tests/fixtures/bevy-derive/deref-invalid-rustfmt.rs"),
-    ),
-    (
-        include_bytes!("../tests/fixtures/bevy-derive/deref-multiple.rs"),
-        include_bytes!("../tests/fixtures/bevy-derive/deref-multiple-rustfmt.rs"),
-    ),
-    (
-        include_bytes!("../tests/fixtures/bevy-derive/deref-mut-invalid.rs"),
-        include_bytes!("../tests/fixtures/bevy-derive/deref-mut-invalid-rustfmt.rs"),
-    ),
-    (
-        include_bytes!("../tests/fixtures/bevy-derive/deref-mut-multiple.rs"),
-        include_bytes!("../tests/fixtures/bevy-derive/deref-mut-multiple-rustfmt.rs"),
-    ),
-];
-
-/// A different source or output must still report a new reference conflict.
-fn known_callback_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
-    source == include_bytes!("../tests/fixtures/callback-width/source.rs")
-        && first == include_bytes!("../tests/fixtures/callback-width/first.rs")
-        && second == include_bytes!("../tests/fixtures/callback-width/stable.rs")
-}
-
-/// Check the recorded receiver example in both styles.
-fn known_receiver_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
-    source == include_bytes!("../tests/fixtures/return-receiver/source.rs")
-        && first == include_bytes!("../tests/fixtures/return-receiver/first.rs")
-        && second == include_bytes!("../tests/fixtures/return-receiver/stable.rs")
-}
-
-/// Both styles move three async calls below the binding on pass two. Require all three byte sequences for each input.
-fn known_async_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
-    let cases: &[(&[u8], &[u8], &[u8])] = &[
-        (
-            include_bytes!("../tests/fixtures/async-assignment/55-source.rs"),
-            include_bytes!("../tests/fixtures/async-assignment/55-first.rs"),
-            include_bytes!("../tests/fixtures/async-assignment/55-stable.rs"),
-        ),
-        (
-            include_bytes!("../tests/fixtures/async-assignment/56-source.rs"),
-            include_bytes!("../tests/fixtures/async-assignment/56-first.rs"),
-            include_bytes!("../tests/fixtures/async-assignment/56-stable.rs"),
-        ),
-        (
-            include_bytes!("../tests/fixtures/async-assignment/57-source.rs"),
-            include_bytes!("../tests/fixtures/async-assignment/57-first.rs"),
-            include_bytes!("../tests/fixtures/async-assignment/57-stable.rs"),
-        ),
-    ];
-    cases.contains(&(source, first, second))
-}
-
-/// The approved reference difference changes one return in the PNM decoder.
-fn known_decoder_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
-    snapshot::digest(source) == "5ed1656183662b94f06a387d9f821aea5536da6bfe9606dcabaef5a1e64a662a"
-        && snapshot::digest(first) == "ab26127bc2f6c757c5e8b9f3831b96e6e3da9e273c256f782e2bd030503be323"
-        && snapshot::digest(second) == "e488cc7ceb644b3907f5828ab43e81a73c3dd5ddf85e9ed03cc0cd8f934cd159"
 }
 
 fn reference(

@@ -17,7 +17,6 @@ mod closures;
 mod comments;
 mod defs;
 mod engine;
-mod exact;
 mod expr;
 mod file;
 mod guard;
@@ -72,12 +71,11 @@ pub struct Options {
     /// The rustfmt setting `comment_width`, 80 by default. The formatter wraps no comment. In style 2021, a comment
     /// behind the last statement of a block gets its own row when the statement ends behind this column.
     pub comment_width: usize,
-    /// Write the field `x: x` of a record expression as `x`. A field that a macro can read keeps its tokens.
+    /// Write the field `x: x` of a record expression as `x`. The input of an unknown macro keeps its tokens.
     pub use_field_init_shorthand: bool,
-    /// Give a derive list its own layout. Without it, the list has the layout of another attribute, as in rustfmt.
-    /// The formatter merges no attributes.
+    /// Join adjacent derives and give the list its own layout. Without it, a derive has the layout of another attribute.
     pub merge_derives: bool,
-    /// Write a comma behind a match arm with a block. A match that a macro can read keeps its commas.
+    /// Write a comma behind a match arm with a block. The input of an unknown macro keeps its commas.
     pub match_block_trailing_comma: bool,
     /// The line end between tokens.
     pub newline_style: NewlineStyle,

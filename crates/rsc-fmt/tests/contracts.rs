@@ -9,13 +9,17 @@ const STYLES: [StyleEdition; 2] = [StyleEdition::E2021, StyleEdition::E2024];
 const EDITIONS: [Edition; 2] = [Edition::E2021, Edition::E2024];
 
 fn check(source: &[u8], expected: &[u8], edition: Edition, style_edition: StyleEdition) {
+    check_layout(source, expected, edition, Options::new(style_edition));
+}
+
+/// The first pass writes the target, and the second pass returns its input.
+fn check_layout(source: &[u8], expected: &[u8], edition: Edition, options: Options) {
     let tree = parse(source, edition);
-    let options = Options::new(style_edition);
     let output = format(&tree, options).expect("supported formatting");
-    assert_eq!(output.as_ref(), expected);
-    let second_tree = parse(&output, edition);
-    assert!(second_tree.diagnostics().is_empty());
-    assert!(matches!(format(&second_tree, options), Ok(Cow::Borrowed(b)) if b == expected));
+    assert_eq!(String::from_utf8_lossy(&output), String::from_utf8_lossy(expected));
+    let second = parse(&output, edition);
+    assert_eq!(second.diagnostics().len(), tree.diagnostics().len());
+    assert!(matches!(format(&second, options), Ok(Cow::Borrowed(b)) if b == expected));
 }
 
 // These Rust 2021 inputs share one expected output across both style editions.
@@ -909,31 +913,6 @@ fn final_argument_aligns_the_previous_comment_once() {
     let expected = b"fn f() {\n    call(\n        first,  // note\n        second, // last\n    );\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
-    }
-}
-
-/// A built-in attribute cannot inspect the function body.
-/// Protecting the entire item also prevented an unrelated change to a parameter comma.
-#[test]
-fn builtin_attributes_leave_the_ordinary_layout_available() {
-    check_launch!("attribute-layout/builtin-attributes");
-}
-
-/// An attribute or derive macro can read joint punctuation throughout its item. A neighboring item has its own layout.
-#[test]
-fn attributes_keep_the_macro_visible_item() {
-    let source = b"#[observe::observe]\nfn f(a:i32,b:i32)->i32{a+-b}\n#[derive(observe::Observe)]\nstruct N([u8; (4i32+-2) as usize]);\nfn sibling( ){}";
-    let expected = b"#[observe::observe]\nfn f(a: i32, b: i32) -> i32 {\n    a +-b\n}\n#[derive(observe::Observe)]\nstruct N([u8; (4i32 +-2) as usize]);\nfn sibling() {}\n";
-    for edition in EDITIONS {
-        for style in STYLES {
-            check(source, expected, edition, style);
-            check(
-                b"#[watch]\nfn f(a:u8,){}\n#[cfg(test)]\nfn g(a:u8,){}",
-                b"#[watch]\nfn f(a: u8,) {}\n#[cfg(test)]\nfn g(a: u8) {}\n",
-                edition,
-                style,
-            );
-        }
     }
 }
 
@@ -3245,7 +3224,7 @@ fn rule_calls_keep_matchers_and_punctuation() {
     }
 }
 
-/// The last rule gets a separator as in rustfmt. An attribute can read it, so an observed definition keeps its tokens.
+/// The last rule gets a separator as in rustfmt.
 /// Omitting the separator in the source used to disable layout for every rule.
 #[test]
 fn rule_layout_keeps_the_final_separator_optional() {
@@ -3257,18 +3236,8 @@ fn rule_layout_keeps_the_final_separator_optional() {
     };
 }
 ";
-    let read = b"#[read] macro_rules! id { () => {}; ($v:expr) => {$v} }";
-    let kept = b"#[read]
-macro_rules! id {
-    () => {};
-    ($v:expr) => {
-        $v
-    }
-}
-";
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
-        check(read, kept, Edition::E2021, style);
     }
 }
 
@@ -5855,19 +5824,6 @@ fn attribute_with_generic_parameter() {
     check_default_styles!("chain-width/generic-attr");
 }
 
-/// A spaced attribute still applies to the item. Adding the final field comma changes the derive input.
-#[test]
-fn spaced_derive_keeps_the_original_field_tokens() {
-    for style in STYLES {
-        check(
-            b"# [ derive ( Copy , Clone ) ] struct A { x: i32 }fn end(){}",
-            b"#[derive(Copy, Clone)]\nstruct A {\n    x: i32\n}\nfn end() {}\n",
-            Edition::E2021,
-            style,
-        );
-    }
-}
-
 /// Bounds on either side of the equals sign wrap independently. An inline comment must not force both lists to split.
 #[test]
 fn bound_comments_keep_their_own_indent() {
@@ -7568,7 +7524,7 @@ fn a_grouped_receiver_can_move_the_inner_callback() {
     check_launch!("chain-width/receiver-rows");
 }
 
-/// An attribute can observe a trailing comma. Restoring that comma also discarded unrelated assertion breaks.
+/// The formatter restored the last comma of an attributed item. That also discarded unrelated assertion breaks.
 #[test]
 fn assertions_can_wrap_inside_an_attributed_function() {
     let source = include_bytes!("fixtures/chain-width/assertion-rows.rs");
@@ -8182,76 +8138,6 @@ fn long_macro_groups_split_behind_commas_and_semicolons() {
     for edition in EDITIONS {
         for style in STYLES {
             check(source, expected, edition, style);
-        }
-    }
-}
-
-/// An attribute macro can read the final comma of a list, so each list in its item keeps or omits the comma as the source.
-/// The whole item kept its source, which joined input left as one row. Pinned rustfmt also removes the comma.
-#[test]
-fn attributed_items_keep_the_final_comma_of_a_list() {
-    let source = br#"#[gpui::test]
-async fn trust_defaults(cx: &mut TestAppContext) { init_test(cx); let fs = FakeFs::new(cx.background_executor.clone()); fs.insert_tree( path!("/project"), json!({ ".git": {}, "a.txt": "hello", }), ) .await; let project = Project::test(fs, [path!("/project").as_ref()], cx).await; cx.executor().run_until_parked(); }
-#[gpui::test]
-async fn formatted(cx: &mut TestAppContext) {
-    fs.insert_tree(
-        path!("/project"),
-        json!({ ".git": {}, "a.txt": "hello", }),
-    )
-    .await;
-}
-"#;
-    let expected = br#"#[gpui::test]
-async fn trust_defaults(cx: &mut TestAppContext) {
-    init_test(cx);
-    let fs = FakeFs::new(cx.background_executor.clone());
-    fs.insert_tree(path!("/project"), json!({ ".git": {}, "a.txt": "hello", }),)
-        .await;
-    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
-    cx.executor().run_until_parked();
-}
-#[gpui::test]
-async fn formatted(cx: &mut TestAppContext) {
-    fs.insert_tree(path!("/project"), json!({ ".git": {}, "a.txt": "hello", }),)
-        .await;
-}
-"#;
-    // The string cannot fit. The new rows of its call end without a comma.
-    let retained = br#"#[dyn_dispatch_hint]
-impl Intercept for SigV4PresigningInterceptor {
-    fn modify_before_signing(&self, cfg: &mut ConfigBag) -> Result<(), BoxError> {
-        if let Some(mut config) = cfg.load::<SigV4OperationSigningConfig>().cloned() {
-            cfg.interceptor_state().store_put::<SigV4OperationSigningConfig>(config);
-            Ok(())
-        } else {
-            Err("SigV4 presigning requires the SigV4OperationSigningConfig to be in the config bag. \
-                This is a bug. Please file an issue."
-                .into())
-        }
-    }
-}
-"#;
-    let retained_target = br#"#[dyn_dispatch_hint]
-impl Intercept for SigV4PresigningInterceptor {
-    fn modify_before_signing(&self, cfg: &mut ConfigBag) -> Result<(), BoxError> {
-        if let Some(mut config) = cfg.load::<SigV4OperationSigningConfig>().cloned() {
-            cfg.interceptor_state()
-                .store_put::<SigV4OperationSigningConfig>(config);
-            Ok(())
-        } else {
-            Err(
-                "SigV4 presigning requires the SigV4OperationSigningConfig to be in the config bag. \
-                This is a bug. Please file an issue."
-                    .into()
-            )
-        }
-    }
-}
-"#;
-    for edition in EDITIONS {
-        for style in STYLES {
-            check(source, expected, edition, style);
-            check(retained, retained_target, edition, style);
         }
     }
 }
@@ -9342,11 +9228,7 @@ fn retained_macro_caller() {
 }
 
 fn check_options(source: &[u8], expected: &[u8], options: Options) {
-    let tree = parse(source, Edition::E2024);
-    let output = format(&tree, options).expect("supported formatting");
-    assert_eq!(String::from_utf8_lossy(&output), String::from_utf8_lossy(expected));
-    let again = parse(&output, Edition::E2024);
-    assert!(matches!(format(&again, options), Ok(Cow::Borrowed(b)) if b == expected));
+    check_layout(source, expected, Edition::E2024, options);
 }
 
 fn width(max: usize, heuristics: Heuristics) -> Options {
@@ -9506,7 +9388,7 @@ fn comment_width_moves_a_comment_behind_the_last_statement() {
 }
 
 /// `match_block_trailing_comma` writes a comma behind each arm with a block, also when the block is new. The target comes
-/// from pinned rustfmt, except for the item behind `#[observe]`: a macro can read its commas, so they stay as they are.
+/// from pinned rustfmt.
 #[test]
 fn match_block_trailing_comma_follows_each_block() {
     let source = include_bytes!("fixtures/match-block-comma/setting-source.rs");
@@ -9532,10 +9414,10 @@ fn derive_lists_have_the_layout_of_attributes_without_merge_derives() {
 }
 
 /// `use_field_init_shorthand` shortens `a: a` in a record expression, also in a macro definition. The targets come from
-/// pinned rustfmt, except for `$b` and the item behind `#[observe]`: `$b` can be the index `0`, and a macro can read the
-/// tokens of an item. A guard counted the names of a definition, so the definition kept its source.
+/// pinned rustfmt, except for `$b`, which can be the index `0`. A guard counted the names of a definition, so the
+/// definition kept its source.
 #[test]
-fn field_shorthand_shortens_only_code_that_no_macro_reads() {
+fn field_shorthand_shortens_the_field_of_a_record() {
     let options = Options {
         use_field_init_shorthand: true,
         ..Options::new(StyleEdition::E2024)
@@ -9558,8 +9440,6 @@ fn field_shorthand_shortens_only_code_that_no_macro_reads() {
     let definition = "macro_rules! m {\n    ($a:ident, $b:tt) => {\n        S { $a: $a, $b: $b, c: c }\n    };\n}\n";
     let expected = "macro_rules! m {\n    ($a:ident, $b:tt) => {\n        S { $a, $b: $b, c }\n    };\n}\n";
     check_options(definition.as_bytes(), expected.as_bytes(), options);
-    let read = b"#[observe]\nfn f() {\n    S { a: a };\n}\n";
-    check_options(read, read, options);
 }
 
 /// A macro body behind the arrow stands at the indentation of its rule. The engine took the last row of the matcher for
@@ -10392,34 +10272,6 @@ fn formatted() {
     check_options(joined, target, Options::new(StyleEdition::E2024));
 }
 
-/// A compiler attribute such as `#[target_feature]` has no procedural macro entry point, and no import can shadow it.
-/// Its item gets a layout. Before, the item kept its source like an item under a possible attribute macro, because the
-/// layout removes the trailing comma of the parameters. The target is the pinned rustfmt output (`memchr`).
-#[test]
-fn an_item_with_a_compiler_attribute_gets_a_layout() {
-    let source = b"impl One {
-    #[target_feature(enable = \"simd128\")]
-    #[inline]
-    unsafe fn find_raw_impl(
-        &self,
-        start: *const u8,
-        end: *const u8,
-    ) -> Option<*const u8> {
-        self.0.find_raw(start, end)
-    }
-}
-";
-    let target = b"impl One {
-    #[target_feature(enable = \"simd128\")]
-    #[inline]
-    unsafe fn find_raw_impl(&self, start: *const u8, end: *const u8) -> Option<*const u8> {
-        self.0.find_raw(start, end)
-    }
-}
-";
-    check_options(source, target, Options::new(StyleEdition::E2024));
-}
-
 /// After other arguments, a closure with one expression overflows in fewer than five rows. Rustfmt moves the method
 /// to a row of its own when its arguments fit the call width there, because that takes fewer rows
 /// (`format_last_child`). Before, the formatter split the call in the closure body. In the control, the arguments pass
@@ -10521,14 +10373,84 @@ fn g(x: Result<u8, !>) -> u8 {
     }
 }
 
-/// Rustfmt measures a derive list with the final comma that its vertical layout adds, so a derive stays on one row
-/// up to `max_width - 4` columns. The list of a derive whose other attributes are inert has no macro reader: the
-/// derives that it names receive the item without it. Before, the formatter kept each long derive without a final
-/// comma on one row (930 rows of the top 1,000 crates, `aws-sdk-*`). An attribute macro or an earlier derive can read
-/// the list, so those keep their source. An import from `derive_more` once counted as a new meaning of `derive`. The
-/// targets are the pinned rustfmt output in both styles.
+/// An item with an attribute macro or a derive gets the layout of rustfmt. Before, it kept each token that a macro can
+/// read, and rustfmt changed 784 of 41,222 published files again. Derives become one list, unless a comment or another
+/// attribute is between them. The target is the pinned rustfmt output in both styles.
 #[test]
-fn a_long_derive_takes_its_own_rows_when_no_macro_reads_it() {
+fn items_with_an_attribute_macro_get_the_layout_of_rustfmt() {
+    let source = br#"#[observe]
+use b::{d, c};
+#[observe(a,)]
+use a;
+#[observe]
+fn f(a: u8, b: u8,) { g(1, 2,); a+-b; match a { #[x] 0 => return, _ => { h() } } }
+#[derive(observe::Observe)]
+struct S { a: [u8; (4i32+-2) as usize], b: fn(u8,) }
+# [ derive ( Copy , Clone ) ] #[derive(Debug,)]
+struct T;
+#[derive(Eq)]
+
+#[derive(Hash)]
+// first
+#[derive(Ord)] #[derive()]
+#[observe]
+#[derive(Hash)]
+struct U;
+#[observe] macro_rules! m { () => { a+b } }
+#[tokio::main(flavor = "multi_thread",)]
+async fn main() {}
+mod m { #![observe] pub(in self) fn a() {} }
+"#;
+    let target = br#"#[observe(a)]
+use a;
+#[observe]
+use b::{c, d};
+#[observe]
+fn f(a: u8, b: u8) {
+    g(1, 2);
+    a + -b;
+    match a {
+        #[x]
+        0 => return,
+        _ => h(),
+    }
+}
+#[derive(observe::Observe)]
+struct S {
+    a: [u8; (4i32 + -2) as usize],
+    b: fn(u8),
+}
+#[derive(Copy, Clone, Debug)]
+struct T;
+#[derive(Eq, Hash)]
+// first
+#[derive(Ord)]
+#[observe]
+#[derive(Hash)]
+struct U;
+#[observe]
+macro_rules! m {
+    () => {
+        a + b
+    };
+}
+#[tokio::main(flavor = "multi_thread")]
+async fn main() {}
+mod m {
+    #![observe]
+    pub(self) fn a() {}
+}
+"#;
+    for style in STYLES {
+        check(source, target, Edition::E2021, style);
+    }
+}
+
+/// Rustfmt measures a derive list with the final comma that its vertical layout adds, so a derive stays on one row
+/// up to `max_width - 4` columns. Adjacent derives become one list first. An import from `derive_more` once counted as
+/// a new meaning of `derive`. The targets are the pinned rustfmt output in both styles.
+#[test]
+fn a_long_derive_takes_its_own_rows() {
     let source = br#"use derive_more::Display;
 #[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]
 #[non_exhaustive]
@@ -10541,6 +10463,12 @@ mod nested {
     #[derive(Clone, PartialEq, Default, Debug, Eq, Hash, PartialOrd, Ord, Copy, Serialize, AAAA)]
     struct Unit;
 }
+#[observe]
+#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]
+struct Read;
+#[derive(Hash)]
+#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]
+struct Later;
 "#;
     let target = br#"use derive_more::Display;
 #[derive(
@@ -10558,17 +10486,18 @@ mod nested {
     )]
     struct Unit;
 }
-"#;
-    let kept = br#"#[observe]
-#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]
+#[observe]
+#[derive(
+    ::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug,
+)]
 struct Read;
-#[derive(Hash)]
-#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]
+#[derive(
+    Hash, ::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug,
+)]
 struct Later;
 "#;
     for style in STYLES {
         check(source, target, Edition::E2024, style);
-        check(kept, kept, Edition::E2024, style);
     }
 }
 
@@ -10631,23 +10560,11 @@ Bcde, /* b */
     }
 }
 
-/// The import writer takes no `use` item that an attribute macro can read, and none with a comment inside a name.
-/// Such an item keeps its source. Before, the item layout wrote its braces as a block, as in `use super:: {`
-/// (`pyo3`, `curve25519-dalek`). Rustfmt returns the attributed imports unchanged, and it deletes the comment.
+/// The import writer takes no item with a comment inside a name, because rustfmt deletes that comment. Such an item keeps
+/// its source. Before, the item layout wrote its braces as a block, as in `use super:: {` (`pyo3`, `curve25519-dalek`).
 #[test]
 fn an_import_outside_the_import_writer_keeps_its_source() {
-    let source = b"use a::{b /* x */ as d, c};
-mod m {
-    #[observe]
-    use super::{do_something, foo};
-    #[observe]
-    use super::{
-        // first
-        do_something,
-        foo,
-    };
-}
-";
+    let source = b"use a::{b /* x */ as d, c};\n";
     for style in STYLES {
         check(source, source, Edition::E2024, style);
     }
@@ -11344,45 +11261,6 @@ fn a_free_call_stays_beside_its_binding_when_its_argument_takes_one_row() {
 "#;
     for style in STYLES {
         check(source, source, Edition::E2024, style);
-    }
-}
-
-/// The standard `test` and `bench` attributes read the signature of their function and no other token, so a list in the
-/// function gets its final comma (1,623 items of the top 1,000 crates). An argument, a qualified path, a `use` item that
-/// binds the name and a macro definition with the name keep the token contract. A renamed import and the `test` crate in
-/// a path bind nothing. The first target is the pinned rustfmt output of the two standard functions.
-#[test]
-fn the_standard_test_attribute_reads_no_token() {
-    let call = "    let value = compute_a_long_function_name(first_argument_value, second_argument_value, third_argument_value, 4);\n";
-    let wrapped = "    let value = compute_a_long_function_name(
-        first_argument_value,
-        second_argument_value,
-        third_argument_value,
-        4,
-    );\n";
-    let read = wrapped.replace("4,", "4");
-    let file = |body: &str, read: &str| {
-        format!(
-            "use other::test as renamed;\nuse test::Bencher;\n\n#[test]\nfn standard() {{\n{body}}}\n\n#[bench]\nfn measured(b: &mut Bencher) {{\n{body}}}\n\n#[test(flavor)]\nfn with_arguments() {{\n{read}}}\n\n#[tokio::test]\nasync fn qualified() {{\n{read}}}\n"
-        )
-    };
-    let rebound = [
-        "use tokio::test;\n",
-        "use tokio::{main, test};\n",
-        "use tokio::main as test;\n",
-        "macro_rules! test {\n    () => {};\n}\n",
-    ];
-    for style in STYLES {
-        check(
-            file(call, call).as_bytes(),
-            file(wrapped, &read).as_bytes(),
-            Edition::E2024,
-            style,
-        );
-        for item in rebound {
-            let file = |body: &str| format!("{item}\n#[test]\nfn standard() {{\n{body}}}\n");
-            check(file(call).as_bytes(), file(&read).as_bytes(), Edition::E2024, style);
-        }
     }
 }
 
@@ -12960,9 +12838,7 @@ macro_rules! define {
     };
 }
 }
-#[derive(Library)]
 /// eighth \nstruct C;
-/// ninth \nstruct D;
 ";
     let expected = b"mod a {
     library! {
@@ -12978,10 +12854,8 @@ macro_rules! define {
         };
     }
 }
-#[derive(Library)]
-/// eighth \nstruct C;
-/// ninth
-struct D;
+/// eighth
+struct C;
 ";
     check_launch_pairs(source, expected);
 }
@@ -13193,38 +13067,11 @@ macro_rules! define {
     check_launch_pairs(source, expected);
 }
 
-/// The compiler reads `doc` itself, also when its value is a macro call. Such a value once made the whole file look like
-/// the input of another macro, so imports kept their order and wrapped lists got no final comma.
-#[test]
-fn a_macro_call_as_a_documentation_value_protects_no_item() {
-    let source = b"#![doc = include_str!(\"../README.md\")]
-#![cfg_attr(docsrs, doc = include_str!(\"../docs.md\"), feature(doc_cfg))]
-use b;
-use a;
-#[doc = concat!(\"a\", \"b\")]
-struct A { first: Vec<u8> }
-";
-    let expected = b"#![doc = include_str!(\"../README.md\")]
-#![cfg_attr(docsrs, doc = include_str!(\"../docs.md\"), feature(doc_cfg))]
-use a;
-use b;
-#[doc = concat!(\"a\", \"b\")]
-struct A {
-    first: Vec<u8>,
-}
-";
-    check_launch_pairs(source, expected);
-    let read = b"#![cfg_attr(docsrs, doc = include_str!(\"../docs.md\"), observe)]\nuse b;\nuse a;\n";
-    check_launch_pairs(read, read);
-}
-
-/// One keyword needs no `in`, as in rustfmt. An attribute or an unknown macro can read the word, so it stays there.
+/// One keyword needs no `in`, as in rustfmt. An unknown macro can read the word, so it stays there.
 #[test]
 fn a_scope_of_one_keyword_loses_in() {
     let source = b"pub(in crate) fn f() {}
 struct A { pub(in super) a: u8, pub(in super::super) b: u8 }
-#[observe]
-pub(in self) use a::b;
 call!(pub(in crate) fn f() {});
 ";
     let expected = b"pub(crate) fn f() {}
@@ -13232,8 +13079,6 @@ struct A {
     pub(super) a: u8,
     pub(in super::super) b: u8,
 }
-#[observe]
-pub(in self) use a::b;
 call!(
     pub(in crate) fn f() {}
 );

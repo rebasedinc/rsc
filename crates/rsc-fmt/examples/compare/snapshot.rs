@@ -342,7 +342,7 @@ pub(super) fn replay(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Replay must use the saved source and detect a changed first pass even when the approved target still matches.
+/// Replay must use the saved source and detect a changed first pass even when the target still matches.
 #[test]
 fn replay_protects_the_original_reference() -> Result<()> {
     with_workspace(|dir| {
@@ -360,9 +360,7 @@ fn replay_protects_the_original_reference() -> Result<()> {
         let target = include_bytes!("../../tests/fixtures/callback-width/stable.rs");
         for style in ["2021", "2024"] {
             assert_eq!(read(&saved.join(format!("1-{style}-first.rs")))?, first);
-            for pass in ["second", "third"] {
-                assert_eq!(read(&saved.join(format!("1-{style}-{pass}.rs")))?, target);
-            }
+            assert_eq!(read(&saved.join(format!("1-{style}-second.rs")))?, target);
         }
         let mut changed = *first;
         changed[0] ^= 1;
@@ -378,7 +376,7 @@ fn replay_protects_the_original_reference() -> Result<()> {
 
 /// A comparison must separate a difference that rustfmt returns unchanged from a difference that rustfmt edits.
 /// Rustfmt keeps a line of 123 columns in the block receiver example and accepts the native layout of that line.
-/// It merges the adjacent derives that the native output keeps apart. One count for both hid which profiles need work.
+/// It sorts the modules that the native output keeps in place. One count for both hid which profiles need work.
 #[test]
 fn rustfmt_classifies_each_difference() -> Result<()> {
     with_workspace(|dir| {
@@ -386,7 +384,9 @@ fn rustfmt_classifies_each_difference() -> Result<()> {
         let rows = format!(
             "2021\t{}\n2021\t{}\n",
             fixtures.join("chain-width/wide-block-receiver.rs").display(),
-            fixtures.join("rustfmt/source/configs/merge_derives/true.rs").display()
+            fixtures
+                .join("rustfmt/source/configs/reorder_modules/true.rs")
+                .display()
         );
         let saved = dir.join("saved");
         for counts in [capture_projects(&saved, &rows)?, replay_projects(&saved, &rows)?] {
@@ -399,80 +399,6 @@ fn rustfmt_classifies_each_difference() -> Result<()> {
         fs::write(saved.join("rustfmt.txt"), "rustfmt 0.0.0\n")?;
         let error = installed(dir, &saved).expect_err("accepted another rustfmt version");
         assert_eq!(error.to_string(), "the installed rustfmt differs at byte 8");
-        Ok(())
-    })
-}
-
-/// Replay must accept the three stable async layouts. The previous comparison reported a conflict for each one.
-/// Matching only the reference passes would also accept an unapproved source.
-#[test]
-fn async_corrections_require_the_approved_source() -> Result<()> {
-    with_workspace(|dir| {
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/async-assignment");
-        let list = dir.join("input.tsv");
-        let saved = dir.join("saved");
-        let mut rows = Vec::new();
-        for length in 55..=57 {
-            let path = fixtures.join(format!("{length}-source.rs"));
-            writeln!(rows, "2024\t{}", path.display())?;
-        }
-        fs::write(&list, rows)?;
-        capture(&list, &saved)?;
-        replay(&saved.join(PROJECTS))?;
-
-        let changed = dir.join("changed.rs");
-        let mut input = read(&fixtures.join("55-source.rs"))?;
-        input.push(b'\n');
-        fs::write(&changed, input)?;
-        fs::write(&list, format!("2024\t{}\n", changed.display()))?;
-        let other = dir.join("other");
-        let error = capture(&list, &other).expect_err("accepted a changed async source");
-        assert_eq!(error.to_string(), "formatter qualification failed");
-        for style in ["2021", "2024"] {
-            for (pass, fixture) in [("first", "first"), ("second", "stable")] {
-                assert_eq!(
-                    read(&other.join(format!("1-{style}-{pass}.rs")))?,
-                    read(&fixtures.join(format!("55-{fixture}.rs")))?
-                );
-            }
-        }
-        Ok(())
-    })
-}
-
-/// Moving a diagnostic marker up one line breaks the Bevy test. An inline marker already names the correct line.
-#[test]
-fn preserve_the_diagnostic_line_for_the_verified_inputs() -> Result<()> {
-    with_workspace(|dir| {
-        let list = dir.join("input.tsv");
-        let saved = dir.join("saved");
-        let mut rows = Vec::new();
-        for (i, &(source, _)) in super::BEVY_DIAGNOSTICS.iter().enumerate() {
-            let input = dir.join(format!("case{i}.rs"));
-            fs::write(&input, source)?;
-            writeln!(rows, "2024\t{}", input.display())?;
-        }
-        let inline = dir.join("inline.rs");
-        fs::write(
-            &inline,
-            include_bytes!("../../tests/fixtures/bevy-derive/deref-invalid-trailing.rs"),
-        )?;
-        writeln!(rows, "2024\t{}", inline.display())?;
-        fs::write(&list, rows)?;
-        capture(&list, &saved)?;
-        replay(&saved.join(PROJECTS))?;
-
-        // The same reference with extra source whitespace must still fail the comparison.
-        let other = dir.join("case0.rs");
-        fs::write(&other, [read(&other)?.as_slice(), b"\n"].concat())?;
-        fs::write(&list, format!("2024\t{}\n", other.display()))?;
-        let changed = dir.join("changed");
-        let err = capture(&list, &changed).expect_err("accepted an unrelated change");
-        assert_eq!(err.to_string(), "formatter qualification failed");
-        for style in ["2021", "2024"] {
-            let first = format!("1-{style}-first.rs");
-            assert_eq!(read(&saved.join(&first))?, read(&changed.join(&first))?);
-        }
         Ok(())
     })
 }

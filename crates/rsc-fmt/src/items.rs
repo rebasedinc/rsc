@@ -229,10 +229,8 @@ impl<'a> Engine<'a> {
 
     /// One generic parameter.
     pub(crate) fn gen_param(&mut self, id: Id, shape: Shape) -> R {
-        self.read(id, |e| {
-            let t = e.gen_param_rows(id, shape);
-            e.held(id, t)
-        })
+        let t = self.gen_param_rows(id, shape);
+        self.held(id, t)
     }
 
     fn gen_param_rows(&mut self, id: Id, shape: Shape) -> R {
@@ -277,10 +275,8 @@ impl<'a> Engine<'a> {
 
     /// One predicate.
     fn pred(&mut self, id: Id, shape: Shape) -> R {
-        self.read(id, |e| {
-            let t = e.pred_rows(id, shape);
-            e.held(id, t)
-        })
+        let t = self.pred_rows(id, shape);
+        self.held(id, t)
     }
 
     fn pred_rows(&mut self, id: Id, shape: Shape) -> R {
@@ -399,10 +395,8 @@ impl<'a> Engine<'a> {
 
     /// One parameter of a function item.
     pub(crate) fn param(&mut self, id: Id, shape: Shape) -> R {
-        self.read(id, |e| {
-            let t = e.param_rows(id, shape);
-            e.held(id, t)
-        })
+        let t = self.param_rows(id, shape);
+        self.held(id, t)
     }
 
     fn param_rows(&mut self, id: Id, shape: Shape) -> R {
@@ -889,10 +883,8 @@ impl<'a> Engine<'a> {
 
     /// `rewrite_struct_field`.
     pub(crate) fn field_def(&mut self, id: Id, shape: Shape) -> R {
-        self.read(id, |e| {
-            let t = e.field_rows(id, shape);
-            e.held(id, t)
-        })
+        let t = self.field_rows(id, shape);
+        self.held(id, t)
     }
 
     fn field_rows(&mut self, id: Id, shape: Shape) -> R {
@@ -989,10 +981,8 @@ impl<'a> Engine<'a> {
     }
 
     fn variant(&mut self, id: Id, shape: Shape, limit: usize) -> R {
-        self.read(id, |e| {
-            let t = e.variant_rows(id, shape, limit);
-            e.held(id, t)
-        })
+        let t = self.variant_rows(id, shape, limit);
+        self.held(id, t)
     }
 
     fn variant_rows(&mut self, id: Id, shape: Shape, limit: usize) -> R {
@@ -1367,10 +1357,6 @@ impl<'a> Engine<'a> {
 
     /// An item in `extern { .. }`, with its attributes.
     pub(crate) fn foreign_item(&mut self, id: Id, indent: Indent) -> R {
-        self.read(id, |e| e.foreign_item_here(id, indent))
-    }
-
-    fn foreign_item_here(&mut self, id: Id, indent: Indent) -> R {
         let it = *self.ast.item_of(id);
         let shape = Shape::indented(self.cfg.max, indent);
         let (rows, end) = self.attrs_of(id, false, shape)?;

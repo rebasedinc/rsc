@@ -36,7 +36,6 @@ Report these six profiles separately from corrections with compiler evidence.
 
 Compare all 859 profiles byte for byte. The original targets stay in `expected`, `style-2021` and `style-2024`.
 A corrected target changes only the construct for which a compiler example demonstrates a different result.
-The [compiler test](../../attribute_macros.rs) formats [these inputs](../attribute-input/source.rs) in both styles.
 The [formatter guide](../../../../../docs/content/formatter.md#when-rustfmt-changes-program-behavior) describes the reproductions.
 
 | Input | Observable difference | Exact target |
@@ -44,7 +43,6 @@ The [formatter guide](../../../../../docs/content/formatter.md#when-rustfmt-chan
 | [Issue 1468](source/issue-1468.rs) | A comma inside a tuple selects another macro arm. | [Lay out both calls. Omit the two added commas.](preserved/issue-1468.rs) |
 | [Constant blocks](source/const-block-items.rs) | An attribute on the last block sees private visibility after rustfmt removes `pub`. | [Keep `pub` and match all other bytes.](preserved/const-block-items.rs) |
 | [Module order](source/configs/reorder_modules/true.rs) and [numbered modules](source/reorder_modules/enabled_style_edition_2024.rs) | Sorting declarations changes which definition of a macro reaches each sibling. The compiler reports `[2, 1]` instead of `[1, 2]`. | Use each source. Only the order differs. |
-| [Issue 2164](source/issue-2164.rs) | A local `Debug` derive counts 114 commas instead of 79 in the binding. | [Lay out the wrapped types. Omit the 35 added commas.](preserved/issue-2164.rs) |
 | [Issue 2256](source/issue-2256.rs) | Removing four empty imports breaks a crate that expects the `unused_imports` lint. | [Restore the four imports.](preserved/issue-2256.rs) |
 | [Issue 5027](source/issue_5027.rs) | An attribute on the implementation sees a private associated type after formatting. | [Restore only `pub` and the following space.](preserved/issue_5027.rs) |
 | [Issue 6558](source/issue_6558.rs) | Removing `use self;` removes one compiler error. In isolation, the file then compiles. | Use the source. Only that line differs from the [reference](expected/issue_6558.rs). |
@@ -52,10 +50,7 @@ The [formatter guide](../../../../../docs/content/formatter.md#when-rustfmt-chan
 | [Branch braces](source/cfg_select/control_brace_style_always_same_line.rs) | A local macro reads different braces and commas, as in `_ => { x }`. | [Keep the braces and commas.](preserved/cfg_select/control_brace_style_always_same_line.rs) |
 | [Issue 7045](source/cfg_select/issue_7045.rs) | A local macro reads two more commas. | [Omit the two commas behind the last branches.](preserved/cfg_select/issue_7045.rs) |
 | [Issue 7136](source/issue_7136.rs) | The `<` in `Foo< >` becomes joint with `>`. | [Keep the gap.](preserved/issue_7136.rs) |
-| [Issue 2479](source/issue-2479.rs) | A custom `Debug` derive records the spelling of the last variant. | [Keep `TOGGLE` without a trailing comma.](preserved/issue-2479.rs) |
-| [Adjacent derives](source/configs/merge_derives/true.rs) | A custom `Eq` derive loses the later `Debug` attribute on four enums. | [Keep the separate derives on each enum.](preserved/configs/merge_derives/true.rs) |
 | [Empty where clauses](source/where-clause/empty-where-ret-ty-style-edition-2024.rs) | Removing `where` selects another macro arm. | [Keep `where` in the call.](preserved/where-clause/empty-where-ret-ty-style-edition-2024.rs) |
 | [Duplicate imports](source/imports/imports_granularity_default-with-dups.rs) | Removing `::self` imports a function that can shadow another function. | [Keep the suffix on the second import.](preserved/imports_granularity_default-with-dups.rs) |
-| [Issue 5270](source/issue-5270/merge_derives_true.rs) | A custom derive can inspect a later `#[derive(Clone)]`. Merging them hides that attribute. | Use the source. Only the two merges differ. |
 | [Issue 5730](source/issue_5730.rs) | Removing the empty statement breaks a caller that expects the `redundant_semicolons` lint. | Use the source. Only the semicolon inside the expansion differs. |
 | [Block documentation](source/6639-non-idempotent-block-doc-comments) | A macro receives the spaces before `*/` as part of the documentation string. | Use the source for `inner-block-doc-comment`, `naive-outer-block-comment`, `outer-block-doc-comment` and `rustc-sample-2`. |

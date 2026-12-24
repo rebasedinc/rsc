@@ -12,6 +12,7 @@ enum Event<'a> {
     Enter(NodeKind),
     Leave,
     Token(Kind, &'a [u8]),
+    Attribute(Vec<&'a [u8]>),
     Imports(Vec<Vec<&'a [u8]>>),
     Crates(Vec<Vec<&'a [u8]>>),
 }
@@ -71,6 +72,22 @@ impl<'a> Events<'a> {
             self.settle(WAITING - 2);
         }
         self.last.push((event, self.at.clone()));
+    }
+
+    /// Add an attribute. Adjacent derives are one list: they expand in the same order.
+    fn attribute(&mut self, node: SyntaxNode<'a>, source: &'a [u8]) {
+        let words = spellings(node, source);
+        let derive = |words: &[&[u8]]| matches!(words, [b"#", b"[", b"derive", b"(", .., b")", b"]"]);
+        match self.last.last_mut() {
+            Some((Event::Attribute(last), _)) if derive(last) && derive(&words) => {
+                last.truncate(last.len() - 2);
+                if last.len() > 4 && words.len() > 6 {
+                    last.push(b",");
+                }
+                last.extend(&words[4..]);
+            }
+            _ => self.push(Event::Attribute(words)),
+        }
     }
 
     /// Remove the last `count` events.
@@ -299,7 +316,11 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Events<
             events.at = range.clone();
         }
         match next {
-            Some(Element::Node(inner)) if inner.kind() == NodeKind::Attribute && operation(*node) => {}
+            Some(Element::Node(inner)) if inner.kind() == NodeKind::Attribute => {
+                if !operation(*node) {
+                    events.attribute(inner, tree.source());
+                }
+            }
             Some(Element::Node(inner)) => {
                 let arm = *prior == Previous::ArmArrow;
                 let mut labelled = *prior == Previous::Label;
@@ -312,17 +333,12 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Events<
                                 events.push(Event::Token(kind, &tree.source()[r]));
                                 labelled = true;
                             }
-                            Element::Node(attribute) => {
-                                events.push(Event::Enter(attribute.kind()));
-                                walk(attribute, tree, events);
-                            }
+                            Element::Node(attribute) => events.attribute(attribute, tree.source()),
                         }
                     }
                     inner = tail;
                 }
-                *prior = if arm && inner.kind() == NodeKind::Attribute {
-                    Previous::ArmArrow
-                } else if body {
+                *prior = if body {
                     Previous::ArmBody
                 } else if node.kind() == NodeKind::Expression && inner.kind() == NodeKind::Parameter {
                     Previous::ClosureParameter
@@ -399,8 +415,7 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Events<
                         && inner.child_nodes().count() == 1;
                 if operation(inner) && !(operation(*node) && inner.range().start == node.range().start) {
                     for attribute in operand_attributes(inner) {
-                        events.push(Event::Enter(attribute.kind()));
-                        walk(attribute, tree, events);
+                        events.attribute(attribute, tree.source());
                     }
                 }
                 if !transparent {
@@ -565,11 +580,21 @@ fn spelling(kind: Kind, text: &[u8]) -> &[u8] {
     }
 }
 
-fn trivia(kind: Kind) -> bool {
+pub(super) fn trivia(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Whitespace | Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None)
     )
+}
+
+/// Can this mark be a part of an operator with more marks? A macro can see that such a mark touches the next one.
+pub(super) fn mark(kind: Kind) -> bool {
+    matches!(kind, Kind::Punct(b) if !b"()[]{}_,;?".contains(&b))
+}
+
+/// Can a macro see that this token touches the mark in front of it?
+pub(super) fn joins(kind: Kind) -> bool {
+    mark(kind) || matches!(kind, Kind::Lifetime | Kind::RawLifetime)
 }
 
 /// `pub(in crate)` and `pub(crate)` name one scope.
@@ -577,20 +602,19 @@ fn is_keyword(scope: &[u8]) -> bool {
     matches!(scope, b"crate" | b"self" | b"super")
 }
 
-/// Add a token of an attribute. A comma in front of a closing parenthesis is optional, and the macro check compares it
-/// for the attributes that can see it.
-fn push_word<'a>(words: &mut Vec<&'a [u8]>, word: &'a [u8]) {
-    if word == b")" && words.last() == Some(&b",".as_slice()) {
-        words.pop();
-    }
-    words.push(word);
-}
-
-/// The tokens of an attribute or a visibility without white space and comments.
+/// The tokens of an attribute or a visibility without white space and comments. An empty word stands between two marks
+/// that touch. A comma in front of a closing parenthesis is optional.
 fn spellings<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> Vec<&'a [u8]> {
-    let mut words = Vec::new();
+    let mut words: Vec<&[u8]> = Vec::new();
+    let mut touched = None;
     for (kind, r) in node.tokens().filter(|(kind, _)| !trivia(*kind)) {
-        push_word(&mut words, spelling(kind, &source[r]));
+        if touched == Some(r.start) && joins(kind) && words.len() > 1 {
+            words.push(b"");
+        }
+        touched = mark(kind).then_some(r.end);
+        let word = spelling(kind, &source[r]);
+        words.pop_if(|last| word == b")" && *last == b",");
+        words.push(word);
     }
     if node.kind() == NodeKind::Visibility && matches!(words[..], [_, _, b"in", scope, _] if is_keyword(scope)) {
         words.remove(2);
@@ -627,18 +651,7 @@ fn import_paths<'a>(node: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>) -> Option<Ve
     while let Element::Node(attr) = head
         && attr.kind() == NodeKind::Attribute
     {
-        let mut punct_end = None;
-        for (kind, r) in attr.tokens() {
-            if trivia(kind) {
-                continue;
-            }
-            let punct = matches!(kind, Kind::Punct(b) if !b"()[]{}_".contains(&b));
-            if punct_end == Some(r.start) && (punct || matches!(kind, Kind::Lifetime | Kind::RawLifetime)) {
-                path.push(&[][..]);
-            }
-            punct_end = punct.then_some(r.end);
-            push_word(&mut path, spelling(kind, &source[r]));
-        }
+        path.extend(spellings(attr, source));
         head = tokens.next()?;
     }
     if let Element::Node(visibility) = head {

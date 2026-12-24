@@ -1,30 +1,13 @@
 //! Attributes: each one on its row, and the comments between them.
 
-use crate::ast::{Ast, Attr, Form, Id, K, NONE, PAREN, REST, Role};
+use crate::ast::{Attr, Id, K, NONE, PAREN, REST, Role};
 use crate::blocks::{newlines, row};
 use crate::lists::{Format, Trailing, Wish};
-use crate::observable::{Rebound, standard_test};
 use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
 use crate::text::{P, Text};
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
-use rsc_syntax::Edition;
-
-/// The macros of the prelude that an item of the file binds to another macro.
-pub(crate) fn rebound(ast: &Ast<'_>, edition: Edition) -> Rebound {
-    let mut found = Rebound::default();
-    for it in &ast.items {
-        match it.form {
-            Form::MacroDef => found.bind(ast.text(it.name.0, it.name.1)),
-            Form::Use => {
-                found.import(ast.text(ast.get(it.value).lo, ast.get(it.value).hi), edition);
-            }
-            _ => {}
-        }
-    }
-    found
-}
 
 impl<'a> Engine<'a> {
     /// Does a node have `#[rustfmt::skip]`?
@@ -59,38 +42,28 @@ impl<'a> Engine<'a> {
         Some((self.attr_rows(&list, shape)?, last.hi))
     }
 
-    /// `impl Rewrite for [ast::Attribute]`. Adjacent derives stay apart.
-    pub(crate) fn attr_rows(&mut self, attrs: &[Attr], shape: Shape) -> R {
+    /// `impl Rewrite for [ast::Attribute]`.
+    pub(crate) fn attr_rows(&mut self, mut attrs: &[Attr], shape: Shape) -> R {
         let indent = shape.indent;
         let mut out = Vec::new();
-        let mut read_before = false;
-        // A macro reads each byte of the documentation, also a space at the end of a row.
-        let docs_are_read = self.exact || attrs.iter().any(|a| self.observed(a));
-        for (i, a) in attrs.iter().enumerate() {
-            let is_doc = a.role == Role::Doc;
+        while let Some(&first) = attrs.first() {
+            let is_doc = first.role == Role::Doc;
+            let (run, rest) = attrs.split_at(self.derives(attrs));
+            let a = run[run.len() - 1];
             if is_doc {
                 let text = self.ast.text(a.lo, a.hi);
-                let kept = docs_are_read || text.starts_with(b"/*") || text.ends_with(b"  ");
+                // A macro reads each byte of the documentation, also a space at the end of a row.
+                let kept = self.exact || text.starts_with(b"/*") || text.ends_with(b"  ");
                 out.extend_from_slice(if kept { text } else { text.trim_ascii_end() });
             } else {
-                let read = self.observed(a);
-                // The compiler removes the first derive before it gives the item to a macro.
-                let free = a.role == Role::Derive
-                    && a.meta != NONE
-                    && !self.rebound.derive
-                    && if self.exact {
-                        self.free == self.ast.get(a.meta).hi - 1
-                    } else {
-                        !read_before
-                    };
-                read_before |= read;
-                let mut t = self.attr(a, free, shape)?;
-                if (read || self.exact) && !free {
+                let mut t = self.attr(run, shape)?;
+                if self.exact {
                     t = self.marked(a.lo, a.hi, t).unwrap_or_else(|| Text::source(a.lo, a.hi));
                 }
                 out.extend_from_slice(self.buf.get(t));
             }
-            let Some(next) = attrs.get(i + 1) else { break };
+            attrs = rest;
+            let Some(next) = attrs.first() else { break };
             let next_doc = next.role == Role::Doc;
             let gap = self.ast.text(a.hi, next.lo);
             let comment = self.missing_comment(a.hi, next.lo, indent);
@@ -117,8 +90,22 @@ impl<'a> Engine<'a> {
         Some(self.buf.bytes(&out))
     }
 
-    /// `impl Rewrite for ast::Attribute`.
-    fn attr(&mut self, a: &Attr, free: bool, shape: Shape) -> R {
+    /// `take_while_with_pred`: the number of attributes at the start that become one. Only adjacent derives do. Rustfmt
+    /// deletes a blank row between two derives on its first pass and merges them on the second.
+    fn derives(&self, attrs: &[Attr]) -> usize {
+        let adjacent = |pair: &&[Attr]| {
+            pair.iter().all(|a| a.role == Role::Derive) && !self.ast.has_comment(pair[0].hi, pair[1].lo)
+        };
+        let merge = self.cfg.derive_lists && !self.exact && !self.skip_attrs.contains(&&b"derive"[..]);
+        1 + attrs.windows(2).take_while(|pair| merge && adjacent(pair)).count()
+    }
+
+    /// `impl Rewrite for ast::Attribute`. The attributes of `run` become one.
+    fn attr(&mut self, run: &[Attr], shape: Shape) -> R {
+        let a = Attr {
+            hi: run[run.len() - 1].hi,
+            ..run[0]
+        };
         if a.meta == NONE {
             return Some(Text::source(a.lo, a.hi));
         }
@@ -129,7 +116,7 @@ impl<'a> Engine<'a> {
         }
         let prefix = if a.inner { "#![" } else { "#[" };
         if a.role == Role::Derive && self.cfg.derive_lists {
-            let t = self.derive(a, prefix, free, shape)?;
+            let t = self.derive(run, prefix, shape)?;
             return Some(if self.keeps_comments(a.lo, a.hi, t) { t } else { source });
         }
         if self.ast.has_comment(a.lo, a.hi) {
@@ -141,18 +128,6 @@ impl<'a> Engine<'a> {
         };
         let (open, close) = if a.is_unsafe { ("unsafe(", ")]") } else { ("", "]") };
         Some(self.buf.cat(&[P::S(prefix), P::S(open), P::T(t), P::S(close)]))
-    }
-
-    /// Can a macro outside the compiler read the item of this attribute?
-    pub(crate) fn observed(&self, a: &Attr) -> bool {
-        if a.inert {
-            return false;
-        }
-        if a.meta == NONE || self.rebound.test {
-            return true;
-        }
-        let n = self.ast.get(a.meta);
-        n.flags & (PAREN | REST) != 0 || !standard_test(self.ast.text(n.a, n.b))
     }
 
     /// The path of a meta item without spaces.
@@ -226,26 +201,26 @@ impl<'a> Engine<'a> {
     }
 
     /// `format_derive`.
-    fn derive(&mut self, a: &Attr, prefix: &'static str, free: bool, shape: Shape) -> R {
+    fn derive(&mut self, run: &[Attr], prefix: &'static str, shape: Shape) -> R {
         let ast = self.ast;
-        if ast.get(a.meta).flags & PAREN == 0 {
-            return None;
+        let mut items = Vec::new();
+        for a in run {
+            if ast.get(a.meta).flags & PAREN == 0 {
+                return None;
+            }
+            let kids = ast.kids(a.meta);
+            let spans: Vec<(u32, u32)> = kids.iter().map(|k| (ast.get(*k).lo, ast.get(*k).hi)).collect();
+            let texts: Vec<R> = kids.iter().map(|k| Some(self.source(*k))).collect();
+            items.extend(self.itemize(&spans, &texts, self.meta_open(a.meta), a.hi, ")", ","));
         }
-        let kids = ast.kids(a.meta);
-        let spans: Vec<(u32, u32)> = kids.iter().map(|k| (ast.get(*k).lo, ast.get(*k).hi)).collect();
-        let texts: Vec<R> = kids.iter().map(|k| Some(self.source(*k))).collect();
-        let items = self.itemize(&spans, &texts, self.meta_open(a.meta), a.hi, ")", ",");
         let at = shape.block_indent(self.cfg.tab).with_max_width(self.cfg.max);
         let tactic = self.tactic(&items, Wish::HorizontalVertical, 2, at.width);
         let mut f = Format::new(at, tactic);
-        // rustfmt adds a comma and counts it. Another macro would read that comma.
-        let comma = free || self.comma_at_end(self.meta_open(a.meta), ast.get(a.meta).hi - 1);
-        f.trailing = if comma { Trailing::Always } else { Trailing::Never };
+        // rustfmt adds a comma and counts it.
+        f.trailing = Trailing::Always;
         f.ends_with_newline = false;
         let list = self.write_list(&items, &f)?;
-        let room = shape
-            .width
-            .checked_sub("derive()]".len() + prefix.len() + if comma { 3 } else { 0 })?;
+        let room = shape.width.checked_sub("derive()]".len() + prefix.len() + 3)?;
         if self.buf.is_multi(list) || list.len() > room {
             return Some(self.buf.cat(&[
                 P::S(prefix),

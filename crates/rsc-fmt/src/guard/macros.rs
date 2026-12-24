@@ -1,13 +1,12 @@
 //! Compares the token trees visible to macros in a layout and in its source.
 
-use super::tree;
-use crate::observable::{Rebound, inert, standard_test};
-use alloc::collections::BTreeMap;
+use super::tree::{self, joins, mark, trivia};
+use crate::observable::Rebound;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::iter::{Peekable, from_fn, once};
+use core::iter::from_fn;
 use core::ops::Range;
-use rsc_syntax::{Doc, Edition, Element, Kind, NodeKind, SyntaxNode, SyntaxTree, lex, parse};
+use rsc_syntax::{Edition, Element, Kind, NodeKind, SyntaxNode, SyntaxTree, lex, parse};
 
 /// The macro that reads a group of tokens.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -20,51 +19,33 @@ enum Reader<'a> {
     Definition,
     /// The compiler reads the branches of `cfg_select!`. A macro with this name can read each brace and comma.
     Select,
-    /// The compiler reads a list of names. It can end with a comma.
-    List,
 }
 
-/// Tokens that a macro reads, and whether they belong to an import or an external crate with an attribute. Such an item
-/// can move.
-type Group<'a> = (Range<usize>, bool, Reader<'a>);
+/// The tokens that a macro reads.
+type Group<'a> = (Range<usize>, Reader<'a>);
 
 /// The source of the first group of tokens that has other tokens in `after`.
 pub(super) fn difference(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>) -> Option<Range<usize>> {
-    lost_group(
-        before,
-        after,
-        bindings(before.root(), before.source(), before.edition()),
-    )
+    let rebound = bindings(before.root(), before.source(), before.edition());
+    lost_group(before, after, rebound)
 }
 
 fn lost_group(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, rebound: Rebound) -> Option<Range<usize>> {
     let (edition, end) = (before.edition(), before.source().len());
-    let mut old = groups(before, rebound).into_iter().peekable();
-    let mut new = groups(after, rebound).into_iter().peekable();
-    loop {
-        match (old.next(), new.next()) {
-            (None, None) => return None,
-            (Some((at, import, reader)), Some((to, other, next))) if import == other && (import || reader == next) => {
-                let (left, right) = (&before.source()[at.clone()], &after.source()[to]);
-                let same = left == right
-                    || match reader {
-                        _ if import => {
-                            import_groups((left, reader), &mut old, before)
-                                == import_groups((right, next), &mut new, after)
-                        }
-                        Reader::Exact => tokens(left, edition).eq(tokens(right, edition)),
-                        Reader::Rust(name) => same_rust(name, left, right, edition, rebound),
-                        Reader::Definition => same_definition(left, right, edition, rebound),
-                        Reader::Select => same_branches(left, right, edition, rebound),
-                        Reader::List => list(left, edition) == list(right, edition),
-                    };
-                if !same {
-                    return Some(at);
-                }
-            }
-            (old, _) => return Some(old.map_or(end..end, |(at, ..)| at)),
-        }
-    }
+    let (old, new) = (groups(before, rebound), groups(after, rebound));
+    let same = |((at, reader), (to, next)): &(&Group<'_>, &Group<'_>)| {
+        let (left, right) = (&before.source()[at.clone()], &after.source()[to.clone()]);
+        reader == next
+            && (left == right
+                || match *reader {
+                    Reader::Exact => tokens(left, edition).eq(tokens(right, edition)),
+                    Reader::Rust(name) => same_rust(name, left, right, edition, rebound),
+                    Reader::Definition => same_definition(left, right, edition, rebound),
+                    Reader::Select => same_branches(left, right, edition, rebound),
+                })
+    };
+    let count = old.iter().zip(&new).take_while(same).count();
+    (count < old.len().max(new.len())).then(|| old.get(count).map_or(end..end, |(at, _)| at.clone()))
 }
 
 /// Do both trees have the same structure, and does each macro in them read the same tokens?
@@ -336,43 +317,6 @@ fn list(source: &[u8], edition: Edition) -> Vec<&[u8]> {
     found
 }
 
-/// The attributes of the imports up to the next other group, in one order. The tree check tests each binding.
-fn import_groups<'a>(
-    first: (&'a [u8], Reader<'a>),
-    groups: &mut Peekable<impl Iterator<Item = Group<'a>>>,
-    tree: &'a SyntaxTree<'_>,
-) -> Vec<Vec<(&'a [u8], bool)>> {
-    let edition = tree.edition();
-    let following = from_fn(|| groups.next_if(|(_, import, _)| *import));
-    let mut keys: Vec<Vec<_>> = once(first)
-        .chain(following.map(|(at, _, reader)| (&tree.source()[at], reader)))
-        .map(|(group, reader)| match reader {
-            Reader::List => list(group, edition).into_iter().map(|text| (text, false)).collect(),
-            _ => tokens(group, edition).map(|(_, text, joint)| (text, joint)).collect(),
-        })
-        .collect();
-    keys.sort_unstable();
-    keys
-}
-
-fn attributed_import(node: SyntaxNode<'_>, source: &[u8]) -> bool {
-    let mut attributed = false;
-    for child in node.children() {
-        match child {
-            Element::Node(a) if a.kind() == NodeKind::Attribute => attributed = true,
-            Element::Node(v) if v.kind() == NodeKind::Visibility => {}
-            Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _) => {}
-            Element::Token(Kind::Keyword, r) => {
-                let crates =
-                    source[r.clone()] == *b"extern" && source[r.end..].trim_ascii_start().starts_with(b"crate");
-                return attributed && (crates || source[r] == *b"use");
-            }
-            _ => break,
-        }
-    }
-    false
-}
-
 /// A path without white space and comments.
 fn plain(path: &[u8]) -> Vec<u8> {
     let words = lex(path, Edition::E2021).filter(|t| !trivia(t.kind));
@@ -381,251 +325,57 @@ fn plain(path: &[u8]) -> Vec<u8> {
 
 /// The macro that reads the token tree among the children of a node.
 fn reader<'a>(node: SyntaxNode<'a>, rebound: Rebound) -> Reader<'a> {
-    let path = node.child_nodes().find(|n| n.kind() == NodeKind::Path);
-    match (node.kind(), path) {
-        (NodeKind::Attribute, Some(_)) if !attribute(node, rebound) => Reader::List,
-        (NodeKind::Item, None) => Reader::Definition,
-        (NodeKind::Attribute, _) => Reader::Exact,
-        (_, Some(p)) if rebound.standard_call(&plain(p.text())) => {
-            let name = p.text().rsplit(|b| !b.is_ascii_alphanumeric() && *b != b'_').next();
-            Reader::Rust(name.unwrap_or_default())
-        }
-        (_, Some(p)) if !rebound.select && p.text().ends_with(b"cfg_select") => Reader::Select,
-        _ => Reader::Exact,
+    let Some(path) = node.child_nodes().find(|n| n.kind() == NodeKind::Path) else {
+        return if node.kind() == NodeKind::Item {
+            Reader::Definition
+        } else {
+            Reader::Exact
+        };
+    };
+    let path = path.text();
+    if rebound.standard_call(&plain(path)) {
+        let name = path.rsplit(|b| !b.is_ascii_alphanumeric() && *b != b'_').next();
+        Reader::Rust(name.unwrap_or_default())
+    } else if !rebound.select && path.ends_with(b"cfg_select") {
+        Reader::Select
+    } else {
+        Reader::Exact
     }
 }
 
+/// The input of each macro call and each definition. The tree check compares the attributes.
 fn groups<'a>(tree: &'a SyntaxTree<'_>, rebound: Rebound) -> Vec<Group<'a>> {
     let mut end = 0;
-    let mut import_end = 0;
     let mut groups = Vec::new();
-    let mut readers = BTreeMap::new();
-    let mut operands = BTreeMap::new();
     for node in tree.root().descendants() {
-        if node.range().start < end {
+        if node.range().start < end || node.kind() == NodeKind::TokenTree {
             continue;
         }
-        if node.kind() == NodeKind::Attribute
-            && let Some(last) = operands.remove(&node.range().start)
-        {
-            groups.push((node.range().start..last, false, Reader::Exact));
-            end = last;
+        if node.kind() == NodeKind::Attribute {
+            end = node.range().end;
             continue;
         }
-        if node.kind() != NodeKind::TokenTree {
-            let mut trees = node
-                .child_nodes()
-                .filter(|n| n.kind() == NodeKind::TokenTree)
-                .map(SyntaxNode::range);
-            if let Some(first) = trees.next() {
-                // `macro name(matcher) { body }` has two groups.
-                let last = trees.last().unwrap_or_else(|| first.clone());
-                readers.insert(first.start, (reader(node, rebound), last.end));
-            }
-        }
-        let observed = match node.kind() {
-            NodeKind::TokenTree => true,
-            NodeKind::File => direct(node, rebound),
-            NodeKind::Item => {
-                let front = |e: &Element<'_>| match e {
-                    Element::Token(kind, _) => {
-                        matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_))
-                    }
-                    Element::Node(n) => n.kind() == NodeKind::Attribute,
-                };
-                let outer = node
-                    .children()
-                    .take_while(front)
-                    .filter(|e| matches!(e, Element::Node(_)))
-                    .count();
-                let mut nodes = node.child_nodes();
-                nodes.by_ref().take(outer).any(|n| attribute(n, rebound))
-                    || nodes.any(|n| inner(n) && attribute(n, rebound) || function_body(n, rebound))
-            }
-            _ => fragment(node, rebound),
-        };
-        if node.kind() == NodeKind::Item && attributed_import(node, tree.source()) {
-            import_end = node.range().end;
-        }
-        if !observed {
-            operands.extend(attributed(node, rebound));
-            continue;
-        }
-        end = node.range().end;
-        let import = node.range().start < import_end;
-        // No macro reads the list of a free derive. Compare the item around that attribute.
-        let start = node.range().start;
-        match free_derive(node, rebound) {
-            Some(close) => {
-                let derive = node
-                    .child_nodes()
-                    .find(|n| n.range().contains(&close))
-                    .expect("an attribute holds the list");
-                groups.push((start..derive.range().start, import, Reader::Exact));
-                groups.push((derive.range(), import, Reader::List));
-                groups.push((derive.range().end..end, import, Reader::Exact));
-            }
-            None if node.kind() == NodeKind::TokenTree => {
-                let (reader, last) = readers.remove(&start).unwrap_or((Reader::Exact, end));
-                end = last;
-                groups.push((start..end, import, reader));
-            }
-            None => groups.push((start..end, import, Reader::Exact)),
+        let mut trees = node.child_nodes().filter(|n| n.kind() == NodeKind::TokenTree);
+        if let Some(first) = trees.next().map(SyntaxNode::range) {
+            // `macro name(matcher) { body }` has two groups.
+            let last = trees.last().map_or(first.end, |last| last.range().end);
+            groups.push((first.start..last, reader(node, rebound)));
         }
     }
     groups
 }
 
-fn trivia(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Whitespace | Kind::BlockComment(Doc::None) | Kind::LineComment(Doc::None)
-    )
-}
-
+/// The tokens, and whether each mark touches the next one.
 fn tokens(source: &[u8], edition: Edition) -> impl Iterator<Item = (Kind, &[u8], bool)> {
     let mut tokens = lex(source, edition).filter(|t| !trivia(t.kind)).peekable();
-    // No operator contains a comma, a semicolon or a question mark, so no macro has a use for the space behind it.
-    let punctuation = |kind| matches!(kind, Kind::Punct(b) if !matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'_' | b',' | b';' | b'?'));
     from_fn(move || {
         let t = tokens.next()?;
-        let joint = punctuation(t.kind)
-            && tokens.peek().is_some_and(|n| {
-                t.range.end == n.range.start
-                    && (punctuation(n.kind) || matches!(n.kind, Kind::Lifetime | Kind::RawLifetime))
-            });
+        let joint = mark(t.kind)
+            && tokens
+                .peek()
+                .is_some_and(|n| t.range.end == n.range.start && joins(n.kind));
         Some((t.kind, &source[t.range], joint))
     })
-}
-
-fn direct(node: SyntaxNode<'_>, rebound: Rebound) -> bool {
-    node.children()
-        .any(|e| matches!(e, Element::Node(n) if attribute(n, rebound)))
-}
-
-fn inner(node: SyntaxNode<'_>) -> bool {
-    node.kind() == NodeKind::Attribute
-        && node
-            .children()
-            .any(|e| matches!(e, Element::Token(Kind::Punct(b'!'), _)))
-}
-
-/// An inner attribute at the start of a function body can observe the signature too.
-fn function_body(node: SyntaxNode<'_>, rebound: Rebound) -> bool {
-    if node.kind() != NodeKind::Block {
-        return false;
-    }
-    for child in node.children() {
-        match child {
-            Element::Node(n) if n.kind() == NodeKind::Attribute => {
-                if inner(n) && attribute(n, rebound) {
-                    return true;
-                }
-            }
-            Element::Token(Kind::Punct(b'{') | Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _) => {}
-            _ => break,
-        }
-    }
-    false
-}
-
-/// Does a macro read this complete node?
-fn fragment(node: SyntaxNode<'_>, rebound: Rebound) -> bool {
-    match node.kind() {
-        NodeKind::Parameter | NodeKind::Field => direct(node, rebound),
-        NodeKind::Statement => {
-            let value = node.child_nodes().find(|n| n.kind() != NodeKind::Attribute);
-            node.text().starts_with(b"#")
-                && direct(node, rebound)
-                && value.is_none_or(|n| first_operand(n).range() == n.range())
-        }
-        // An attribute in front of a call or a field belongs to the complete chain.
-        NodeKind::Postfix if node.text().starts_with(b"#") => {
-            let mut first = node;
-            while let Some(inner) = first.child_nodes().next().filter(|c| c.kind() == NodeKind::Postfix) {
-                first = inner;
-            }
-            direct(first, rebound)
-        }
-        NodeKind::Expression if node.text().starts_with(b"match") => node
-            .children()
-            .any(|e| matches!(e, Element::Node(n) if inner(n) && attribute(n, rebound))),
-        _ => false,
-    }
-}
-
-/// An attribute in front of an operator belongs to the first operand.
-fn first_operand(node: SyntaxNode<'_>) -> SyntaxNode<'_> {
-    let mut first = node;
-    while matches!(first.kind(), NodeKind::Binary | NodeKind::Range)
-        && let Some(inner) = first
-            .child_nodes()
-            .next()
-            .filter(|n| n.range().start == first.range().start)
-    {
-        first = inner;
-    }
-    first
-}
-
-/// The expressions inside a node with an attribute that a macro can read: the start of the attributes and the end of the
-/// expression. A macro reads only this part of the node. No macro reads a match arm by its attribute.
-fn attributed(node: SyntaxNode<'_>, rebound: Rebound) -> Vec<(usize, usize)> {
-    let mut found = Vec::new();
-    let mut children = node
-        .children()
-        .filter(|e| !matches!(e, Element::Token(k, _) if trivia(*k)))
-        .peekable();
-    let outer = |e: &Element<'_>| matches!(e, Element::Node(n) if n.kind() == NodeKind::Attribute && !inner(*n));
-    while let Some(e) = children.next() {
-        let Element::Node(first) = e else { continue };
-        if !outer(&e) {
-            continue;
-        }
-        let mut read = attribute(first, rebound);
-        while let Some(Element::Node(n)) = children.next_if(outer) {
-            read |= attribute(n, rebound);
-        }
-        let label = |e: &Element<'_>| {
-            matches!(
-                e,
-                Element::Token(Kind::Lifetime | Kind::RawLifetime | Kind::Punct(b':'), _)
-            )
-        };
-        while children.next_if(label).is_some() {}
-        let end = match children.next() {
-            Some(Element::Node(n)) if n.kind() == NodeKind::Pattern => continue,
-            Some(Element::Node(n)) => first_operand(n).range().end,
-            // A field, or a parameter of a function type: its name, and a value or a type.
-            Some(Element::Token(_, name)) => {
-                let field = |e: &Element<'_>| !matches!(e, Element::Token(Kind::Punct(b',' | b'}' | b')'), _));
-                let value = from_fn(|| children.next_if(field)).last();
-                value.map_or(name.end, |e| match e {
-                    Element::Node(n) => n.range().end,
-                    Element::Token(_, r) => r.end,
-                })
-            }
-            None => continue,
-        };
-        if read {
-            found.push((first.range().start, end));
-        }
-    }
-    found
-}
-
-/// The first attribute of an item that a macro can read, when it is a derive and the file binds `derive` to no other
-/// macro. No macro reads its list: the compiler removes it before the derives and the later attributes receive the
-/// item. Returns the offset of its closing parenthesis.
-fn free_derive(item: SyntaxNode<'_>, rebound: Rebound) -> Option<usize> {
-    if rebound.derive || item.kind() != NodeKind::Item {
-        return None;
-    }
-    let derive = item.child_nodes().find(|&n| attribute(n, rebound))?;
-    let mut parts = derive.child_nodes();
-    let (path, args) = (parts.next()?, parts.next()?);
-    (path.text() == b"derive" && args.kind() == NodeKind::TokenTree && args.text().starts_with(b"("))
-        .then(|| args.range().end - 1)
 }
 
 /// The macros of the standard prelude that the items of a file bind to other macros.
@@ -647,49 +397,4 @@ fn bindings(root: SyntaxNode<'_>, source: &[u8], edition: Edition) -> Rebound {
         }
     }
     found
-}
-
-fn attribute(node: SyntaxNode<'_>, rebound: Rebound) -> bool {
-    if node.kind() != NodeKind::Attribute || !node.text().starts_with(b"#") {
-        return false;
-    }
-    let mut children = node.children();
-    let Some(path) = children.find_map(|e| match e {
-        Element::Node(p) if p.kind() == NodeKind::Path => Some(p),
-        _ => None,
-    }) else {
-        return true;
-    };
-    if path.text() != b"cfg_attr" {
-        // The standard attribute takes no argument.
-        let standard = !rebound.test
-            && standard_test(path.text())
-            && children.all(|e| matches!(e, Element::Token(kind, _) if kind == Kind::Punct(b']') || trivia(kind)));
-        return !(standard || inert(path.text()));
-    }
-    let Some(args) = children.find_map(|e| match e {
-        Element::Node(n) if n.kind() == NodeKind::TokenTree => Some(n),
-        _ => None,
-    }) else {
-        return true;
-    };
-    let start = args.range().start;
-    let mut target = false;
-    for child in args.children() {
-        match child {
-            Element::Token(Kind::Punct(b','), _) => target = true,
-            Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _) => {}
-            Element::Token(Kind::Punct(b')'), _) => break,
-            Element::Token(Kind::Ident | Kind::Keyword, r) if target => {
-                let path = args.text()[r.start - start..].split(|b| !b.is_ascii_alphanumeric() && !b"_:".contains(b));
-                if !path.take(1).all(inert) {
-                    return true;
-                }
-                target = false;
-            }
-            _ if target => return true,
-            _ => {}
-        }
-    }
-    false
 }

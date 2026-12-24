@@ -161,20 +161,6 @@ impl<'a> Engine<'a> {
     }
 
     fn arm(&mut self, id: Id, shape: Shape) -> R {
-        if self.exact || !self.is_read(id) {
-            return self.arm_here(id, shape);
-        }
-        // The comma behind an arm is not a part of it.
-        let mut comma = false;
-        let t = self.read(id, |e| {
-            let t = e.arm_here(id, shape)?;
-            comma = e.buf.get(t).ends_with(b",");
-            Some(t.cut(comma.into()))
-        })?;
-        Some(if comma { self.buf.cat(&[P::T(t), P::S(",")]) } else { t })
-    }
-
-    fn arm_here(&mut self, id: Id, shape: Shape) -> R {
         let n = self.ast.get(id);
         let [pat, guard, body] = [self.ast.kid(id, 0), self.ast.kid(id, 1), self.ast.kid(id, 2)];
         let mut attrs = Text::EMPTY;
@@ -383,7 +369,7 @@ impl<'a> Engine<'a> {
             self.buf.push(P::S(","));
         } else {
             let jump = matches!(n.kind, K::Ret | K::Break | K::Continue);
-            if self.cfg.e24 && !self.definition && jump && !self.is_read(body) {
+            if self.cfg.e24 && !self.definition && jump {
                 self.buf.push(P::S(";"));
             }
             self.buf.push(P::N(indent));

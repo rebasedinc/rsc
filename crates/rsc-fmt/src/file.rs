@@ -35,17 +35,9 @@ impl<'a> Engine<'a> {
         }
         self.add_skips(file);
         let indent = Indent::new(0);
-        let rows = |e: &mut Self, out: &mut Vec<u8>, last: &mut u32| {
-            e.inner_attrs(out, last, file, indent);
-            e.visit_items(out, last, ast.kids(file), indent);
-            e.gap(out, *last, hi, indent);
-            *last = hi;
-        };
-        if !self.exact && self.is_read(file) {
-            self.read_rows(&mut out, &mut last, (pos(blank), hi), NONE, indent, &rows);
-        } else {
-            rows(self, &mut out, &mut last);
-        }
+        self.inner_attrs(&mut out, &mut last, file, indent);
+        self.visit_items(&mut out, &mut last, ast.kids(file), indent);
+        self.gap(&mut out, last, hi, indent);
         while out.last() == Some(&b'\n') {
             out.pop();
         }
@@ -131,13 +123,13 @@ impl<'a> Engine<'a> {
             let at = shape.offset_left(4)?.sub_width(1)?;
             for (tree, id) in trees.iter().zip(items) {
                 let mut t = self.import(*id, tree, at)?;
-                if self.keep_order || self.exact || self.is_read(*id) {
+                if self.exact {
                     let n = self.ast.get(*id);
                     t = self.marked(n.lo, n.hi, t).unwrap_or_else(|| self.source(*id));
                 }
                 texts.push(Some(self.with_rows(*id, t, at)?));
             }
-            if !self.keep_order && !self.exact {
+            if !self.exact {
                 order.sort_by(|a, b| trees[*a].order(&trees[*b], self.cfg.e24));
             }
         } else {
@@ -145,7 +137,7 @@ impl<'a> Engine<'a> {
                 texts.push(Some(self.declaration(*id, shape)?));
             }
             // A new order of modules can change the meaning of the crate. They keep their places.
-            if form == Form::ExternCrate && !self.keep_order && !self.exact {
+            if form == Form::ExternCrate && !self.exact {
                 let key = |i: usize| {
                     let it = self.ast.item_of(items[i]);
                     let name = self.ast.text(it.name.0, it.name.1);
@@ -184,10 +176,6 @@ impl<'a> Engine<'a> {
 
     /// `mod x;` and `extern crate x;` with their attributes.
     fn declaration(&mut self, id: Id, shape: Shape) -> R {
-        self.read(id, |e| e.declaration_here(id, shape))
-    }
-
-    fn declaration_here(&mut self, id: Id, shape: Shape) -> R {
         let it = *self.ast.item_of(id);
         let n = self.ast.get(id);
         let t = if self.ast.has_comment(n.lo, n.hi) {
@@ -232,19 +220,7 @@ impl<'a> Engine<'a> {
                 self.add_skips(body);
             }
         }
-        let body = self.ast.item_of(id).body;
-        let skipped = self.skipped(id) || body != NONE && self.skipped(body);
-        if self.exact || skipped || !self.item_is_read(id) {
-            self.visit_item_here(out, last, id, indent, member);
-        } else {
-            let span = (self.ast.lo(id), self.ast.get(id).hi);
-            let free = self.free_list(id);
-            let outer = core::mem::replace(&mut self.free, free);
-            self.read_rows(out, last, span, free, indent, &|e, out, last| {
-                e.visit_item_here(out, last, id, indent, member);
-            });
-            self.free = outer;
-        }
+        self.visit_item_here(out, last, id, indent, member);
         self.skip_macros.truncate(names.0);
         self.skip_attrs.truncate(names.1);
         self.release(mark);

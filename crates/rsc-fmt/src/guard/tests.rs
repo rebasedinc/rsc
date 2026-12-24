@@ -66,11 +66,6 @@ fn empty_binders_do_not_hide_other_bounds() {
         &tree(b"fn f() -> impl Sized + use<> {}"),
         &tree(b"fn f() -> impl Sized {}"),
     ));
-    assert!(!preserved(
-        &tree(b"#[observe] fn f<F>() where F: Send + for<> Fn() {}"),
-        &tree(b"#[observe] fn f<F>() where F: Send + Fn() {}"),
-        Edition::E2021,
-    ));
 }
 
 /// `::` in front of the arguments of a type is a spelling. In an expression it selects another tree.
@@ -133,8 +128,6 @@ fn definition_comparison_reads_each_body_as_rust() {
     let macro_2 = "macro m($a:expr) { f($a) }";
     assert!(same(macro_2, "macro m($a:expr) { f($a,) }"));
     assert!(!same(macro_2, "macro m($a:expr,) { f($a) }"));
-    let read = "#[observe] macro_rules! m { () => { f(1) } }";
-    assert!(!same(read, "#[observe] macro_rules! m { () => { f(1,) } }"));
 }
 
 /// Another macro with the name `cfg_select` can match the braces and commas of its branches. The compiler reads only
@@ -172,48 +165,6 @@ fn branch_comparison_keeps_braces_and_commas() {
     }
     let local = |body: &str| format!("macro_rules! cfg_select {{ ($($t:tt)*) => {{}} }} {}", select(body));
     assert!(!same(&local("_ => { f(1,) }"), &local("_ => { f(1) }")));
-}
-
-/// No macro reads the list of the first derive. A derive can read the attributes behind it.
-#[test]
-fn only_the_first_derive_list_is_free() {
-    let same = |a: &'static [u8], b: &'static [u8]| {
-        preserved(&parse(a, Edition::E2021), &parse(b, Edition::E2021), Edition::E2021)
-    };
-    assert!(same(
-        b"#[derive(A, B)] #[serde(x)] struct S;",
-        b"#[derive(A, B,)] #[serde(x)] struct S;"
-    ));
-    for (old, new) in [
-        (
-            b"#[derive(A)] #[derive(B)] struct S;".as_slice(),
-            b"#[derive(A)] #[derive(B,)] struct S;".as_slice(),
-        ),
-        (
-            b"#[serde(x)] #[derive(B)] struct S;",
-            b"#[serde(x)] #[derive(B,)] struct S;",
-        ),
-        (b"#[derive(A, B)] struct S;", b"#[derive(B, A)] struct S;"),
-        (
-            b"use x::derive; #[derive(A)] struct S;",
-            b"use x::derive; #[derive(A,)] struct S;",
-        ),
-    ] {
-        assert!(!same(old, new));
-    }
-}
-
-/// The compiler reads the list of a `cfg_attr` attribute. Another macro can read the attributes that the list adds.
-#[test]
-fn a_conditional_list_of_built_in_attributes_can_lose_its_comma() {
-    let same = |a: &'static [u8], b: &'static [u8]| {
-        preserved(&parse(a, Edition::E2021), &parse(b, Edition::E2021), Edition::E2021)
-    };
-    let built_in = b"#[cfg_attr(x, doc(hidden), inline)] fn f() {}";
-    assert!(same(b"#[cfg_attr(x, doc(hidden), inline,)] fn f() {}", built_in));
-    assert!(!same(b"#[cfg_attr(x, inline, doc(hidden))] fn f() {}", built_in));
-    let other = b"#[cfg_attr(x, inline, observe)] fn f() {}";
-    assert!(!same(b"#[cfg_attr(x, inline, observe,)] fn f() {}", other));
 }
 
 /// These spellings have no effect on the program. A broader comparison could hide a lost value, macro or line break.
@@ -387,11 +338,6 @@ fn match_arm_comparison_keeps_alternatives_and_guards() {
     ] {
         assert!(!equivalent(&arm, &tree(changed)));
     }
-    assert!(!preserved(
-        &tree(b"#[observe] fn f(){match n{| 1=>a(),_=>b()}}"),
-        &tree(b"#[observe] fn f(){match n{1=>a(),_=>b()}}"),
-        Edition::E2021,
-    ));
 }
 
 /// Removing a match-arm block must keep its value and leave each pattern with its original body.
@@ -526,9 +472,49 @@ fn imports_keep_the_condition_and_macro_input_on_each_binding() {
     let rebound = parse(b"#[doc = m!(a+ -b)] use first; #[doc = m!(a+-b)] use second;", edition);
     let lost = parse(b"#[doc = m!(a+ -b)] use second; #[doc = m!(a+ -b)] use first;", edition);
     assert!(equivalent(&before, &ordered));
-    assert!(preserved(&before, &ordered, edition));
     assert!(!equivalent(&before, &rebound));
-    assert!(!preserved(&before, &lost, edition));
+    assert!(!equivalent(&before, &lost));
+}
+
+/// Adjacent derives expand in the same order as one list, and the last comma of a list has no meaning. Another name, order
+/// or place of an attribute has.
+#[test]
+fn attributes_can_change_only_derive_lists_and_last_commas() {
+    let same = |a: &str, b: &str| {
+        let [a, b] = [a, b].map(|s| parse(s.as_bytes(), Edition::E2021));
+        assert!(a.diagnostics().is_empty() && b.diagnostics().is_empty());
+        super::difference(&a, &b).is_none()
+    };
+    for (old, new) in [
+        (
+            "#[derive(A)] #[derive(B, C,)] struct S;",
+            "#[derive(A, B, C)] struct S;",
+        ),
+        (
+            "#[derive()] #[derive(A)] #[derive()] struct S;",
+            "#[derive(A)] struct S;",
+        ),
+        (
+            "#[cfg_attr(x, doc(hidden), inline,)] fn f() {}",
+            "#[cfg_attr(x, doc(hidden), inline)] fn f() {}",
+        ),
+        ("# ! [observe(a,::b)] fn f() {}", "#![observe(a, ::b)] fn f() {}"),
+    ] {
+        assert!(same(old, new), "{old}");
+    }
+    for (old, new) in [
+        ("#[derive(A, B)] struct S;", "#[derive(B, A)] struct S;"),
+        ("#[derive(A)] #[derive(B)] struct S;", "#[derive(A)] struct S;"),
+        (
+            "#[derive(A)] #[a] #[derive(B)] struct S;",
+            "#[derive(A, B)] #[a] struct S;",
+        ),
+        ("#[cfg_attr(x, a, b)] fn f() {}", "#[cfg_attr(x, b, a)] fn f() {}"),
+        ("#[observe(a +-b)] fn f() {}", "#[observe(a + -b)] fn f() {}"),
+        ("#[a] fn f() {} fn g() {}", "fn f() {} #[a] fn g() {}"),
+    ] {
+        assert!(!same(old, new), "{old}");
+    }
 }
 
 /// A comment can move and get another margin. A lost, doubled or changed comment must show, with the place of the lost
@@ -585,15 +571,13 @@ fn an_import_with_an_attribute_macro_can_move() {
     let before = parse(source, edition);
     for after in [
         &b"#[log(a, 1)] use a; #[cfg(b,)] use b; use c; #[log(d)] use d;"[..],
-        // A macro cannot see the last comma of `cfg`.
-        b"#[log(a, 1)] use a; #[cfg(b)] use b; use c; #[log(d)] use d;",
+        b"#[log(a, 1,)] use a; #[cfg(b)] use b; use c; #[log(d)] use d;",
     ] {
         assert_eq!(super::difference(&before, &parse(after, edition)), None);
     }
     for after in [
         &b"#[log(d)] use a; #[cfg(b,)] use b; use c; #[log(a, 1)] use d;"[..],
         b"#[log(a, 2)] use a; #[cfg(b,)] use b; use c; #[log(d)] use d;",
-        b"#[log(a, 1,)] use a; #[cfg(b,)] use b; use c; #[log(d)] use d;",
         b"#[log(a, 1)] use a; #[cfg(b,)] use b; use c; #[log(d)] pub use d;",
     ] {
         assert!(super::difference(&before, &parse(after, edition)).is_some());

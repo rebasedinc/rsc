@@ -1,7 +1,6 @@
 //! Attributes: what the rules do with them, and their meta items.
 
 use super::{Ast, El, Id, K, Kids, N, NONE, PAREN, REST, lit_class};
-use crate::observable::inert;
 use crate::text::{LEXED_AS, pos};
 use alloc::vec::Vec;
 use rsc_syntax::{Kind, NodeKind};
@@ -32,8 +31,6 @@ pub(crate) struct Attr {
     /// `unsafe(..)` around the meta item.
     pub(crate) is_unsafe: bool,
     pub(crate) role: Role,
-    /// Only the compiler reads the item of this attribute.
-    pub(crate) inert: bool,
     /// The meta item, or `NONE` when the input has another form.
     pub(crate) meta: Id,
 }
@@ -127,7 +124,6 @@ impl<'a> Ast<'a> {
             inner,
             is_unsafe: false,
             role: Role::Other,
-            inert: true,
             meta: NONE,
         };
         if self.src[r.start] == b'/' {
@@ -146,7 +142,6 @@ impl<'a> Ast<'a> {
             a.is_unsafe = true;
             i += 2;
         }
-        a.inert = self.inert(&els, i);
         let meta = self.meta(&els, &mut i);
         if let Some(meta) = meta
             && i + 1 + usize::from(a.is_unsafe) == els.len()
@@ -155,27 +150,6 @@ impl<'a> Ast<'a> {
             a.role = self.role(meta);
         }
         a
-    }
-
-    /// Does only the compiler read an attribute with this path and input? Its value can be a macro call, which has no
-    /// meta item.
-    fn inert(&self, els: &[El<'_>], mut i: usize) -> bool {
-        let Some((lo, hi)) = meta_path(els, &mut i) else {
-            return false;
-        };
-        let name = self.text(lo, hi);
-        if name != b"cfg_attr" {
-            return inert(name);
-        }
-        let Some(El::N(input)) = els.get(i) else { return false };
-        let list = self.els(*input);
-        let Some(list) = list.get(1..list.len().saturating_sub(1)) else {
-            return false;
-        };
-        list.split(|e| matches!(e, El::T(Kind::Punct(b','), ..)))
-            .skip(1)
-            .filter(|part| !part.is_empty())
-            .all(|part| meta_path(part, &mut 0).is_some_and(|(lo, hi)| inert(self.text(lo, hi))))
     }
 
     /// Is the path of a meta item this text?

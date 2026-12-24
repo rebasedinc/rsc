@@ -118,10 +118,6 @@ impl<'a> Engine<'a> {
     }
 
     fn expr_full(&mut self, id: Id, shape: Shape, statement: bool) -> R {
-        self.read(id, |e| e.expr_here(id, shape, statement))
-    }
-
-    fn expr_here(&mut self, id: Id, shape: Shape, statement: bool) -> R {
         if self.skipped(id) {
             return if self.flat_mode {
                 None
@@ -672,10 +668,6 @@ impl<'a> Engine<'a> {
 
     /// `rewrite_field`.
     fn field_init(&mut self, id: Id, v: Shape) -> R {
-        self.read(id, |e| e.field_init_here(id, v))
-    }
-
-    fn field_init_here(&mut self, id: Id, v: Shape) -> R {
         let n = self.ast.get(id);
         match n.kind {
             K::FieldRest => return Some(self.buf.cat(&[P::S("..")])),

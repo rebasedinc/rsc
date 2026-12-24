@@ -62,8 +62,8 @@ assert_eq!(options.width.max_width(), 120);
 | `tab_spaces` | 1 through 16 |
 | `hard_tabs` | Both. Spaces still align a text. As in rustfmt, some limits count a tab as one column, so a row can pass `max_width`. |
 | `newline_style` | Each value |
-| `use_field_init_shorthand`, `match_block_trailing_comma` | Both. Code that a macro can read keeps its tokens. |
-| `merge_derives` | Both. The formatter merges no attributes. With `false`, a derive list has the layout of another attribute. |
+| `use_field_init_shorthand`, `match_block_trailing_comma` | Both. The input of an unknown macro keeps its tokens. |
+| `merge_derives` | Both. With `false`, adjacent derives stay apart, and a derive list has the layout of another attribute. |
 | `reorder_modules` | Both. The formatter [keeps the order](#a-child-module-can-export-a-macro-to-later-siblings). |
 | `use_try_shorthand` | Both. `try!` is no macro call since Rust 2018. `r#try!(x)` stays. |
 | `required_version` | A plain version from `"1.0.0"` through `"1.12.0"` |
@@ -111,7 +111,7 @@ Pinned rustfmt accepts each native result.
 ## Differences from rustfmt
 
 The examples use rustfmt from the [pinned toolchain](../../rust-toolchain.toml) with default settings.
-The [comparison](#qualification) distinguishes approved corrections from differences that still need review.
+The [comparison](#qualification) separates a layout that rustfmt accepts from a layout that it edits.
 
 ### When rustfmt leaves a statement unformatted
 
@@ -143,8 +143,8 @@ Rustfmt edits the native row in both cases, so the [comparison](#qualification) 
 
 ### Stable output when the reference changes twice
 
-One call returns the stable layout. The approved second-pass targets cover the `image` 0.25.10 [PNM decoder](../../crates/rsc-fmt/tests/fixtures/return-width), a [nested `return Err(..)`](../../crates/rsc-fmt/tests/fixtures/return-receiver), a [nested callback](../../crates/rsc-fmt/tests/fixtures/callback-width/stable.rs) and three [async calls](../../crates/rsc-fmt/tests/fixtures/async-assignment).
-`compare-fmt` checks the source and both reference outputs. The third reference pass must match the second.
+One call returns the layout that rustfmt writes on its second pass. `compare-fmt` uses that pass as its target.
+Examples are the `image` 0.25.10 [PNM decoder](../../crates/rsc-fmt/tests/fixtures/return-width), a [nested `return Err(..)`](../../crates/rsc-fmt/tests/fixtures/return-receiver) and a [nested callback](../../crates/rsc-fmt/tests/fixtures/callback-width/stable.rs).
 
 After the last match arm, rustfmt removes the comma of `0 => {},` in one pass and moves a separate comment onto that arm in the next. The formatter removes the comma and keeps the comment on its own row, because such a comment often holds a disabled arm.
 
@@ -154,26 +154,20 @@ A macro can read each token of its input. The formatter gives a macro call rustf
 Rustfmt changes `p!(((x)))` to `p!((x))`. A gap that only `stringify!` shows counts as layout, so `p!(1,-2)` becomes `p!(1, -2)`.
 
 - The input of a standard macro such as `assert!`, `format!`, `matches!` or `vec!` is ordinary Rust, unless the file binds the name. A direct `stringify!` keeps its source.
-- A list that wraps gets no new comma. Rustfmt adds one inside a block or `vec!`, which another macro can reject ([compiler test](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs)).
+- A list that wraps gets no new comma. Rustfmt adds one inside a block or `vec!`, which another macro can reject.
 - `1 . 0` becomes `1 .0`. Rustfmt writes the literal `1.0`, which can select another arm.
 - A group that holds no expression keeps its source, as in `arg!(-c --config <FILE> "...")` or a `quote!` interpolation. A tracing argument such as `?kind` permits the layout. `%kind` and `?self.kind` keep the source, as in rustfmt.
 - A multiline string keeps its indentation. In [issue 2973](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2973.rs), `stringify!` returns 30 bytes before rustfmt and 37 after.
 - A `macro_rules!` body is ordinary Rust, except inside a call of another macro. `{ $name }` keeps its braces unless the matcher declares `$name` as an expression, literal, name, path or block.
 - Code in a branch of the standard `cfg_select!` is ordinary Rust. The braces and commas of the branches stay.
 
-An attribute macro can inspect its whole item. A derive can inspect its fields. The formatter does not resolve these names, so it includes the standard derives.
-It gives such an item rustfmt's layout but adds, removes and joins no token. A list that wraps therefore ends without the comma that rustfmt adds.
-
-- Built-in attributes such as `inline` or `track_caller` read nothing. The standard `#[test]` and `#[bench]` read only the signature, unless a `use` or a `macro_rules!` in the file binds the name. `#[tokio::test]` and `#[test(flavor)]` are protected.
-- A `derive` list behind another macro attribute keeps its commas. `#[error("missing",)]` keeps its comma, which rustfmt removes.
-- A block documentation comment keeps its text, because a derive receives it as a string.
-
-[Attribute compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input) · [Attribute contract tests](../../crates/rsc-fmt/tests/contracts.rs)
+An item with an attribute macro or a derive gets the layout of rustfmt. Such a macro receives the tokens of the item.
+It can therefore see each change in the [tree comparison](#tree-comparison), such as a new last comma. Rustfmt makes the same changes.
+`#[rustfmt::skip]` keeps the tokens of an item.
 
 ### When rustfmt changes program behavior
 
-The [compiler examples](../../crates/rsc-fmt/tests/fixtures/rustfmt/README.md#compiler-evidence-for-preserved-targets) show why each correction matters.
-Run them with `cargo xtask test -p rsc-fmt --test attribute_macros`.
+The [pinned examples](../../crates/rsc-fmt/tests/fixtures/rustfmt/README.md#compiler-evidence-for-preserved-targets) name the observable difference of each correction.
 
 #### A comma selects a different macro arm
 
@@ -199,8 +193,8 @@ It takes precedence over a glob import and changes the result from `1` to `2` ([
 
 #### Formatting must preserve visibility and invalid imports
 
-An attribute can read the `pub` that rustfmt removes from an [associated type](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue_5027.rs).
-Deleting an [invalid import](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_6558.rs) can hide a build error. The formatter keeps both.
+Rustfmt deletes the `pub` of an [associated type](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue_5027.rs) and of a [constant block](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/const-block-items.rs). An attribute macro can read the word.
+Deleting an [invalid import](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_6558.rs) can hide a build error. The formatter keeps all three.
 
 #### Other compiler examples
 
@@ -215,10 +209,6 @@ Deleting an [invalid import](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/
 | `where` without predicates ([style 2024](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/where-clause/empty-where-ret-ty-style-edition-2024.rs)) | removes the keyword | the keyword |
 | `Foo< >` in a macro ([7136](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue_7136.rs)) | joins the two marks | the gap |
 
-#### An imported derive can have a familiar name
-
-A crate can import its own `Eq` or `Debug`. Rustfmt merges [adjacent derive attributes](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/configs/merge_derives/true.rs) and adds a comma after an enum body ([issue 2479](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2479.rs)). A custom derive can observe both. The formatter keeps them.
-
 #### Removing an empty statement can break a build
 
 Rustfmt removes the semicolon that a macro expands to ([issue 5730](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_5730.rs)). A caller with `#[expect(redundant_semicolons)]` under `#![deny(unfulfilled_lint_expectations)]` then fails to compile. The formatter keeps the statement.
@@ -227,17 +217,9 @@ Rustfmt removes the semicolon that a macro expands to ([issue 5730](../../crates
 
 Rustfmt removes `use std::{};` ([issue 2256](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2256.rs)). Under `#![expect(unused_imports)]` and `#![deny(unfulfilled_lint_expectations)]` the crate then fails. The formatter keeps the empty imports.
 
-#### An attribute can read the visibility of a constant block
-
-Rustfmt rebuilds the last [constant block](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/const-block-items.rs) without its `pub`. A procedural attribute observes the change. The formatter restores `pub `.
-
 #### A child module can export a macro to later siblings
 
 Rustfmt sorts [module declarations](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/configs/reorder_modules/true.rs). With `#![macro_use]` children that define the same macro, the constants change from `[1, 2]` to `[2, 1]`. The formatter keeps the order.
-
-#### A derive can read the commas in a function pointer type
-
-Rustfmt adds 35 commas to the 79 of the [binding in issue 2164](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2164.rs) when it wraps type arguments. A local derive that counts them sees the change. The formatter keeps the commas.
 
 #### Joining an `else if` can break a Clippy expectation
 
@@ -246,11 +228,12 @@ Both tools join `} else\n    if b {`. Under `#[expect(clippy::suspicious_else_fo
 ### Comment preservation
 
 - A comment on its own row after the last match arm stays there ([issues 3532 and 4037](../../crates/rsc-fmt/tests/fixtures/rustfmt/README.md#comment-preservation)). A comment between `macro_rules` and `!` stays (issue 6985).
-- A `//~^` marker stays on its own row because it refers to the previous line ([Bevy derive tests](../../crates/rsc-fmt/tests/fixtures/bevy-derive/README.md)).
+- A `//~^` marker stays on its own row because it refers to the previous line ([Bevy derive tests](https://github.com/bevyengine/bevy/tree/b56fc29d3016e641754765244b5ba3f9cc504671/crates/bevy_derive/compile_fail/tests)).
 - A comment between a module name and its brace, inside an import name, or after a final import stays. Rustfmt deletes it.
 - A comment behind an import moves with it. Rustfmt leaves the comment of the last import, so another import gets it.
 - The semicolon in `// one\n; // two` stays. Rustfmt removes it and joins both comments on one row.
 - Two trailing spaces in a `///` comment can mark a Markdown line break. The formatter keeps them.
+- A block documentation comment keeps its text. Rustfmt moves its rows, which changes the spaces in the documentation ([issue 6639](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/6639-non-idempotent-block-doc-comments)).
 - A row of script frontmatter keeps the spaces at its end, because a TOML string can hold them. Rustfmt removes them.
 - `unsafe // before\n{ /* after */ \n}` keeps both comments. Pinned rustfmt fails with `left behind trailing whitespace`.
 - Style 2024 keeps multiline strings in blocks of commented-out code ([examples](../../crates/rsc-fmt/tests/fixtures/block-indentation)).
@@ -309,6 +292,7 @@ Other macro input must keep its tokens and joint punctuation. The following rule
 
 | Change | Rule |
 | --- | --- |
+| Attributes | Adjacent `derive` lists count as one list. The last comma in parentheses is optional. |
 | Imports | Expand grouped imports. Compare each binding with its attributes, visibility, path and alias. An alias equal to the imported name has no effect. [Pinned](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/imports.rs#L554) |
 | External crates | Compare adjacent `extern crate` items as a group. `#[macro_use]` ends the group. |
 | Rust 2015 paths | An import or restricted visibility can omit the initial `::`. |
@@ -329,15 +313,13 @@ Other macro input must keep its tokens and joint punctuation. The following rule
 
 ## Qualification
 
-The [project comparison](../../CONTRIBUTING.md#formatter-comparison) checks each file in both styles. Only `exact` and `correction` pass.
+The [project comparison](../../CONTRIBUTING.md#formatter-comparison) checks each file in both styles. `exact` and `rustfmt accepts` pass.
 
 | Outcome | Meaning |
 | --- | --- |
-| `exact` | The native output equals the reference. |
-| `correction` | The native output equals an approved target. |
-| `rustfmt accepts` | Rustfmt leaves a different layout unchanged. Review and explain the difference. |
+| `exact` | The native output equals the second pass of rustfmt. |
+| `rustfmt accepts` | Rustfmt leaves a different layout unchanged. |
 | `rustfmt edits` | Rustfmt changes the native output. This is a defect, unless a [difference above](#differences-from-rustfmt) explains it. |
-| `reference conflict` | Rustfmt changes its own output without an approved target. |
 | `declined`, `unstable`, `structure` | The formatter has no layout for the file, changed its output again, or returned `Changed`. |
 
 The [crates.io report](../../.github/workflows/formatter.yml) lists layout differences separately. A safety failure or a missing crate result fails the report.

@@ -1,7 +1,7 @@
 //! The state of one pass: the widths, the texts that the rules found, and the modes of the rules.
 
 use crate::ast::{Ast, Id, K, NONE};
-use crate::attrs::rebound;
+use crate::macros::rebound;
 use crate::observable::Rebound;
 use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{Buf, Text, any_byte, pos};
@@ -221,14 +221,10 @@ pub(crate) struct Engine<'a> {
     pub(crate) depth: usize,
     /// A macro can read each token of this part.
     pub(crate) exact: bool,
-    /// The close parenthesis of a derive list that no macro reads.
-    pub(crate) free: u32,
     /// The names in a macro definition that can stand for something else than an expression.
     pub(crate) opaque: Vec<Vec<u8>>,
     /// The rules run without a width and accept only one row.
     pub(crate) flat_mode: bool,
-    /// A macro can read the items, so the imports keep their places.
-    pub(crate) keep_order: bool,
     /// The macros of the prelude that the file binds to other macros.
     pub(crate) rebound: Rebound,
     /// The first part of the innermost chain with more parts.
@@ -278,10 +274,8 @@ impl<'a> Engine<'a> {
                 .saturating_add(FIXED_STEPS),
             depth: 0,
             exact: false,
-            free: NONE,
             opaque: Vec::new(),
             flat_mode: false,
-            keep_order: false,
             rebound: rebound(ast, edition),
             receiver: NONE,
             slack: 0,

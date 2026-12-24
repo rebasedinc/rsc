@@ -1,16 +1,32 @@
 //! Macro calls. Arguments that are expressions have a layout. Other input keeps its rows.
 
-use crate::ast::{ITEMS, Id, K, LAZY, NONE, PARSED, REST, SELECT, UNSAFE};
+use crate::ast::{Ast, Form, ITEMS, Id, K, LAZY, NONE, PARSED, REST, SELECT, UNSAFE};
 use crate::comments::{keep_layout, rows};
 use crate::expr::{Assign, Rhs};
 use crate::lists::{Format, Tactic, Trailing};
+use crate::observable::Rebound;
 use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
 use crate::text::{P, Text, last_line};
 use crate::tokens::{Tokens, compare, words};
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
-use rsc_syntax::Kind;
+use rsc_syntax::{Edition, Kind};
+
+/// The macros of the prelude that an item of the file binds to another macro.
+pub(crate) fn rebound(ast: &Ast<'_>, edition: Edition) -> Rebound {
+    let mut found = Rebound::default();
+    for it in &ast.items {
+        match it.form {
+            Form::MacroDef => found.bind(ast.text(it.name.0, it.name.1)),
+            Form::Use => {
+                found.import(ast.text(ast.get(it.value).lo, ast.get(it.value).hi), edition);
+            }
+            _ => {}
+        }
+    }
+    found
+}
 
 impl<'a> Engine<'a> {
     /// `rewrite_macro`: nothing when the call has no layout in the shape.
@@ -63,7 +79,7 @@ impl<'a> Engine<'a> {
             let rows = self.ast.text(n.lo, n.hi).contains(&b'\n');
             return (!rows && !self.flat_mode).then(|| self.source(id));
         }
-        // An attribute can read the delimiters of `vec!( .. )`, and so can another macro with this name.
+        // Another macro with this name can read the delimiters of `vec!( .. )`.
         let is_vec = name == b"vec" && (open == b'[' || !nested && !self.exact && self.rebound.standard_call(name));
         let style = if is_vec { b'[' } else { open };
         if !commented && self.ast.text(n.a + 1, n.hi - 1).trim_ascii().is_empty() {
@@ -119,7 +135,7 @@ impl<'a> Engine<'a> {
             brackets = [b"[", &input[1..input.len() - 1], b"]"].concat();
             &brackets
         };
-        match compare(input, &self.buf.get(real)[ident.len()..], self.edition, NONE) {
+        match compare(input, &self.buf.get(real)[ident.len()..], self.edition) {
             Tokens::Same => Some(t),
             _ if self.flat_mode => None,
             Tokens::Restored(rest) => {

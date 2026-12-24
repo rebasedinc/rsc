@@ -4,8 +4,8 @@ Usage: formatter.py plan SELECTION | worker JOB | report | local SELECTION
 SELECTION is `all`, `top:N`, or a comma list of NAME or NAME@VERSION.
 
 Each file that `cargo fmt` formats in a package gets both style editions with default settings.
-`cargo xtask compare-fmt` judges each one: exact, a correction, a layout that rustfmt accepts, a layout that rustfmt
-edits, or a safety failure (declined, unstable, or a changed tree or macro token). A safety failure fails the report.
+`cargo xtask compare-fmt` judges each one: exact, a layout that rustfmt accepts, a layout that rustfmt edits, or a
+safety failure (declined, unstable, or a changed tree or macro token). A safety failure fails the report.
 """
 import concurrent.futures
 import hashlib
@@ -300,15 +300,7 @@ def worker(data, job, parts, threads=None):
 
 
 def outcome_group(outcome):
-    if outcome in ("exact", "correction"):
-        return outcome
-    if outcome.startswith("rustfmt accepts"):
-        return "rustfmt accepts"
-    if outcome.startswith("rustfmt edits"):
-        return "rustfmt edits"
-    if outcome in SAFETY:
-        return outcome
-    return "reference conflict"
+    return next((group for group in ("rustfmt accepts", "rustfmt edits") if outcome.startswith(group)), outcome)
 
 
 def report(data, parts, out):
@@ -338,7 +330,7 @@ def report(data, parts, out):
         stream.write("crate\tstatus\tfiles\tnot exact\terror\n")
         for entry in data["crates"]:
             result = results.get(entry, {"status": "missing", "rows": [], "files": 0})
-            other = sum(1 for row in result["rows"] if outcome_group(row["outcome"]) not in ("exact", "correction"))
+            other = sum(row["outcome"] != "exact" for row in result["rows"])
             error = result.get("error") or "; ".join(f"{f['path']}: {f['error']}" for f in result.get("failures", []))
             stream.write(f"{entry.replace(' ', '@')}\t{result['status']}\t{result['files']}\t{other}\t{error}\n")
     total = sum(totals.values())
@@ -348,7 +340,7 @@ def report(data, parts, out):
              "| Crates | Count |", "| --- | ---: |", f"| Selected | {len(data['crates'])} |"]
     lines += [f"| {status} | {count} |" for status, count in sorted(crates.items())]
     lines += ["", "| File and style | Count | Share |", "| --- | ---: | ---: |"]
-    for group in ("exact", "correction", "rustfmt accepts", "rustfmt edits", *SAFETY, "reference conflict"):
+    for group in ("exact", "rustfmt accepts", "rustfmt edits", *SAFETY):
         count = totals.get(group, 0)
         lines.append(f"| {group} | {count} | {100 * count / total if total else 0:.2f}% |")
     lines += ["", f"Safety failures: {safety}. A safety failure fails this report.",

@@ -428,10 +428,6 @@ impl<'a> Engine<'a> {
     }
 
     fn pat_field(&mut self, id: Id, shape: Shape) -> R {
-        self.read(id, |e| e.pat_field_here(id, shape))
-    }
-
-    fn pat_field_here(&mut self, id: Id, shape: Shape) -> R {
         let n = self.ast.get(id);
         let attributed = self.ast.has_outer_attr(id);
         if attributed && self.flat_mode {

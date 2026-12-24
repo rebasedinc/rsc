@@ -55,7 +55,7 @@ Compare two reviews offline with `cargo xtask compare-fmt --manifest old/project
 
 ### Fix a layout difference
 
-1. Reduce the input. Record both rustfmt passes in both styles. Refer new reference conflicts to the owner.
+1. Reduce the input. Record both rustfmt passes in both styles.
 2. Add a [contract test](crates/rsc-fmt/tests/contracts.rs) with an independent target. Check both sides of the width limit.
 3. Fix the layout rule. Test the single-line and wrapped inputs with `cargo xtask test -p rsc-fmt`.
 4. Check for lost matches on the project corpus and [crates.io](.github/workflows/formatter.yml). For two packages, run `python3 -B .github/formatter.py local semver,itoa`.

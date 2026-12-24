@@ -415,7 +415,6 @@ impl<'a> Engine<'a> {
                 && s.kind == K::StExpr
                 && s.flags & SEMI == 0
                 && matches!(self.kind(self.ast.kid(st, 0)), K::Ret | K::Continue | K::Break)
-                && !self.is_read(self.ast.kid(st, 0))
             {
                 out.push(b';');
             }
@@ -423,35 +422,10 @@ impl<'a> Engine<'a> {
         self.close(out, last, n.hi - 1, inner, else_follows && !kids.is_empty());
     }
 
-    fn visit_stmt(&mut self, out: &mut Vec<u8>, last: &mut u32, kids: &[Id], i: usize, is_last: bool, inner: Indent) {
+    fn visit_stmt(&mut self, out: &mut Vec<u8>, last: &mut u32, kids: &[Id], i: usize, is_last: bool, indent: Indent) {
         if self.steps == 0 {
             return;
         }
-        let id = kids[i];
-        let read = !self.exact
-            && match self.kind(id) {
-                K::StLet | K::StMac => self.is_read(id),
-                K::StExpr => self.is_read(self.ast.kid(id, 0)),
-                _ => false,
-            };
-        if !read {
-            return self.visit_stmt_here(out, last, kids, i, is_last, inner);
-        }
-        let span = (self.stmt_lo(id), self.ast.get(id).hi);
-        self.read_rows(out, last, span, NONE, inner, &|e, out, last| {
-            e.visit_stmt_here(out, last, kids, i, is_last, inner);
-        });
-    }
-
-    fn visit_stmt_here(
-        &mut self,
-        out: &mut Vec<u8>,
-        last: &mut u32,
-        kids: &[Id],
-        i: usize,
-        is_last: bool,
-        indent: Indent,
-    ) {
         let id = kids[i];
         let n = self.ast.get(id);
         let lo = self.stmt_lo(id);
@@ -543,7 +517,7 @@ impl<'a> Engine<'a> {
                 .unwrap_or_else(|| e.unchanged(lo, hi, inner))
         });
         let t = self.fixed_rows(t);
-        let jump = matches!(self.kind(x), K::Ret | K::Continue | K::Break) && !self.is_read(x);
+        let jump = matches!(self.kind(x), K::Ret | K::Continue | K::Break);
         let semi = if jump { ";" } else { "" };
         Some(self.buf.cat(&[
             P::S("{"),

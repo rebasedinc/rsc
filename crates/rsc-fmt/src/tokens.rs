@@ -1,6 +1,7 @@
 //! The tokens that a macro reads. A layout can change only the space between them.
 
-use crate::text::pos;
+use crate::text::Text;
+use crate::{Engine, R};
 use alloc::vec::Vec;
 use core::ops::Range;
 use rsc_syntax::{Doc, Edition, Kind, lex};
@@ -30,40 +31,30 @@ pub(crate) fn words(s: &[u8], edition: Edition) -> impl Iterator<Item = (Kind, R
         .map(|t| (t.kind, t.range))
 }
 
-/// Compare the tokens, and which punctuation marks touch. No macro reads the comma in front of the byte `free` of the
-/// source.
+/// Compare the tokens, and which punctuation marks touch.
 ///
 /// A list layout adds or removes a comma at its end, a jump gets a semicolon, and an operator gets spaces. Give these
 /// marks back to the source.
-pub(crate) fn compare(source: &[u8], layout: &[u8], edition: Edition, free: u32) -> Tokens {
+pub(crate) fn compare(source: &[u8], layout: &[u8], edition: Edition) -> Tokens {
     if source == layout {
         return Tokens::Same;
     }
-    let mut old = words(source, edition).peekable();
     let mut new = words(layout, edition).peekable();
     let mut out = Vec::new();
     let mut copied = 0;
     // The end of the last token in the source and in the layout.
     let (mut old_end, mut new_end, mut last) = (0, 0, false);
-    while let Some((kind, r)) = old.next() {
-        while let Some((k, q)) = new.peek() {
-            let added = *k == Kind::Punct(b',') || *k == Kind::Punct(b';') && kind == Kind::Punct(b'}');
-            if *k == kind || !added {
-                break;
-            }
-            if pos(r.start) != free {
-                out.extend_from_slice(&layout[copied..q.start]);
-                copied = q.end;
-            }
-            new.next();
+    for (kind, r) in words(source, edition) {
+        while let Some((_, q)) = new.next_if(|(k, _)| {
+            *k != kind && (*k == Kind::Punct(b',') || *k == Kind::Punct(b';') && kind == Kind::Punct(b'}'))
+        }) {
+            out.extend_from_slice(&layout[copied..q.start]);
+            copied = q.end;
         }
         let text = &source[r.clone()];
         let at = if let Some((_, q)) = new.next_if(|(k, q)| *k == kind && &layout[q.clone()] == text) {
             q
         } else if kind == Kind::Punct(b',') && new_end > 0 && copied <= new_end {
-            if old.peek().is_some_and(|n| pos(n.1.start) == free) {
-                continue;
-            }
             out.extend_from_slice(&layout[copied..new_end]);
             out.push(b',');
             copied = new_end;
@@ -99,4 +90,46 @@ pub(crate) fn compare(source: &[u8], layout: &[u8], edition: Edition, free: u32)
     }
     out.extend_from_slice(&layout[copied..]);
     Tokens::Restored(out)
+}
+
+impl Engine<'_> {
+    /// Can a macro see the tokens here? Then the rules keep braces, commas and parentheses.
+    pub(crate) fn keeps_tokens(&self) -> bool {
+        self.in_macro || self.exact
+    }
+
+    /// Run a rule in the mode that changes no token.
+    pub(crate) fn exactly<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        if self.exact {
+            return f(self);
+        }
+        self.exact = true;
+        core::mem::swap(&mut self.tables, &mut self.exact_tables);
+        let r = f(self);
+        core::mem::swap(&mut self.tables, &mut self.exact_tables);
+        self.exact = false;
+        r
+    }
+
+    /// The layout of `lo..hi` with the marks of its source. Nothing when it has other tokens.
+    pub(crate) fn marked(&mut self, lo: u32, hi: u32, t: Text) -> R {
+        let t = self.expand(t);
+        match compare(self.ast.text(lo, hi), self.buf.get(t), self.edition) {
+            Tokens::Same => Some(t),
+            Tokens::Restored(t) => Some(self.buf.bytes(&t)),
+            Tokens::Other => None,
+        }
+    }
+
+    /// The text when it holds each comment of the source. The input of a macro also gets the marks of the source.
+    pub(crate) fn kept(&mut self, lo: u32, hi: u32, t: Text) -> R {
+        if !self.keeps_comments(lo, hi, t) {
+            return None;
+        }
+        if self.exact && !self.flat_mode {
+            self.marked(lo, hi, t)
+        } else {
+            Some(t)
+        }
+    }
 }
