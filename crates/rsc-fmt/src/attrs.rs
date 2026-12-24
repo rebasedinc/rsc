@@ -96,7 +96,7 @@ impl<'a> Engine<'a> {
         let adjacent = |pair: &&[Attr]| {
             pair.iter().all(|a| a.role == Role::Derive) && !self.ast.has_comment(pair[0].hi, pair[1].lo)
         };
-        let merge = self.cfg.derive_lists && !self.exact && !self.skip_attrs.contains(&&b"derive"[..]);
+        let merge = self.cfg.options.merge_derives && !self.exact && !self.skip_attrs.contains(&&b"derive"[..]);
         1 + attrs.windows(2).take_while(|pair| merge && adjacent(pair)).count()
     }
 
@@ -115,7 +115,7 @@ impl<'a> Engine<'a> {
             return Some(source);
         }
         let prefix = if a.inner { "#![" } else { "#[" };
-        if a.role == Role::Derive && self.cfg.derive_lists {
+        if a.role == Role::Derive && self.cfg.options.merge_derives {
             let t = self.derive(run, prefix, shape)?;
             return Some(if self.keeps_comments(a.lo, a.hi, t) { t } else { source });
         }

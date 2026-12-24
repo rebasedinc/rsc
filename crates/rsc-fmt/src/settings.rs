@@ -5,7 +5,10 @@
 
 use self::Migration::{Reformat, Remove, RunOnce};
 use self::Values::{Compatible, Empty, Flag, List, Name, Number, Only, Version};
-use crate::{Heuristics, NewlineStyle, Options, ROWS, Row, StyleEdition, TabSpaces, Width};
+use crate::{
+    Heuristics, HexLiteralCase, LeadingPipes, NewlineStyle, Options, ParamsLayout, ROWS, Row, StyleEdition, TabSpaces,
+    Width,
+};
 use core::fmt;
 use rsc_syntax::Edition;
 
@@ -56,60 +59,77 @@ pub enum Migration {
     Remove,
 }
 
-/// The reason that the formatter does not accept a key.
+/// The reason that a key has no effect.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Refusal {
     /// Rustfmt has no such option.
     Unknown,
+    /// The toolchain is stable, and only nightly rustfmt reads the option.
+    Nightly,
     /// Rustfmt rejects the value too.
     Invalid(Values),
     /// Rustfmt reads the value, but the formatter has no equivalent.
     Unsupported {
         /// The values that the formatter supports.
         values: Values,
-        /// Stable rustfmt ignores the key and prints a warning.
-        nightly: bool,
         /// How the project can give up the key.
         migration: Migration,
     },
+}
+
+impl Refusal {
+    /// Does rustfmt also ignore the key and print a warning?
+    #[must_use]
+    pub const fn is_warning(&self) -> bool {
+        matches!(self, Self::Unknown | Self::Nightly)
+    }
 }
 
 /// The options that a project sets in its `rustfmt.toml` file, in any order.
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     options: Options,
+    nightly: bool,
     edition: Option<Edition>,
     style_edition: Option<StyleEdition>,
+    /// The key `version`, which `style_edition` replaced.
     version: Option<StyleEdition>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            options: Options::new(StyleEdition::E2021),
-            edition: None,
-            style_edition: None,
-            version: None,
-        }
-    }
+    params: Option<ParamsLayout>,
+    /// The key `fn_args_layout`, which `fn_params_layout` replaced.
+    args: Option<ParamsLayout>,
 }
 
 impl Settings {
     /// The rustfmt whose options this formatter knows.
     pub const RUSTFMT: &'static str = "1.12.0";
 
+    /// The settings of a project without keys. The toolchain of the project is a nightly one or a stable one.
+    #[must_use]
+    pub const fn new(nightly: bool) -> Self {
+        Self {
+            options: Options::new(StyleEdition::E2021),
+            nightly,
+            edition: None,
+            style_edition: None,
+            version: None,
+            params: None,
+            args: None,
+        }
+    }
+
     /// Read one key. A refused key changes nothing.
     pub fn set(&mut self, key: &str, value: Value<'_>) -> Result<(), Refusal> {
         let option = OPTIONS.iter().find(|o| o.name == key).ok_or(Refusal::Unknown)?;
+        if !option.values.admit(value) {
+            return Err(Refusal::Invalid(option.values));
+        }
+        if option.nightly && !self.nightly {
+            return Err(Refusal::Nightly);
+        }
         if !option.native.admit(value) {
-            return Err(if option.values.admit(value) {
-                Refusal::Unsupported {
-                    values: option.native,
-                    nightly: option.nightly,
-                    migration: option.migration,
-                }
-            } else {
-                Refusal::Invalid(option.values)
+            return Err(Refusal::Unsupported {
+                values: option.native,
+                migration: option.migration,
             });
         }
         let options = &mut self.options;
@@ -119,15 +139,22 @@ impl Settings {
                 "use_field_init_shorthand" => options.use_field_init_shorthand = on,
                 "merge_derives" => options.merge_derives = on,
                 "match_block_trailing_comma" => options.match_block_trailing_comma = on,
+                "reorder_imports" => options.reorder_imports = on,
+                "remove_nested_parens" => options.remove_nested_parens = on,
+                "force_explicit_abi" => options.force_explicit_abi = on,
+                "disable_all_formatting" => options.disable_all_formatting = on,
                 _ => {}
             },
             Value::Number(n) => {
-                // A width above 255 counts as `max_width`, which is smaller.
-                let columns = u8::try_from(n).unwrap_or(u8::MAX);
+                // No row has more columns than this.
+                let columns = u16::try_from(n).unwrap_or(u16::MAX);
                 match key {
                     "max_width" => options.width.max = columns,
-                    "tab_spaces" => options.tab_spaces = TabSpaces(columns),
+                    "tab_spaces" => options.tab_spaces = TabSpaces::new(columns.into()).unwrap_or(TabSpaces::DEFAULT),
                     "comment_width" => options.comment_width = columns.into(),
+                    "short_array_element_width_threshold" => {
+                        options.short_array_element_width_threshold = columns.into();
+                    }
                     _ => {
                         if let Some((_, row)) = ROW_WIDTHS.iter().find(|(name, _)| *name == key) {
                             options.width.rows[*row as usize] = Some(columns);
@@ -153,6 +180,26 @@ impl Settings {
                     "style_edition" => self.style_edition = Some(StyleEdition::E2021),
                     "version" if is("Two") => self.version = Some(StyleEdition::E2024),
                     "version" => self.version = Some(StyleEdition::E2021),
+                    "hex_literal_case" if is("Upper") => options.hex_literal_case = HexLiteralCase::Upper,
+                    "hex_literal_case" if is("Lower") => options.hex_literal_case = HexLiteralCase::Lower,
+                    "match_arm_leading_pipes" if is("Always") => options.match_arm_leading_pipes = LeadingPipes::Always,
+                    "match_arm_leading_pipes" if is("Preserve") => {
+                        options.match_arm_leading_pipes = LeadingPipes::Preserve;
+                    }
+                    "fn_params_layout" | "fn_args_layout" => {
+                        let layout = if is("Compressed") {
+                            ParamsLayout::Compressed
+                        } else if is("Vertical") {
+                            ParamsLayout::Vertical
+                        } else {
+                            ParamsLayout::Tall
+                        };
+                        *(if key == "fn_args_layout" {
+                            &mut self.args
+                        } else {
+                            &mut self.params
+                        }) = Some(layout);
+                    }
                     "edition" if is("2015") => self.edition = Some(Edition::E2015),
                     "edition" if is("2018") => self.edition = Some(Edition::E2018),
                     "edition" if is("2021") => self.edition = Some(Edition::E2021),
@@ -183,6 +230,7 @@ impl Settings {
         let Width { max, heuristics, rows } = self.options.width;
         Options {
             style_edition,
+            fn_params_layout: self.params.or(self.args).unwrap_or(ParamsLayout::Tall),
             width: Width {
                 max,
                 heuristics,
@@ -233,6 +281,7 @@ impl fmt::Display for Values {
             Self::Only(on) => write!(f, "`{on}`"),
             Self::Number(first, last) if first == last => write!(f, "{first}"),
             Self::Number(0, usize::MAX) => f.write_str("a whole number"),
+            Self::Number(first, usize::MAX) => write!(f, "a number from {first}"),
             Self::Number(first, last) => write!(f, "a number from {first} through {last}"),
             Self::Name(names) => {
                 for (i, name) in names.iter().enumerate() {
@@ -258,6 +307,7 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unknown => write!(f, "is not an option of rustfmt {}", Settings::RUSTFMT),
+            Self::Nightly => f.write_str("has an effect only with a nightly toolchain"),
             Self::Invalid(values) => write!(f, "must be {values}"),
             Self::Unsupported { values, .. } => write!(f, "must be {values} for the native formatter"),
         }
@@ -278,14 +328,23 @@ struct Known {
     migration: Migration,
 }
 
-/// An option of stable rustfmt.
-const fn stable(name: &'static str, values: Values, native: Values, migration: Migration) -> Known {
+/// An option of stable rustfmt. The formatter supports each value.
+const fn stable(name: &'static str, values: Values) -> Known {
     Known {
         name,
         nightly: false,
         values,
+        native: values,
+        migration: Remove,
+    }
+}
+
+/// An option of stable rustfmt with a value that the formatter does not support.
+const fn partial(name: &'static str, values: Values, native: Values) -> Known {
+    Known {
         native,
-        migration,
+        migration: Reformat,
+        ..stable(name, values)
     }
 }
 
@@ -293,7 +352,9 @@ const fn stable(name: &'static str, values: Values, native: Values, migration: M
 const fn nightly(name: &'static str, values: Values, native: Values, migration: Migration) -> Known {
     Known {
         nightly: true,
-        ..stable(name, values, native, migration)
+        native,
+        migration,
+        ..stable(name, values)
     }
 }
 
@@ -322,30 +383,24 @@ const ROW_WIDTHS: [(&str, Row); ROWS] = [
 /// Some options have an effect only with a value of another option that this formatter does not support. Such an option can
 /// have each value. An option with one supported value has the default of rustfmt.
 static OPTIONS: [Known; 87] = [
-    stable(
-        "max_width",
-        NUMBER,
-        Number(*Width::SUPPORTED.start(), *Width::SUPPORTED.end()),
-        Reformat,
-    ),
-    stable("hard_tabs", Flag, Flag, Reformat),
-    stable(
+    partial("max_width", NUMBER, Number(*Width::SUPPORTED.start(), usize::MAX)),
+    stable("hard_tabs", Flag),
+    partial(
         "tab_spaces",
         NUMBER,
         Number(*TabSpaces::SUPPORTED.start(), *TabSpaces::SUPPORTED.end()),
-        Reformat,
     ),
-    stable("newline_style", NEWLINES, NEWLINES, Remove),
+    stable("newline_style", NEWLINES),
     nightly("indent_style", INDENTS, Name(&["Block"]), Reformat),
-    stable("use_small_heuristics", HEURISTICS, HEURISTICS, Reformat),
-    stable("fn_call_width", NUMBER, NUMBER, Reformat),
-    stable("attr_fn_like_width", NUMBER, NUMBER, Reformat),
-    stable("struct_lit_width", NUMBER, NUMBER, Reformat),
-    stable("struct_variant_width", NUMBER, NUMBER, Reformat),
-    stable("array_width", NUMBER, NUMBER, Reformat),
-    stable("chain_width", NUMBER, NUMBER, Reformat),
-    stable("single_line_if_else_max_width", NUMBER, NUMBER, Reformat),
-    stable("single_line_let_else_max_width", NUMBER, NUMBER, Reformat),
+    stable("use_small_heuristics", HEURISTICS),
+    stable("fn_call_width", NUMBER),
+    stable("attr_fn_like_width", NUMBER),
+    stable("struct_lit_width", NUMBER),
+    stable("struct_variant_width", NUMBER),
+    stable("array_width", NUMBER),
+    stable("chain_width", NUMBER),
+    stable("single_line_if_else_max_width", NUMBER),
+    stable("single_line_let_else_max_width", NUMBER),
     nightly("wrap_comments", Flag, Only(false), RunOnce),
     nightly("format_code_in_doc_comments", Flag, Only(false), RunOnce),
     // Without `format_code_in_doc_comments`, these two have no effect.
@@ -363,12 +418,7 @@ static OPTIONS: [Known; 87] = [
     nightly("format_macro_matchers", Flag, Only(false), RunOnce),
     nightly("format_macro_bodies", Flag, Only(true), Reformat),
     nightly("skip_macro_invocations", List, Empty, Reformat),
-    stable(
-        "hex_literal_case",
-        Name(&["Preserve", "Upper", "Lower"]),
-        Name(&["Preserve"]),
-        RunOnce,
-    ),
+    stable("hex_literal_case", Name(&["Preserve", "Upper", "Lower"])),
     nightly(
         "float_literal_trailing_zero",
         Name(&["Preserve", "Always", "IfNoPostfix", "Never"]),
@@ -405,9 +455,9 @@ static OPTIONS: [Known; 87] = [
         Name(&["Preserve"]),
         RunOnce,
     ),
-    stable("reorder_imports", Flag, Only(true), Reformat),
+    stable("reorder_imports", Flag),
     // This formatter keeps the order of the modules with both values.
-    stable("reorder_modules", Flag, Flag, Remove),
+    stable("reorder_modules", Flag),
     nightly("reorder_impl_items", Flag, Only(false), RunOnce),
     nightly(
         "type_punctuation_density",
@@ -419,23 +469,18 @@ static OPTIONS: [Known; 87] = [
     nightly("space_after_colon", Flag, Only(true), Reformat),
     nightly("spaces_around_ranges", Flag, Only(false), Reformat),
     nightly("binop_separator", Name(&["Front", "Back"]), Name(&["Front"]), Reformat),
-    stable("remove_nested_parens", Flag, Only(true), Reformat),
+    stable("remove_nested_parens", Flag),
     nightly("combine_control_expr", Flag, Only(true), Reformat),
-    stable("short_array_element_width_threshold", NUMBER, Number(10, 10), Reformat),
+    stable("short_array_element_width_threshold", NUMBER),
     nightly("overflow_delimited_expr", Flag, Only(false), Reformat),
     nightly("struct_field_align_threshold", NUMBER, Number(0, 0), Reformat),
     nightly("enum_discrim_align_threshold", NUMBER, Number(0, 0), Reformat),
     nightly("match_arm_blocks", Flag, Only(true), Reformat),
-    stable(
-        "match_arm_leading_pipes",
-        Name(&["Never", "Always", "Preserve"]),
-        Name(&["Never"]),
-        Reformat,
-    ),
+    stable("match_arm_leading_pipes", Name(&["Never", "Always", "Preserve"])),
     nightly("match_arm_indent", Flag, Only(true), Reformat),
     nightly("force_multiline_blocks", Flag, Only(false), Reformat),
-    stable("fn_params_layout", PARAMETERS, Name(&["Tall"]), Reformat),
-    stable("fn_args_layout", PARAMETERS, Name(&["Tall"]), Reformat),
+    stable("fn_params_layout", PARAMETERS),
+    stable("fn_args_layout", PARAMETERS),
     nightly(
         "brace_style",
         Name(&["SameLineWhere", "AlwaysNextLine", "PreferSameLine"]),
@@ -455,31 +500,30 @@ static OPTIONS: [Known; 87] = [
         Name(&["Vertical"]),
         Reformat,
     ),
-    stable("match_block_trailing_comma", Flag, Flag, Reformat),
+    stable("match_block_trailing_comma", Flag),
     nightly("blank_lines_upper_bound", NUMBER, Number(1, 1), Reformat),
     nightly("blank_lines_lower_bound", NUMBER, Number(0, 0), Reformat),
-    stable("edition", EDITIONS, EDITIONS, Remove),
-    stable(
+    stable("edition", EDITIONS),
+    partial(
         "style_edition",
         Name(&["2015", "2018", "2021", "2024", "2027"]),
-        Name(&["2021", "2024"]),
-        Reformat,
+        EDITIONS,
     ),
     nightly("version", VERSIONS, VERSIONS, Reformat),
     nightly("inline_attribute_width", NUMBER, Number(0, 0), Reformat),
     nightly("format_generated_files", Flag, Only(true), Reformat),
     // With `format_generated_files`, it has no effect.
     nightly("generated_marker_line_search_limit", NUMBER, NUMBER, Remove),
-    stable("merge_derives", Flag, Flag, Reformat),
+    stable("merge_derives", Flag),
     // Since Rust 2018, `try!` is no macro call. `r#try!(x)` stays.
-    stable("use_try_shorthand", Flag, Flag, Remove),
-    stable("use_field_init_shorthand", Flag, Flag, Reformat),
-    stable("force_explicit_abi", Flag, Only(true), Reformat),
+    stable("use_try_shorthand", Flag),
+    stable("use_field_init_shorthand", Flag),
+    stable("force_explicit_abi", Flag),
     nightly("condense_wildcard_suffixes", Flag, Only(false), RunOnce),
     nightly("color", Name(&["Auto", "Always", "Never"]), Name(&["Auto"]), Remove),
     nightly("required_version", Version, Compatible, Remove),
     nightly("unstable_features", Flag, Flag, Remove),
-    stable("disable_all_formatting", Flag, Only(false), Reformat),
+    stable("disable_all_formatting", Flag),
     nightly("skip_children", Flag, Only(false), Reformat),
     nightly("show_parse_errors", Flag, Only(true), Remove),
     nightly("hide_parse_errors", Flag, Only(false), Remove),
@@ -501,22 +545,23 @@ static OPTIONS: [Known; 87] = [
         Remove,
     ),
     nightly("make_backup", Flag, Only(false), Remove),
-    stable("print_misformatted_file_names", Flag, Only(false), Remove),
+    stable("print_misformatted_file_names", Flag),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::{OPTIONS, Refusal, Settings, Value};
-    use crate::{Heuristics, NewlineStyle, Options, Row, StyleEdition, TabSpaces};
+    use crate::{Heuristics, NewlineStyle, Options, ParamsLayout, Row, StyleEdition, TabSpaces};
     use alloc::vec::Vec;
     use rsc_syntax::Edition;
 
-    /// The list has the options of pinned rustfmt with their values, defaults and channels, and no other option.
+    /// The list has the options of pinned rustfmt with their values, defaults and channels, and no other option. Each
+    /// value of a stable option works, except in three options.
     /// `options.txt` is the output of `rustfmt --unstable-features --help=config`. A wrong row refuses a project that sets
     /// a default value, or accepts a value that changes the layout only in rustfmt.
     #[test]
     fn the_list_has_the_options_of_rustfmt() {
-        let set = |name, value| Settings::default().set(name, value);
+        let set = |name, value| Settings::new(true).set(name, value);
         // Rustfmt reads these old names, but the help does not show them.
         let mut names = Vec::from(["merge_imports", "fn_args_layout", "hide_parse_errors"]);
         for row in include_str!("../tests/fixtures/rustfmt/options.txt").lines() {
@@ -547,17 +592,16 @@ mod tests {
                     Value::Text("a"),
                 ),
             };
-            // The formatter has no style 2015, which is the default of rustfmt without Cargo.
-            if name != "style_edition" {
-                assert_eq!(set(name, default), Ok(()), "{name}");
-            }
+            assert_eq!(set(name, default), Ok(()), "{name}");
             for value in values {
-                match set(name, value) {
-                    Ok(()) => {}
-                    Err(Refusal::Unsupported { nightly, .. }) => {
-                        assert_eq!(nightly, row.ends_with("(unstable)"), "{name}")
-                    }
-                    Err(refusal) => panic!("{name} {value:?} {refusal}"),
+                let (nightly, stable) = (set(name, value), Settings::new(false).set(name, value));
+                let refused = matches!(nightly, Err(Refusal::Unsupported { .. }));
+                assert!(refused || nightly == Ok(()), "{name} {value:?}");
+                if row.ends_with("(unstable)") {
+                    assert_eq!(stable, Err(Refusal::Nightly), "{name}");
+                } else {
+                    let partial = matches!(name, "max_width" | "tab_spaces" | "style_edition");
+                    assert!(stable == nightly && (!refused || partial), "{name} {value:?}");
                 }
             }
             for value in [wrong, Value::Other] {
@@ -577,7 +621,7 @@ mod tests {
     #[test]
     fn settings_give_the_options_that_rustfmt_uses() {
         let read = |keys: &[(&str, Value<'_>)]| {
-            let mut settings = Settings::default();
+            let mut settings = Settings::new(true);
             for (key, value) in keys {
                 settings.set(key, *value).expect("a supported value");
             }
@@ -614,6 +658,8 @@ mod tests {
             ("match_block_trailing_comma", Value::Flag(true)),
             ("comment_width", Value::Number(100)),
             ("required_version", Value::Text("1.5.2")),
+            ("fn_args_layout", Value::Text("Compressed")),
+            ("fn_params_layout", Value::Text("vertical")),
         ];
         for _ in 0..keys.len() {
             keys.rotate_left(1);
@@ -628,9 +674,10 @@ mod tests {
             assert_eq!(options.newline_style, NewlineStyle::Windows);
             assert_eq!((options.use_field_init_shorthand, options.merge_derives), (true, false));
             assert_eq!((options.match_block_trailing_comma, options.comment_width), (true, 100));
+            assert_eq!(options.fn_params_layout, ParamsLayout::Vertical);
         }
         for version in ["2.0", "1.13.0", "1.12.1", "=1.12.0", ">=99", "", "1.2.3.4"] {
-            let found = Settings::default().set("required_version", Value::Text(version));
+            let found = Settings::new(true).set("required_version", Value::Text(version));
             assert!(matches!(found, Err(Refusal::Unsupported { .. })), "{version}");
         }
     }

@@ -400,10 +400,7 @@ impl<'a> Engine<'a> {
                     self.buf.push(P::S("unsafe "));
                 }
                 if n.flags & EXTERN != 0 {
-                    self.buf.push(P::S("extern "));
-                    let abi = if n.a == n.b { P::S("\"C\"") } else { P::R(n.a, n.b) };
-                    self.buf.push(abi);
-                    self.buf.push(P::S(" "));
+                    self.abi((n.a, n.b));
                 }
                 self.buf.push(P::S("fn"));
                 let front = self.buf.since(start);

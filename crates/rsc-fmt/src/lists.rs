@@ -62,6 +62,8 @@ pub(crate) enum Wish {
     Limited(usize),
     /// Fill the rows.
     Mixed,
+    /// One row for each of two or more items.
+    Vertical,
 }
 
 /// When the last item has a separator.
@@ -331,6 +333,8 @@ impl<'a> Engine<'a> {
             return Tactic::Vertical;
         }
         let limit = match wish {
+            Wish::Vertical if items.len() > 1 => return Tactic::Vertical,
+            Wish::Vertical => return Tactic::Horizontal,
             Wish::Limited(limit) => room.min(limit),
             _ => room,
         };

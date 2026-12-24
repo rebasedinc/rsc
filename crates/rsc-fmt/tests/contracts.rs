@@ -2,7 +2,9 @@
 
 use std::borrow::Cow;
 
-use rsc_fmt::{FormatError, Heuristics, NewlineStyle, Options, Row, StyleEdition, TabSpaces, Width, format};
+use rsc_fmt::{
+    FormatError, Heuristics, NewlineStyle, Options, Row, Settings, StyleEdition, TabSpaces, Value, Width, format,
+};
 use rsc_syntax::{Edition, parse};
 
 const STYLES: [StyleEdition; 2] = [StyleEdition::E2021, StyleEdition::E2024];
@@ -9269,12 +9271,12 @@ fn rest_pattern_rows_follow_the_record_width() {
     );
 }
 
-/// A stored width is one byte, so a limit above 250 columns or below 10 has no `Width`.
+/// A stored width has two bytes, so a limit above 65,535 columns or below 10 has no `Width`.
 #[test]
 fn width_holds_only_supported_limits() {
     assert!(Width::new(9, Heuristics::Default).is_none());
-    assert!(Width::new(251, Heuristics::Default).is_none());
-    assert_eq!(Width::new(250, Heuristics::Max).map(Width::max_width), Some(250));
+    assert!(Width::new(65_536, Heuristics::Default).is_none());
+    assert_eq!(Width::new(65_535, Heuristics::Max).map(Width::max_width), Some(65_535));
     assert_eq!(
         Some(Options::new(StyleEdition::E2021).width),
         Width::new(100, Heuristics::Default)
@@ -9385,6 +9387,63 @@ fn comment_width_moves_a_comment_behind_the_last_statement() {
         };
         check_options(same, expected, options);
     }
+}
+
+/// Each option of stable rustfmt works. Before, the native engine refused a project with one of these values. The
+/// targets are the second pass of pinned rustfmt with the option, and both styles give the same bytes.
+#[test]
+fn each_stable_option_gives_the_layout_of_rustfmt() {
+    macro_rules! case {
+        ($key:literal, $value:literal, $name:literal) => {
+            (
+                $key,
+                $value,
+                include_bytes!(concat!("fixtures/settings/", $name, ".rs")).as_slice(),
+                include_bytes!(concat!("fixtures/settings/", $name, "-", $value, ".rs")).as_slice(),
+            )
+        };
+    }
+    for (key, name, source, target) in [
+        case!("fn_params_layout", "Compressed", "params"),
+        case!("fn_params_layout", "Vertical", "params"),
+        case!("reorder_imports", "false", "imports"),
+        case!("force_explicit_abi", "false", "abi"),
+        case!("remove_nested_parens", "false", "parens"),
+        case!("hex_literal_case", "Upper", "hex"),
+        case!("hex_literal_case", "Lower", "hex"),
+        case!("short_array_element_width_threshold", "3", "array"),
+        case!("match_arm_leading_pipes", "Always", "pipes"),
+        case!("match_arm_leading_pipes", "Preserve", "pipes"),
+        case!("match_arm_leading_pipes", "Never", "pipes"),
+        case!("max_width", "800", "wide"),
+    ] {
+        let value = match name.parse() {
+            Ok(number) => Value::Number(number),
+            Err(_) if name == "false" => Value::Flag(false),
+            Err(_) => Value::Text(name),
+        };
+        for style in STYLES {
+            let mut settings = Settings::new(false);
+            settings.set(key, value).expect("a supported value");
+            settings
+                .set("fn_call_width", Value::Number(800))
+                .expect("a supported value");
+            let mut options = settings.options(Edition::E2021);
+            options.style_edition = style;
+            check_layout(source, target, Edition::E2021, options);
+        }
+    }
+}
+
+/// `disable_all_formatting` returns each source, also one that is no Rust.
+#[test]
+fn disabled_formatting_returns_the_source() {
+    let options = Options {
+        disable_all_formatting: true,
+        ..Options::new(StyleEdition::E2024)
+    };
+    let tree = parse(b"fn  f( {", Edition::E2024);
+    assert!(matches!(format(&tree, options), Ok(Cow::Borrowed(b"fn  f( {"))));
 }
 
 /// `match_block_trailing_comma` writes a comma behind each arm with a block, also when the block is new. The target comes

@@ -6,7 +6,7 @@ use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, last_line_extendable, pos};
-use crate::{Engine, R, Row};
+use crate::{Engine, HexLiteralCase, R, Row};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -280,8 +280,8 @@ impl<'a> Engine<'a> {
 
     fn lit(&mut self, id: Id, shape: Shape) -> R {
         let n = self.ast.get(id);
-        let t = self.source(id);
         let s = self.ast.text(n.lo, n.hi);
+        let t = self.hex(s).unwrap_or_else(|| self.source(id));
         if self.flat_mode {
             return (!s.contains(&b'\n')).then_some(t);
         }
@@ -302,6 +302,23 @@ impl<'a> Engine<'a> {
             return Some(t);
         }
         self.wrap(t, shape)
+    }
+
+    /// `rewrite_int_lit`: `0x`, the digits in the case of the setting, and the suffix.
+    fn hex(&mut self, literal: &[u8]) -> R {
+        let case = self.cfg.options.hex_literal_case;
+        let digits = literal
+            .strip_prefix(b"0x")
+            .filter(|_| case != HexLiteralCase::Preserve && !self.exact)?;
+        let suffix = digits.iter().position(|b| !b.is_ascii_hexdigit() && *b != b'_');
+        let mut text = literal.to_vec();
+        let digits = &mut text[2..suffix.map_or(literal.len(), |at| at + 2)];
+        if case == HexLiteralCase::Upper {
+            digits.make_ascii_uppercase();
+        } else {
+            digits.make_ascii_lowercase();
+        }
+        Some(self.buf.bytes(&text))
     }
 
     /// The text in front of an open parenthesis. A text that is too wide leaves room for the parenthesis.
@@ -475,7 +492,12 @@ impl<'a> Engine<'a> {
             let start = self.ast.lo(inner);
             let pre = self.missing_comment(lo, start, indent);
             let post = self.missing_comment(n.hi, hi, indent);
-            if n.kind == K::Paren && !self.exact && pre.is_empty() && post.is_empty() && !self.ast.has_outer_attr(inner)
+            if n.kind == K::Paren
+                && !self.exact
+                && self.cfg.options.remove_nested_parens
+                && pre.is_empty()
+                && post.is_empty()
+                && !self.ast.has_outer_attr(inner)
             {
                 (lo, hi) = (n.lo + 1, n.hi - 1);
                 inner = self.ast.kid(inner, 0);
@@ -713,7 +735,7 @@ impl<'a> Engine<'a> {
     /// needs the value.
     fn is_short_field(&self, name: Text, x: Id) -> bool {
         let n = self.ast.get(x);
-        self.cfg.short_fields
+        self.cfg.options.use_field_init_shorthand
             && n.kind == K::Path
             && self.ast.text(n.lo, n.hi) == self.buf.get(name)
             && self.ast.attrs(x).is_empty()

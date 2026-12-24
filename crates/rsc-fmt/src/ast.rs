@@ -1501,6 +1501,8 @@ impl<'a> Ast<'a> {
                 break;
             }
             let found = attrs_at(els, &mut i);
+            // A leading pipe is a part of the arm, but not of its pattern.
+            let start = els.get(i).map_or(lo, El::lo);
             let pat = self.pats(els, &mut i);
             if pat == NONE {
                 return self.raw(n);
@@ -1520,8 +1522,14 @@ impl<'a> Ast<'a> {
                 comma = *at;
                 i += 1;
             }
-            let (start, end) = (self.get(pat).lo, self.get(body).hi);
-            let id = self.push(K::Arm, (start, end), &[pat, guard, body], *arrow, comma, 0);
+            let id = self.push(
+                K::Arm,
+                (start, self.get(body).hi),
+                &[pat, guard, body],
+                *arrow,
+                comma,
+                0,
+            );
             self.set_attrs(id, &found, false);
             kids.push(id);
         }
@@ -1663,15 +1671,9 @@ impl<'a> Ast<'a> {
                     }
                 }
             }
-            let lead = matches!(els.first(), Some(El::T(..)));
             return match all[..] {
-                [one] => {
-                    if lead {
-                        self.nodes[one as usize].flags |= USE;
-                    }
-                    one
-                }
-                _ => self.push(K::PatOr, (lo, hi), &all, 0, 0, if lead { USE } else { 0 }),
+                [one] => one,
+                _ => self.push(K::PatOr, (lo, hi), &all, 0, 0, 0),
             };
         }
         match els.first() {

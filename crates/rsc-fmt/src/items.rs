@@ -6,7 +6,7 @@ use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, pos};
-use crate::{Engine, R, Row};
+use crate::{Engine, ParamsLayout, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::{Edition, Kind, lex};
 
@@ -146,15 +146,24 @@ impl<'a> Engine<'a> {
             }
         }
         if it.has(word::EXTERN) {
-            self.buf.push(P::S("extern "));
-            if it.abi.0 == it.abi.1 {
-                self.buf.push(P::S(if self.exact { "" } else { "\"C\" " }));
-            } else {
-                self.buf.push(P::R(it.abi.0, it.abi.1));
-                self.buf.push(P::S(" "));
-            }
+            self.abi(it.abi);
         }
         self.buf.since(start)
+    }
+
+    /// `format_extern`: the C ABI has two spellings.
+    pub(crate) fn abi(&mut self, (lo, hi): (u32, u32)) {
+        let source = self.ast.text(lo, hi);
+        let explicit = if self.exact || !matches!(source, b"" | b"\"C\"") {
+            lo != hi
+        } else {
+            self.cfg.options.force_explicit_abi
+        };
+        self.buf.push(P::S("extern "));
+        if explicit {
+            self.buf.push(if lo == hi { P::S("\"C\"") } else { P::R(lo, hi) });
+            self.buf.push(P::S(" "));
+        }
     }
 
     /// The text of the node when it holds each comment of the node, or else its source.
@@ -522,7 +531,12 @@ impl<'a> Engine<'a> {
             texts.push(Some(t));
         }
         let items = self.list_items(params, &texts, lo, hi, ")");
-        let tactic = self.tactic(&items, Wish::HorizontalVertical, 2, one);
+        let wish = match self.cfg.options.fn_params_layout {
+            ParamsLayout::Tall => Wish::HorizontalVertical,
+            ParamsLayout::Compressed => Wish::Mixed,
+            ParamsLayout::Vertical => Wish::Vertical,
+        };
+        let tactic = self.tactic(&items, wish, 2, one);
         let room = if tactic == Tactic::Horizontal { one } else { many };
         let mut f = Format::new(Shape::legacy(room, inner), tactic);
         let last = params[params.len() - 1];

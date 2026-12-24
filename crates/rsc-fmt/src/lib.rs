@@ -68,9 +68,26 @@ pub struct Options {
     /// Write each indentation as one tab character. Spaces stay for an alignment. As in rustfmt, some limits count a tab
     /// as one column.
     pub hard_tabs: bool,
+    /// Return each source as it is.
+    pub disable_all_formatting: bool,
     /// The rustfmt setting `comment_width`, 80 by default. The formatter wraps no comment. In style 2021, a comment
     /// behind the last statement of a block gets its own row when the statement ends behind this column.
     pub comment_width: usize,
+    /// Sort the external crates and the imports between two blank rows, and the names in an import. Without it, a list
+    /// with one name also keeps its braces.
+    pub reorder_imports: bool,
+    /// The layout of parameters that need more than one row.
+    pub fn_params_layout: ParamsLayout,
+    /// Write `extern` as `extern "C"`. Without it, `extern "C"` becomes `extern`.
+    pub force_explicit_abi: bool,
+    /// Write `((x))` as `(x)`.
+    pub remove_nested_parens: bool,
+    /// The letters in the digits of an integer such as `0xAb`.
+    pub hex_literal_case: HexLiteralCase,
+    /// An array fills its rows when each element has at most this number of columns.
+    pub short_array_element_width_threshold: usize,
+    /// The `|` in front of the pattern of a match arm.
+    pub match_arm_leading_pipes: LeadingPipes,
     /// Write the field `x: x` of a record expression as `x`. The input of an unknown macro keeps its tokens.
     pub use_field_init_shorthand: bool,
     /// Join adjacent derives and give the list its own layout. Without it, a derive has the layout of another attribute.
@@ -79,6 +96,39 @@ pub struct Options {
     pub match_block_trailing_comma: bool,
     /// The line end between tokens.
     pub newline_style: NewlineStyle,
+}
+
+/// The rustfmt setting `fn_params_layout`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParamsLayout {
+    /// One row for each parameter.
+    Tall,
+    /// Rows that are as full as possible.
+    Compressed,
+    /// One row for each parameter, also when one row has room for all. A single parameter has no row of its own.
+    Vertical,
+}
+
+/// The rustfmt setting `hex_literal_case`. The suffix of a literal stays.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HexLiteralCase {
+    /// The letters of the source.
+    Preserve,
+    /// `0xAB`.
+    Upper,
+    /// `0xab`.
+    Lower,
+}
+
+/// The rustfmt setting `match_arm_leading_pipes`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LeadingPipes {
+    /// No arm has one.
+    Never,
+    /// Each arm has one.
+    Always,
+    /// The arms that have one in the source.
+    Preserve,
 }
 
 /// The rustfmt setting `newline_style`. [`Settings`] resolves `Native` for the platform of the program.
@@ -103,7 +153,15 @@ impl Options {
             width: Width::DEFAULT,
             tab_spaces: TabSpaces::DEFAULT,
             hard_tabs: false,
+            disable_all_formatting: false,
             comment_width: 80,
+            reorder_imports: true,
+            fn_params_layout: ParamsLayout::Tall,
+            force_explicit_abi: true,
+            remove_nested_parens: true,
+            hex_literal_case: HexLiteralCase::Preserve,
+            short_array_element_width_threshold: 10,
+            match_arm_leading_pipes: LeadingPipes::Never,
             use_field_init_shorthand: false,
             merge_derives: true,
             match_block_trailing_comma: false,
@@ -151,9 +209,9 @@ const ROWS: usize = Row::LetElse as usize + 1;
 /// The type holds only supported values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Width {
-    max: u8,
+    max: u16,
     heuristics: Heuristics,
-    rows: [Option<u8>; ROWS],
+    rows: [Option<u16>; ROWS],
 }
 
 impl Width {
@@ -163,13 +221,13 @@ impl Width {
         heuristics: Heuristics::Default,
         rows: [None; ROWS],
     };
-    /// The supported range of `max_width`. A measured width is stored in one byte, so the limit stays below 255.
-    pub const SUPPORTED: core::ops::RangeInclusive<usize> = 10..=250;
+    /// The supported range of `max_width`. A measured width is stored in two bytes.
+    pub const SUPPORTED: core::ops::RangeInclusive<usize> = 10..=u16::MAX as usize;
 
     /// The setting, or `None` when `max_width` is outside [`Width::SUPPORTED`].
     #[must_use]
     pub fn new(max_width: usize, heuristics: Heuristics) -> Option<Self> {
-        let max = u8::try_from(max_width)
+        let max = u16::try_from(max_width)
             .ok()
             .filter(|_| Self::SUPPORTED.contains(&max_width))?;
         Some(Self {
@@ -182,7 +240,7 @@ impl Width {
     /// The same widths with `columns` for one kind of row. A row never gets more than `max_width`, as in rustfmt.
     #[must_use]
     pub fn with_row(mut self, row: Row, columns: usize) -> Self {
-        self.rows[row as usize] = Some(u8::try_from(columns).map_or(self.max, |columns| columns.min(self.max)));
+        self.rows[row as usize] = Some(u16::try_from(columns).map_or(self.max, |columns| columns.min(self.max)));
         self
     }
 
@@ -254,6 +312,9 @@ const LONGEST: usize = 1 << 27;
 /// A source with more than 255 nested expressions or types is [`FormatError::Unqualified`]. Each other source needs a
 /// stack of at most 2 MiB in an optimized build, and of at most 8 MiB in a build without optimization.
 pub fn format<'a>(tree: &'a SyntaxTree<'_>, options: Options) -> Result<Cow<'a, [u8]>, FormatError<'a>> {
+    if options.disable_all_formatting {
+        return Ok(Cow::Borrowed(tree.source()));
+    }
     if let Some(error) = tree.diagnostics().iter().find(|error| error.rejects_parse()) {
         return Err(FormatError::Syntax(error));
     }

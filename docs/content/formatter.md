@@ -43,7 +43,7 @@ Its list has [each option](../../crates/rsc-fmt/tests/fixtures/rustfmt/options.t
 use rsc_fmt::{Settings, Value};
 use rsc_syntax::Edition;
 
-let mut settings = Settings::default();
+let mut settings = Settings::new(true); // The toolchain is a nightly one.
 settings.set("max_width", Value::Number(120)).expect("a supported value");
 let refusal = settings.set("wrap_comments", Value::Flag(true)).expect_err("no native wrapping");
 assert_eq!(refusal.to_string(), "must be `false` for the native formatter");
@@ -51,26 +51,31 @@ let options = settings.options(Edition::E2024);
 assert_eq!(options.width.max_width(), 120);
 ```
 
-| Key | Supported values |
+Every value of a stable option works, except `max_width` below 10, `tab_spaces` outside 1 through 16 and `style_edition = "2027"`.
+
+| Stable option | Note |
 | --- | --- |
-| `style_edition` | `"2021"`, `"2024"` |
+| `style_edition` | `"2015"` and `"2018"` select style 2021, as in rustfmt. |
+| `edition` | It counts only for a file without a crate, because `cargo fmt` gives rustfmt the edition of the crate. |
+| `fn_call_width`, `attr_fn_like_width`, `struct_lit_width`, `struct_variant_width`, `array_width`, `chain_width`, `single_line_if_else_max_width`, `single_line_let_else_max_width` | A number above `max_width` counts as `max_width`. |
+| `hard_tabs` | Spaces still align a text. As in rustfmt, some limits count a tab as one column, so a row can pass `max_width`. |
+| `use_field_init_shorthand`, `match_block_trailing_comma`, `match_arm_leading_pipes`, `remove_nested_parens`, `hex_literal_case` | The input of an unknown macro keeps its tokens. |
+| `fn_params_layout` | It wins over its old name `fn_args_layout`. |
+| `merge_derives` | With `false`, adjacent derives stay apart, and a derive list has the layout of another attribute. |
+| `reorder_imports` | With `false`, each import keeps its place and its braces. As in rustfmt, its row can pass `max_width` by a few columns. |
+| `reorder_modules` | The formatter [keeps the order](#a-child-module-can-export-a-macro-to-later-siblings) with both values. |
+| `use_try_shorthand` | `try!` is no macro call since Rust 2018. `r#try!(x)` stays. |
+| `disable_all_formatting` | The formatter returns the source. |
+| `print_misformatted_file_names` | It changes no layout. |
+
+An option of nightly rustfmt has one supported value, its default, except in this table.
+
+| Nightly option | Supported values |
+| --- | --- |
 | `version` | `"One"` selects style 2021 and `"Two"` style 2024. `style_edition` wins. |
-| `edition` | Each edition. It counts only for a file without a crate, because `cargo fmt` gives rustfmt the edition of the crate. |
-| `max_width` | 10 through 250 |
-| `use_small_heuristics` | Each value |
-| `fn_call_width`, `attr_fn_like_width`, `struct_lit_width`, `struct_variant_width`, `array_width`, `chain_width`, `single_line_if_else_max_width`, `single_line_let_else_max_width` | Each number. A number above `max_width` counts as `max_width`. |
-| `tab_spaces` | 1 through 16 |
-| `hard_tabs` | Both. Spaces still align a text. As in rustfmt, some limits count a tab as one column, so a row can pass `max_width`. |
-| `newline_style` | Each value |
-| `use_field_init_shorthand`, `match_block_trailing_comma` | Both. The input of an unknown macro keeps its tokens. |
-| `merge_derives` | Both. With `false`, adjacent derives stay apart, and a derive list has the layout of another attribute. |
-| `reorder_modules` | Both. The formatter [keeps the order](#a-child-module-can-export-a-macro-to-later-siblings). |
-| `use_try_shorthand` | Both. `try!` is no macro call since Rust 2018. `r#try!(x)` stays. |
 | `required_version` | A plain version from `"1.0.0"` through `"1.12.0"` |
 | `comment_width` | Each number. No comment wraps. In style 2021, a comment behind the last statement of a block gets its own row when the statement ends behind this column, as in rustfmt. |
 | `doc_comment_code_block_width`, `doc_comment_code_block_small_heuristics`, `generated_marker_line_search_limit`, `unstable_features` | Each value. They have no effect without another key that is not supported. |
-
-Each other key has one supported value, the default of rustfmt.
 
 Default widths are 60 columns for calls, arrays and chains, 70 for attributes, 18 for records and 35 for variants.
 A one-line `if` or `let`-`else` gets 50 columns. Above 100 columns, [rustfmt's scaling rule](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/config/options.rs#L329) increases these widths.
@@ -80,20 +85,27 @@ A tab character in the source counts as one indentation.
 With `use_field_init_shorthand`, `S { a: a }` becomes `S { a }`.
 In a macro definition, `$a: $a` keeps its value when `$a` can be an integer, as with `$a:tt`. Rustfmt writes `$a`, and `S { 0 }` is no Rust.
 
-### Give up an unsupported value
+### Refused keys
 
-A `Refusal` names the supported values. For a value that rustfmt reads, it also names the way out.
+`Settings::new` takes the channel of the project's toolchain. `Refusal::is_warning` marks the keys that rustfmt ignores with a warning.
+
+| `Refusal` | Cause | Rustfmt |
+| --- | --- | --- |
+| `Unknown` | Rustfmt has no option with this name. | prints a warning |
+| `Nightly` | The toolchain is stable, and only nightly rustfmt reads the option. | prints a warning |
+| `Invalid` | The option cannot have this value. | stops |
+| `Unsupported` | The formatter has no equivalent for this value. | uses the value |
+
+`Unsupported` names the supported values and the way out.
 
 | `Migration` | Keys | Action |
 | --- | --- | --- |
-| `RunOnce` | `imports_granularity`, `group_imports`, `merge_imports`, `reorder_impl_items`, `wrap_comments`, `normalize_comments`, `normalize_doc_attributes`, `format_code_in_doc_comments`, `format_strings`, `format_macro_matchers`, `condense_wildcard_suffixes`, `hex_literal_case`, `float_literal_trailing_zero` | Run rustfmt with the key once more. Then remove the key. The formatter keeps the result. |
-| `Remove` | `color`, `emit_mode`, `make_backup`, `print_misformatted_file_names`, `show_parse_errors`, `hide_parse_errors`, `error_on_line_overflow`, `error_on_unformatted`, `required_version` | Remove the key. It changes no layout. |
-| `Reformat` | Each other key, such as `fn_params_layout` or `indent_style` | Remove the key and accept the new layout, or keep rustfmt. |
-
-Stable rustfmt ignores a nightly key and prints a warning. `Refusal::Unsupported` marks such a key with `nightly`.
+| `RunOnce` | `imports_granularity`, `group_imports`, `merge_imports`, `reorder_impl_items`, `wrap_comments`, `normalize_comments`, `normalize_doc_attributes`, `format_code_in_doc_comments`, `format_strings`, `format_macro_matchers`, `condense_wildcard_suffixes`, `float_literal_trailing_zero` | Run rustfmt with the key once more. Then remove the key. The formatter keeps the result. |
+| `Remove` | `color`, `emit_mode`, `make_backup`, `show_parse_errors`, `hide_parse_errors`, `error_on_line_overflow`, `error_on_unformatted`, `required_version` | Remove the key. It changes no layout. |
+| `Reformat` | Each other key, such as `imports_layout` or `indent_style` | Remove the key and accept the new layout, or keep rustfmt. |
 
 In Subrosa, `engine = "native"` under `[format]` in the root `subrosa.toml` selects this formatter.
-Without that key, Subrosa runs rustfmt, which reads each setting. Keep rustfmt for a project that needs an unsupported value.
+Without that key, Subrosa runs rustfmt. Keep rustfmt for a project that needs an unsupported value.
 
 ## Line ends
 
@@ -293,6 +305,7 @@ Other macro input must keep its tokens and joint punctuation. The following rule
 | Change | Rule |
 | --- | --- |
 | Attributes | Adjacent `derive` lists count as one list. The last comma in parentheses is optional. |
+| Numbers | `0xAb` equals `0xab`. |
 | Imports | Expand grouped imports. Compare each binding with its attributes, visibility, path and alias. An alias equal to the imported name has no effect. [Pinned](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/imports.rs#L554) |
 | External crates | Compare adjacent `extern crate` items as a group. `#[macro_use]` ends the group. |
 | Rust 2015 paths | An import or restricted visibility can omit the initial `::`. |

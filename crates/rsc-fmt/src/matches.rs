@@ -6,7 +6,7 @@ use crate::comments::rows;
 use crate::lists::{Format, Item, Tactic, ends_in_line_comment, find_uncommented};
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, last_line_extendable, pos};
-use crate::{Engine, R};
+use crate::{Engine, LeadingPipes, R};
 use alloc::vec::Vec;
 
 impl<'a> Engine<'a> {
@@ -153,7 +153,7 @@ impl<'a> Engine<'a> {
 
     fn arm_comma(&self, body: Id) -> &'static str {
         let n = self.ast.get(body);
-        if n.kind == K::Block && n.flags == 0 && !self.cfg.block_commas {
+        if n.kind == K::Block && n.flags == 0 && !self.cfg.options.match_block_trailing_comma {
             ""
         } else {
             ","
@@ -180,7 +180,13 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
-        let p = self.pat(pat, shape.sub_width(5 + label)?)?;
+        let pipe = match self.cfg.options.match_arm_leading_pipes {
+            LeadingPipes::Always if !self.exact => "| ",
+            LeadingPipes::Never if !self.exact => "",
+            _ if self.ast.src[n.lo as usize] == b'|' => "| ",
+            _ => "",
+        };
+        let p = self.pat(pat, shape.sub_width(5 + label)?.offset_left(pipe.len())?)?;
         // rustfmt keeps the source of a match with a comment in front of an arrow.
         let end = self.ast.get(pat).hi;
         let (p, own_row) = if guard == NONE {
@@ -202,10 +208,9 @@ impl<'a> Engine<'a> {
             self.note(t, end, n.a, shape)
         };
         let sep = if own_row { P::N(shape.indent) } else { P::S("") };
-        let mut lhs = self.buf.cat(&[P::T(p), P::T(guard), sep]);
+        let mut lhs = self.buf.cat(&[P::S(pipe), P::T(p), P::T(guard), sep]);
         if !attrs.is_empty() {
-            let lo = self.ast.get(pat).lo;
-            lhs = self.combine(attrs, lhs, attrs_end, lo, shape, false)?;
+            lhs = self.combine(attrs, lhs, attrs_end, n.lo, shape, false)?;
         }
         let guard_rows = self.buf.is_multi(guard);
         self.arm_body(body, lhs, shape, guard_rows, n.a + 2)
@@ -373,7 +378,8 @@ impl<'a> Engine<'a> {
                 self.buf.push(P::S(";"));
             }
             self.buf.push(P::N(indent));
-            self.buf.push(P::S(if self.cfg.block_commas { "}," } else { "}" }));
+            let comma = self.cfg.options.match_block_trailing_comma;
+            self.buf.push(P::S(if comma { "}," } else { "}" }));
         }
         Some(self.buf.since(start))
     }

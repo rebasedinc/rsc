@@ -190,10 +190,13 @@ impl Tree<'_> {
 }
 
 impl<'a> Engine<'a> {
-    /// The import `id` with sorted names.
+    /// The import `id`, with sorted names when the imports have an order.
     pub(crate) fn use_tree(&mut self, id: Id) -> Tree<'a> {
-        let new = self.cfg.e24;
-        self.read_use(id, None).normalize(new)
+        let tree = self.read_use(id, None);
+        if self.exact || !self.cfg.options.reorder_imports {
+            return tree;
+        }
+        tree.normalize(self.cfg.e24)
     }
 
     fn read_use(&mut self, id: Id, item: Option<Item>) -> Tree<'a> {

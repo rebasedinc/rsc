@@ -1,6 +1,6 @@
 //! Patterns.
 
-use crate::ast::{Id, K, MOVE, MUT, NONE, PIN, REF, REST, USE};
+use crate::ast::{Id, K, MOVE, MUT, NONE, PIN, REF, REST};
 use crate::lists::{Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
@@ -56,9 +56,7 @@ impl<'a> Engine<'a> {
     }
 
     fn pat_or(&mut self, id: Id, shape: Shape) -> R {
-        let n = self.ast.get(id);
-        let ast = self.ast;
-        let kids = ast.kids(id);
+        let kids = self.ast.kids(id);
         if self.flat_mode {
             let mut texts = Vec::with_capacity(kids.len());
             for k in kids {
@@ -72,9 +70,6 @@ impl<'a> Engine<'a> {
                 self.buf.push(P::T(*t));
             }
             return Some(self.buf.since(start));
-        }
-        if n.flags & USE != 0 && kids.len() == 1 {
-            return self.pat(kids[0], shape);
         }
         let mut items = Vec::with_capacity(kids.len());
         let mut short = true;

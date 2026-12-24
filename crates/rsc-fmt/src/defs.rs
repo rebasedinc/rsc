@@ -225,7 +225,7 @@ impl<'a> Engine<'a> {
     fn names(&self, t: Text) -> usize {
         let s = self.buf.get(t);
         let names = s.iter().filter(|b| **b == b'$').count();
-        if names == 0 || !self.cfg.short_fields {
+        if names == 0 || !self.cfg.options.use_field_init_shorthand {
             return names;
         }
         let words: Vec<_> = words(s, self.edition).map(|(_, r)| &s[r]).collect();

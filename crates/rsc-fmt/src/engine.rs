@@ -27,15 +27,10 @@ pub(crate) struct Cfg {
     pub(crate) hard: Option<usize>,
     /// `comment_width`.
     pub(crate) comment: usize,
-    /// `use_field_init_shorthand`.
-    pub(crate) short_fields: bool,
-    /// `merge_derives`.
-    pub(crate) derive_lists: bool,
-    /// `match_block_trailing_comma`.
-    pub(crate) block_commas: bool,
     /// Style edition 2024.
     pub(crate) e24: bool,
-    options: Options,
+    /// The settings that a rule reads as they are.
+    pub(crate) options: Options,
 }
 
 impl Cfg {
@@ -64,9 +59,6 @@ impl Cfg {
             tab: options.tab_spaces.get(),
             hard: options.hard_tabs.then(|| options.tab_spaces.get()),
             comment: options.comment_width.min(max),
-            short_fields: options.use_field_init_shorthand,
-            derive_lists: options.merge_derives,
-            block_commas: options.match_block_trailing_comma,
             e24: options.style_edition == StyleEdition::E2024,
             options,
         }
@@ -86,7 +78,7 @@ const FREE: usize = 1 << 20;
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
-    reason = "positive values below 256, rounded as `f32::round` rounds them"
+    reason = "positive values below 65,536, rounded as `f32::round` rounds them"
 )]
 fn scaled(max: usize) -> [usize; ROWS] {
     // Round half away from zero without the error of adding 0.5 in `f32`.
@@ -104,8 +96,8 @@ fn scaled(max: usize) -> [usize; ROWS] {
 enum Flat {
     Unknown,
     No,
-    /// The text, its columns and the columns that its rule needs behind it. No shape has 255 columns.
-    Yes(Text, u8, u8),
+    /// The text, its columns and the columns that its rule needs behind it.
+    Yes(Text, u16, u8),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -395,7 +387,7 @@ impl<'a> Engine<'a> {
         let slack = core::mem::replace(&mut self.slack, outer);
         let columns = t.filter(|t| !self.buf.is_multi(*t)).map(|t| self.buf.width(t));
         if let (Some(t), Some(columns)) = (t, columns)
-            && let Ok(columns) = u8::try_from(columns)
+            && let Ok(columns) = u16::try_from(columns)
             && usize::from(columns) <= self.cfg.max
         {
             // The real rule gives a part the room of a nested row. A wide tab leaves less there than the one row.

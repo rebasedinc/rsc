@@ -290,6 +290,7 @@ impl<'a> Engine<'a> {
                 } else {
                     tactic = self.tactic(items, Wish::Limited(d.limit), 2, one_line_width);
                     if tactic == Tactic::Vertical {
+                        let short = self.cfg.options.short_array_element_width_threshold;
                         let special = match d.what {
                             What::MacroExpr => self.special_macro(d.ident),
                             What::Meta if self.buf.get(d.ident) == b"fail" => Some(0),
@@ -308,7 +309,7 @@ impl<'a> Engine<'a> {
                             }
                         } else if matches!(d.what, What::Expr | What::MacroExpr | What::Meta)
                             && d.items.iter().all(|i| self.is_simple(*i))
-                            && items.iter().all(|i| i.text.map_or(0, Text::len) <= 10)
+                            && items.iter().all(|i| i.text.map_or(0, Text::len) <= short)
                         {
                             tactic = Tactic::Mixed;
                         }

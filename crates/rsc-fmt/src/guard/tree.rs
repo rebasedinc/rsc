@@ -23,14 +23,20 @@ pub(super) struct Digest(u64);
 
 impl Hasher for Digest {
     fn write(&mut self, bytes: &[u8]) {
+        // The case of the letters in an integer such as `0xAb` has no meaning. This bit makes a letter lowercase.
+        let lower = if bytes.starts_with(b"0x") {
+            0x2020_2020_2020_2020
+        } else {
+            0
+        };
         let (words, rest) = bytes.as_chunks::<8>();
         for word in words {
-            self.write_u64(u64::from_le_bytes(*word));
+            self.write_u64(u64::from_le_bytes(*word) | lower);
         }
         if !rest.is_empty() {
             let mut last = [0; 8];
             last[..rest.len()].copy_from_slice(rest);
-            self.write_u64(u64::from_le_bytes(last));
+            self.write_u64(u64::from_le_bytes(last) | lower);
         }
     }
 

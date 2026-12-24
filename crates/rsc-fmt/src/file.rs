@@ -81,8 +81,9 @@ impl<'a> Engine<'a> {
                 i += 1;
                 continue;
             };
+            let alone = form != Form::Mod && !self.cfg.options.reorder_imports;
             let mut end = i + 1;
-            while end < items.len() && self.group_form(items[end]) == Some(form) {
+            while !alone && end < items.len() && self.group_form(items[end]) == Some(form) {
                 let (lo, hi) = (self.ast.get(items[end - 1]).hi, self.ast.lo(items[end]));
                 if newlines(self.ast.text(lo, hi)) > 1 {
                     break;
@@ -120,7 +121,12 @@ impl<'a> Engine<'a> {
                 .iter()
                 .map(|i| self.use_tree(self.ast.item_of(*i).value))
                 .collect();
-            let at = shape.offset_left(4)?.sub_width(1)?;
+            // rustfmt counts `use ` and `;` only for a group.
+            let at = if self.cfg.options.reorder_imports {
+                shape.offset_left(4)?.sub_width(1)?
+            } else {
+                shape
+            };
             for (tree, id) in trees.iter().zip(items) {
                 let mut t = self.import(*id, tree, at)?;
                 if self.exact {

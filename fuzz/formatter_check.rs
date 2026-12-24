@@ -1,7 +1,10 @@
 //! Checks format stability and the handling of malformed syntax for each launch style and one project setting.
 //! The formatter compares each layout with its source. A difference is a defect of a layout rule, so it fails here.
 
-use rsc_fmt::{FormatError, Heuristics, NewlineStyle, Options, Row, StyleEdition, TabSpaces, Width, format};
+use rsc_fmt::{
+    FormatError, Heuristics, HexLiteralCase, LeadingPipes, NewlineStyle, Options, ParamsLayout, Row, StyleEdition,
+    TabSpaces, Width, format,
+};
 use rsc_syntax::{Edition, parse};
 
 pub(crate) fn input(source: &[u8]) {
@@ -11,7 +14,10 @@ pub(crate) fn input(source: &[u8]) {
         .fold(0_usize, |h, &b| h.wrapping_mul(31).wrapping_add(usize::from(b)));
     let heuristics = [Heuristics::Default, Heuristics::Max, Heuristics::Off][mix % 3];
     let newline_style = [NewlineStyle::Auto, NewlineStyle::Unix, NewlineStyle::Windows][mix / 3 % 3];
-    let mut width = Width::new(10 + mix / 9 % 241, heuristics).expect("a supported width");
+    let params = [ParamsLayout::Tall, ParamsLayout::Compressed, ParamsLayout::Vertical][mix / 107 % 3];
+    let case = [HexLiteralCase::Preserve, HexLiteralCase::Upper, HexLiteralCase::Lower][mix / 109 % 3];
+    let pipes = [LeadingPipes::Never, LeadingPipes::Always, LeadingPipes::Preserve][mix / 113 % 3];
+    let mut width = Width::new(10 + mix / 9 % 300, heuristics).expect("a supported width");
     let mut rest = mix / 138_816;
     for row in [
         Row::Call,
@@ -41,6 +47,13 @@ pub(crate) fn input(source: &[u8]) {
                 match_block_trailing_comma: mix / 97 % 2 == 0,
                 comment_width: mix / 101 % 200,
                 hard_tabs: mix / 103 % 2 == 0,
+                reorder_imports: mix / 127 % 3 != 0,
+                fn_params_layout: params,
+                force_explicit_abi: mix / 131 % 3 != 0,
+                remove_nested_parens: mix / 137 % 3 != 0,
+                hex_literal_case: case,
+                short_array_element_width_threshold: mix / 139 % 20,
+                match_arm_leading_pipes: pipes,
                 ..Options::new(style_edition)
             };
             for options in [Options::new(style_edition), setting] {
