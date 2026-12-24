@@ -534,12 +534,12 @@ impl<'s> Parser<'s> {
             self.pos = self.len();
             return;
         }
-        let last_child = self
-            .tree
-            .nodes
-            .get(mark.node as usize..)
-            .and_then(|nodes| nodes.last())
-            .map_or(mark.token, |n| n.end);
+        let (before, children) = self.tree.nodes.split_at(mark.node as usize);
+        debug_assert!(
+            before.last().is_none_or(|n| n.end <= mark.token),
+            "nodes keep the source order"
+        );
+        let last_child = children.last().map_or(mark.token, |n| n.end);
         push_syntax(
             &mut self.tree.nodes,
             Record {
@@ -687,13 +687,9 @@ impl<'s> Parser<'s> {
             return;
         }
         self.diagnostic_span(self.end, self.end, E::Expected(expected));
-        self.finish(
-            Mark {
-                token: self.end,
-                ..self.mark()
-            },
-            N::Error,
-        );
+        // An insertion inside the previous node can already own that trivia.
+        let token = self.tree.nodes.last().map_or(self.end, |n| n.end.max(self.end));
+        self.finish(Mark { token, ..self.mark() }, N::Error);
     }
     fn missing(&mut self, expected: &'static str) {
         if self.halted {
