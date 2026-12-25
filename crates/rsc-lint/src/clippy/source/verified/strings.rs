@@ -13,7 +13,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, assign: bool) {
                         && ty(item, src(a)) == Some("String")
                     {
                         assigned = Some(b.range());
-                        out.add("clippy::string_add_assign", "you assigned the result of adding something to this string. Consider using `String::push_str()` instead",n.range());
+                        out.add(
+                            "clippy::string_add_assign",
+                            "you assigned the result of adding something to this string. Consider using `String::push_str()` instead",
+                            n.range(),
+                        );
                     } else if let Some((v, _)) = op(n, "+")
                         && assigned != Some(n.range())
                         && ty(item, src(method(v, "clone").unwrap_or(v))) == Some("String")

@@ -108,7 +108,8 @@ fn expectations_end_at_the_owning_item() {
         b"v1 workspace::z attribute allow => Z.\nv1 workspace::a attribute allow => A.",
         Level::Warn,
     );
-    let src = b"#[cfg_attr(any(), expect(workspace::z, reason = \"case\"))]\nmod one { #[allow(dead_code)] fn f() {} }\n#[allow(dead_code)] fn g() {}";
+    let src =
+        b"#[cfg_attr(any(), expect(workspace::z, reason = \"case\"))]\nmod one { #[allow(dead_code)] fn f() {} }\n#[allow(dead_code)] fn g() {}";
     assert_eq!(
         findings(&rules, src, Edition::E2024),
         [

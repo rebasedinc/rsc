@@ -166,7 +166,10 @@ fn editions_and_hashes() {
 #[test]
 fn keyword_table() {
     for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
-        for word in "as break const continue crate else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while abstract become box do final macro override priv typeof unsized virtual yield".split_whitespace() {
+        for word in
+            "as break const continue crate else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while abstract become box do final macro override priv typeof unsized virtual yield"
+                .split_whitespace()
+        {
             stream(word.as_bytes(), edition, &[(word.as_bytes(), Kind::Keyword, None)]);
         }
         for word in [

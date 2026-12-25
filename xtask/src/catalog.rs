@@ -109,10 +109,12 @@ pub(super) fn run(write: bool) -> Result<(), String> {
     );
     for (name, rule) in &rules {
         let groups: Vec<_> = rule.groups.iter().collect();
-        writeln!(generated,
+        writeln!(
+            generated,
             "    Entry {{ name: {name:?}, default: Level::{}, description: {:?}, groups: &{groups:?}, provider: Provider::Clippy }},",
             rule.level, rule.description
-        ).map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
     }
     generated.push_str("];\n");
     generated.push_str(

@@ -19,7 +19,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, wanted: [bool; 2], exports: 
                     .take_while(|q| q.range() != p.range())
                     .find(|q| src(*q) == key)
             {
-                out.add("clippy::duplicate_underscore_argument",format!("`{key}` already exists, having another argument having almost the same name makes code comprehension and documentation more difficult"),other.range());
+                out.add(
+                    "clippy::duplicate_underscore_argument",
+                    format!(
+                        "`{key}` already exists, having another argument having almost the same name makes code comprehension and documentation more difficult"
+                    ),
+                    other.range(),
+                );
             }
         }
     }

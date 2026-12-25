@@ -90,16 +90,20 @@ fn try_from_str(root: Node<'_>, i: Node<'_>, tr: &str, key: &str, out: &mut Outp
         return;
     }
     let span = declared(i);
-    out.add("clippy::try_from_instead_of_from_str", "`TryFrom<str>` could be `FromStr`", span)
-        .replace(
-            UNSPECIFIED,
-            format!(
-                "impl{generics} core::str::FromStr for {key} {{\n    type Err = {};\n\n    fn from_str({}: &str) -> Result<Self, Self::Err> {}\n}}",
-                src(err),
-                src(arg),
-                src(body)
-            ),
-        );
+    out.add(
+        "clippy::try_from_instead_of_from_str",
+        "`TryFrom<str>` could be `FromStr`",
+        span,
+    )
+    .replace(
+        UNSPECIFIED,
+        format!(
+            "impl{generics} core::str::FromStr for {key} {{\n    type Err = {};\n\n    fn from_str({}: &str) -> Result<Self, Self::Err> {}\n}}",
+            src(err),
+            src(arg),
+            src(body)
+        ),
+    );
 }
 fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
     let mut types = i.child_nodes().filter(|n| n.kind() == N::Type);

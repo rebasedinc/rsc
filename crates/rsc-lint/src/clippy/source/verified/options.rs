@@ -177,11 +177,25 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                     && let Some((func, _)) = call.split_once('(')
                     && items(root).any(|m| name(m) == Some(func) && child(m, N::Type).is_none())
                 {
-                    let (hit,pat)=match ty(f,src(r)){
-      Some(t)if t.starts_with("Option<")=>(out.add("clippy::option_map_unit_fn", "called `map(f)` on an `Option` value where `f` is a closure that returns the unit type `()`",v.range()),"Some"),
-      Some(t)if t.starts_with("Result<")=>(out.add("clippy::result_map_unit_fn", "called `map(f)` on a `Result` value where `f` is a closure that returns the unit type `()`",v.range()),"Ok"),
-      _=>continue
-     };
+                    let (hit, pat) = match ty(f, src(r)) {
+                        Some(t) if t.starts_with("Option<") => (
+                            out.add(
+                                "clippy::option_map_unit_fn",
+                                "called `map(f)` on an `Option` value where `f` is a closure that returns the unit type `()`",
+                                v.range(),
+                            ),
+                            "Some",
+                        ),
+                        Some(t) if t.starts_with("Result<") => (
+                            out.add(
+                                "clippy::result_map_unit_fn",
+                                "called `map(f)` on a `Result` value where `f` is a closure that returns the unit type `()`",
+                                v.range(),
+                            ),
+                            "Ok",
+                        ),
+                        _ => continue,
+                    };
                     hit.edit(
                         n.range(),
                         MACHINE,

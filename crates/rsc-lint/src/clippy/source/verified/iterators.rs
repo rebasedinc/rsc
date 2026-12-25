@@ -10,7 +10,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports
                 .iter()
                 .all(|t| items(root).any(|m| src(m).starts_with(&format!("impl std::borrow::Borrow<{t}> for {key}{{"))))
         {
-            out.add("clippy::impl_hash_borrow_with_str_and_bytes", "the semantics of `Borrow<T>` around `Hash` can't be satisfied when both `Borrow<str>` and `Borrow<[u8]>` are implemented",r);
+            out.add(
+                "clippy::impl_hash_borrow_with_str_and_bytes",
+                "the semantics of `Borrow<T>` around `Hash` can't be satisfied when both `Borrow<str>` and `Borrow<[u8]>` are implemented",
+                r,
+            );
         }
         if word(i, "impl")
             && let Some(t) = child(i, N::Type)

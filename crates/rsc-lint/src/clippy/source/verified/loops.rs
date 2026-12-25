@@ -157,7 +157,13 @@ fn for_loop(
                     Some(_) => 47,
                     None => 0,
                 };
-                out.add("clippy::explicit_iter_loop", "it is more concise to loop over references to containers instead of using explicit iteration methods",v.range()).since(since).replace(MACHINE,format!("{prefix}{}",src(base)));
+                out.add(
+                    "clippy::explicit_iter_loop",
+                    "it is more concise to loop over references to containers instead of using explicit iteration methods",
+                    v.range(),
+                )
+                .since(since)
+                .replace(MACHINE, format!("{prefix}{}", src(base)));
             }
         }
         Some("into_iter") => {
@@ -171,7 +177,11 @@ fn for_loop(
             }
         }
         Some("next") if v.method_receiver().is_some_and(|r| iterates(r, typed, exports)) => {
-            out.add("clippy::iter_next_loop", "you are iterating over `Iterator::next()` which is an Option; this will compile but is probably not what you want",v.range());
+            out.add(
+                "clippy::iter_next_loop",
+                "you are iterating over `Iterator::next()` which is an Option; this will compile but is probably not what you want",
+                v.range(),
+            );
         }
         Some("enumerate") if v.method_receiver().is_some_and(|r| iterates(r, typed, exports)) => {
             enumerate(p, v, body, out)

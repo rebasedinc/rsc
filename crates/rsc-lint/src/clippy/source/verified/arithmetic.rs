@@ -93,7 +93,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports
                 && let Some((a, _)) = arg(n).and_then(|x| op(x, "<"))
                 && matches!(ty(f, src(a)), Some("f64" | "f32"))
             {
-                out.add("clippy::neg_cmp_op_on_partial_ord", "the use of negated comparison operators on partially ordered types produces code that is hard to read and refactor, please consider using the `partial_cmp` method instead, to make it clear that the two values could be incomparable",n.range());
+                out.add(
+                    "clippy::neg_cmp_op_on_partial_ord",
+                    "the use of negated comparison operators on partially ordered types produces code that is hard to read and refactor, please consider using the `partial_cmp` method instead, to make it clear that the two values could be incomparable",
+                    n.range(),
+                );
             }
             if n.kind() == N::Binary {
                 arithmetic(f, n, out);

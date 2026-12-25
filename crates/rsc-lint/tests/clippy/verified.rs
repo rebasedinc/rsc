@@ -1102,9 +1102,10 @@ fn block_doc_comments() {
 #[test]
 fn uninlined_arguments() {
     let piece = |text: &str| ["{", text].concat();
-    let source = "fn f(w: &mut W, a: u8, b: &str, s: S) {\n    let _ = write!(w, \"{} and DEBUG\", a, b);\n    println!(\"ZERO ZERO\", a);\n    println!(\"{} {}\", a, s.x);\n    println!(\"{a} {}\", b);\n    let _ = format!(\"{x}\", x = a);\n    assert!(a > 0, \"{}\", a);\n    unimplemented!(\"{}\", a);\n    assert_eq!(a, 1, \"{}\", a);\n}\nimpl S {\n    fn g(&self) -> String {\n        format!(\"{}\", self)\n    }\n}\n"
-        .replace("DEBUG", &piece(":?}"))
-        .replace("ZERO", &piece("0}"));
+    let source =
+        "fn f(w: &mut W, a: u8, b: &str, s: S) {\n    let _ = write!(w, \"{} and DEBUG\", a, b);\n    println!(\"ZERO ZERO\", a);\n    println!(\"{} {}\", a, s.x);\n    println!(\"{a} {}\", b);\n    let _ = format!(\"{x}\", x = a);\n    assert!(a > 0, \"{}\", a);\n    unimplemented!(\"{}\", a);\n    assert_eq!(a, 1, \"{}\", a);\n}\nimpl S {\n    fn g(&self) -> String {\n        format!(\"{}\", self)\n    }\n}\n"
+            .replace("DEBUG", &piece(":?}"))
+            .replace("ZERO", &piece("0}"));
     let fixed = |minor| {
         let tree = crate::parse(source.as_bytes(), Edition::E2021);
         let group = Group::Format {
@@ -1130,8 +1131,9 @@ fn uninlined_arguments() {
         }
         (lines, text)
     };
-    let expected = "fn f(w: &mut W, a: u8, b: &str, s: S) {\n    let _ = write!(w, \"{a} and BDEBUG\");\n    println!(\"{a} {a}\");\n    println!(\"{} {}\", a, s.x);\n    println!(\"{a} {b}\");\n    let _ = format!(\"{a}\");\n    assert!(a > 0, \"{}\", a);\n    unimplemented!(\"{}\", a);\n    assert_eq!(a, 1, \"{a}\");\n}\nimpl S {\n    fn g(&self) -> String {\n        format!(\"{self}\")\n    }\n}\n"
-        .replace("BDEBUG", &piece("b:?}"));
+    let expected =
+        "fn f(w: &mut W, a: u8, b: &str, s: S) {\n    let _ = write!(w, \"{a} and BDEBUG\");\n    println!(\"{a} {a}\");\n    println!(\"{} {}\", a, s.x);\n    println!(\"{a} {b}\");\n    let _ = format!(\"{a}\");\n    assert!(a > 0, \"{}\", a);\n    unimplemented!(\"{}\", a);\n    assert_eq!(a, 1, \"{a}\");\n}\nimpl S {\n    fn g(&self) -> String {\n        format!(\"{self}\")\n    }\n}\n"
+            .replace("BDEBUG", &piece("b:?}"));
     assert_eq!(fixed(u32::MAX), (vec![2, 3, 5, 6, 9, 13], expected));
     assert_eq!(fixed(57).0, Vec::<usize>::new());
 }
@@ -1874,7 +1876,10 @@ fn self_conventions() {
                 "methods with the following characteristics: (`to_*` and `self` type is `Copy`) usually take `self` by value"
                     .to_owned()
             ),
-            ("&self".to_owned(), "methods called `from_*` usually take no `self`".to_owned()),
+            (
+                "&self".to_owned(),
+                "methods called `from_*` usually take no `self`".to_owned()
+            ),
         ]
     );
 }
@@ -1905,9 +1910,10 @@ fn transmute_annotations() {
 #[test]
 fn formatting_borrows() {
     // A placeholder with a format spec comes in pieces: this file holds no format string outside a macro.
-    let source = "fn f(w: &mut W, n: u8, s: &String, v: &[u8]) {\n    let _ = write!(w, \"{} DEBUG POINTER\", &n, &s, &n);\n    println!(\"{x}\", x = &n);\n    println!(\"{}\", &*s);\n    println!(\"{}\", &v[1..]);\n    assert_eq!(n, 1, \"{}\", &n);\n    panic!(\"{}\", &n);\n}\nstruct R {\n    ron: str,\n}\nfn g(r: &R) {\n    let _ = format_args!(\"{}\", &r.ron);\n}\n"
-        .replace("DEBUG", &["{", ":?}"].concat())
-        .replace("POINTER", &["{", ":p}"].concat());
+    let source =
+        "fn f(w: &mut W, n: u8, s: &String, v: &[u8]) {\n    let _ = write!(w, \"{} DEBUG POINTER\", &n, &s, &n);\n    println!(\"{x}\", x = &n);\n    println!(\"{}\", &*s);\n    println!(\"{}\", &v[1..]);\n    assert_eq!(n, 1, \"{}\", &n);\n    panic!(\"{}\", &n);\n}\nstruct R {\n    ron: str,\n}\nfn g(r: &R) {\n    let _ = format_args!(\"{}\", &r.ron);\n}\n"
+            .replace("DEBUG", &["{", ":?}"].concat())
+            .replace("POINTER", &["{", ":p}"].concat());
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let group = Group::Format {
         minor: u32::MAX,

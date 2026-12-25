@@ -317,9 +317,17 @@ fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: 
                 && (path.ends_with("forget") || !(arm || src(def).contains("#[must_use")))
             {
                 let report = if !path.ends_with("forget") {
-                    out.add("clippy::drop_non_drop", "call to `std::mem::drop` with a value that does not implement `Drop`. Dropping such a type only extends its contained lifetimes",n.range())
+                    out.add(
+                        "clippy::drop_non_drop",
+                        "call to `std::mem::drop` with a value that does not implement `Drop`. Dropping such a type only extends its contained lifetimes",
+                        n.range(),
+                    )
                 } else {
-                    out.add("clippy::forget_non_drop", "call to `std::mem::forget` with a value that does not implement `Drop`. Forgetting such a type is the same as dropping it",n.range())
+                    out.add(
+                        "clippy::forget_non_drop",
+                        "call to `std::mem::forget` with a value that does not implement `Drop`. Forgetting such a type is the same as dropping it",
+                        n.range(),
+                    )
                 };
                 report.also(v.range());
             }

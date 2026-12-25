@@ -19,7 +19,8 @@ fn rules(bytes: &'static [u8]) -> Rules<'static> {
 #[test]
 fn conditional_siblings_keep_independent_ranges() {
     let policy = rules(POLICY);
-    let src = br##"#![cfg_attr(any(windows, unix), allow(a), cfg_attr(feature = "x", r#expect /* y */ (b), expect(c, reason = r#"a,b"#)), allow(d),)]
+    let src =
+        br##"#![cfg_attr(any(windows, unix), allow(a), cfg_attr(feature = "x", r#expect /* y */ (b), expect(c, reason = r#"a,b"#)), allow(d),)]
 fn f() {}"##;
     for edition in EDITIONS {
         let tree = parse(src, edition);

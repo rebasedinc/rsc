@@ -58,7 +58,11 @@ pub(super) fn run(
                 && rest.starts_with("/// ")
                 && let Some(end) = rest.find('\n')
             {
-                out.add("clippy::four_forward_slashes", "this item has comments with 4 forward slashes (`////`). These look like doc comments, but they aren't",r.start..r.end+end+2);
+                out.add(
+                    "clippy::four_forward_slashes",
+                    "this item has comments with 4 forward slashes (`////`). These look like doc comments, but they aren't",
+                    r.start..r.end + end + 2,
+                );
             }
         }
     }

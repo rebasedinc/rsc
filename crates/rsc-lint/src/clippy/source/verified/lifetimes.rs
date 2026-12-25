@@ -58,7 +58,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, api: b
                     for (idx, n) in direct.enumerate() {
                         let v = src(n);
                         if order.contains(&v) && order.get(idx) != Some(&v) {
-                            out.add("clippy::mismatching_type_param_order",format!("`{key}` has a similarly named generic type parameter `{v}` in its declaration, but in a different order"),n.range());
+                            out.add(
+                                "clippy::mismatching_type_param_order",
+                                format!(
+                                    "`{key}` has a similarly named generic type parameter `{v}` in its declaration, but in a different order"
+                                ),
+                                n.range(),
+                            );
                         }
                     }
                 }

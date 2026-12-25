@@ -1823,7 +1823,8 @@ fn documentation_paragraph_ends() {
 /// Clippy checks the first paragraph of an exported free item only. A method keeps its long paragraph.
 #[test]
 fn documentation_first_paragraph() {
-    let docs = "/// This paragraph describes how the caller supplies an input value and receives the result after the operation finishes.
+    let docs =
+        "/// This paragraph describes how the caller supplies an input value and receives the result after the operation finishes.
 /// It includes a second sentence to show the cost of keeping unrelated details in the same long opening paragraph.
 /// The remaining text covers error handling for empty inputs and cases in which the caller has to stop.\n";
     let rule = "clippy::too_long_first_doc_paragraph";

@@ -473,7 +473,8 @@ fn tuple_fields_keep_their_indices() {
 /// The empty impl uses the width of the emitted predicate. Counting an omitted binder changed the second pass.
 #[test]
 fn empty_impl_measures_the_printed_where_clause() {
-    let source = b"impl<F> Holder<F> where F: for<> Fn(ApplicationResponseWithDeserializedPayloadAndTransportMetadata) + Send {}";
+    let source =
+        b"impl<F> Holder<F> where F: for<> Fn(ApplicationResponseWithDeserializedPayloadAndTransportMetadata) + Send {}";
     let expected =
         b"impl<F> Holder<F> where F: Fn(ApplicationResponseWithDeserializedPayloadAndTransportMetadata) + Send {}\n";
     for style in STYLES {
@@ -516,7 +517,8 @@ impl<A> Send for B<A> where A: Send // a
 #[test]
 fn where_clause_ends_at_its_owner() {
     let source = b"trait A{fn foo<T>(&self) where T:X;}fn f<T>(v:T) where T: Copy+Clone {}";
-    let expected = b"trait A {\n    fn foo<T>(&self)\n    where\n        T: X;\n}\nfn f<T>(v: T)\nwhere\n    T: Copy + Clone,\n{\n}\n";
+    let expected =
+        b"trait A {\n    fn foo<T>(&self)\n    where\n        T: X;\n}\nfn f<T>(v: T)\nwhere\n    T: Copy + Clone,\n{\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
         check(
@@ -617,7 +619,8 @@ fn deep_nesting_keeps_the_source() {
 /// A row past the line limit after a brace macro or a skipped item made the formatter decline the complete file.
 #[test]
 fn keep_an_item_without_a_layout_and_format_the_others() {
-    let source = b"cfg_rt! { mod budget; pub use budget::consume_budget; mod unconstrained; pub use unconstrained::{unconstrained, Unconstrained}; } // budget
+    let source =
+        b"cfg_rt! { mod budget; pub use budget::consume_budget; mod unconstrained; pub use unconstrained::{unconstrained, Unconstrained}; } // budget
 #[rustfmt::skip] const T: [u8; 26] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]; // table
 fn f() { let x = 1; g(x) }
 ";
@@ -645,7 +648,8 @@ fn align_a_comment_group_after_wide_text() {
 /// A space before a method made the first pass keep the chain on one row and the second pass split it.
 #[test]
 fn format_a_changed_output_until_it_is_stable() {
-    let source = b"mod tests { fn sum() { assert_eq!( r.clone().sum::<u64>(), r.map(IggyByteSize::from) .sum::<IggyByteSize>() .as_bytes_u64() ); } }";
+    let source =
+        b"mod tests { fn sum() { assert_eq!( r.clone().sum::<u64>(), r.map(IggyByteSize::from) .sum::<IggyByteSize>() .as_bytes_u64() ); } }";
     let expected = b"mod tests {
     fn sum() {
         assert_eq!(
@@ -687,8 +691,10 @@ fn skipped_item_retains_its_body() {
 /// Only a formatter directive protects an item. Documentation and helper attributes can also contain the word skip.
 #[test]
 fn skip_uses_the_attribute_path() {
-    let source = b"/// This skips duplicates.\n#[doc = \"skip me\"]\n#[cfg_attr(feature = \"skip\", doc = \"rustfmt::skip\")]\nfn a( ){}\n#[rustfmt /* quiet */ :: skip]\nfn b( ){}\n#[cfg_attr(any(test, doctest), rustfmt::skip)]\nfn c( ){}\n#[serde(skip)]\nstruct Field;";
-    let expected = b"/// This skips duplicates.\n#[doc = \"skip me\"]\n#[cfg_attr(feature = \"skip\", doc = \"rustfmt::skip\")]\nfn a() {}\n#[rustfmt /* quiet */ :: skip]\nfn b( ){}\n#[cfg_attr(any(test, doctest), rustfmt::skip)]\nfn c( ){}\n#[serde(skip)]\nstruct Field;\n";
+    let source =
+        b"/// This skips duplicates.\n#[doc = \"skip me\"]\n#[cfg_attr(feature = \"skip\", doc = \"rustfmt::skip\")]\nfn a( ){}\n#[rustfmt /* quiet */ :: skip]\nfn b( ){}\n#[cfg_attr(any(test, doctest), rustfmt::skip)]\nfn c( ){}\n#[serde(skip)]\nstruct Field;";
+    let expected =
+        b"/// This skips duplicates.\n#[doc = \"skip me\"]\n#[cfg_attr(feature = \"skip\", doc = \"rustfmt::skip\")]\nfn a() {}\n#[rustfmt /* quiet */ :: skip]\nfn b( ){}\n#[cfg_attr(any(test, doctest), rustfmt::skip)]\nfn c( ){}\n#[serde(skip)]\nstruct Field;\n";
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
     }
@@ -698,8 +704,10 @@ fn skip_uses_the_attribute_path() {
 #[test]
 fn conditional_skip_uses_its_own_argument_group() {
     let file = b"#![cfg_attr(a, rustfmt::skip)]\nfn a( ){}\nfn b( ){}\n";
-    let source = b"#[cfg_attr(a, cfg_attr(b, rustfmt::skip))]\nfn first( ){}\n#[cfg_attr(a, rustfmt::skip, allow(dead_code))]\nfn second( ){}\n";
-    let expected = b"#[cfg_attr(a, cfg_attr(b, rustfmt::skip))]\nfn first( ){}\n#[cfg_attr(a, rustfmt::skip, allow(dead_code))]\nfn second() {}\n";
+    let source =
+        b"#[cfg_attr(a, cfg_attr(b, rustfmt::skip))]\nfn first( ){}\n#[cfg_attr(a, rustfmt::skip, allow(dead_code))]\nfn second( ){}\n";
+    let expected =
+        b"#[cfg_attr(a, cfg_attr(b, rustfmt::skip))]\nfn first( ){}\n#[cfg_attr(a, rustfmt::skip, allow(dead_code))]\nfn second() {}\n";
     for style in STYLES {
         check(file, file, Edition::E2024, style);
         check(source, expected, Edition::E2024, style);
@@ -775,9 +783,12 @@ fn script_frontmatter_preserves_the_manifest() {
 /// A statement or field keeps its trailing comment. The final field needs its comma before the comment.
 #[test]
 fn comments_stay_with_their_code() {
-    let source = b"fn f(){ // body\n let a=1; // one\n // separate\n call(a /* left */ + 2); /* end */\n if a>0{} // empty\n}\nstruct A{first:u8, // first\n last:u8 // last\n}\n";
-    let legacy = b"fn f() {\n    // body\n    let a = 1; // one\n               // separate\n    call(a /* left */ + 2); /* end */\n    if a > 0 {} // empty\n}\nstruct A {\n    first: u8, // first\n    last: u8,  // last\n}\n";
-    let current = b"fn f() {\n    // body\n    let a = 1; // one\n    // separate\n    call(a /* left */ + 2); /* end */\n    if a > 0 {} // empty\n}\nstruct A {\n    first: u8, // first\n    last: u8,  // last\n}\n";
+    let source =
+        b"fn f(){ // body\n let a=1; // one\n // separate\n call(a /* left */ + 2); /* end */\n if a>0{} // empty\n}\nstruct A{first:u8, // first\n last:u8 // last\n}\n";
+    let legacy =
+        b"fn f() {\n    // body\n    let a = 1; // one\n               // separate\n    call(a /* left */ + 2); /* end */\n    if a > 0 {} // empty\n}\nstruct A {\n    first: u8, // first\n    last: u8,  // last\n}\n";
+    let current =
+        b"fn f() {\n    // body\n    let a = 1; // one\n    // separate\n    call(a /* left */ + 2); /* end */\n    if a > 0 {} // empty\n}\nstruct A {\n    first: u8, // first\n    last: u8,  // last\n}\n";
     check(source, legacy, Edition::E2024, StyleEdition::E2021);
     check(source, current, Edition::E2024, StyleEdition::E2024);
 }
@@ -863,10 +874,17 @@ fn import_sort_keeps_trailing_comments() {
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
     }
-    let source = b"#[cfg(any(unix,test))]\nuse z::{lower,Upper}; // test input\n#[allow(unused_imports)]\npub use a::{Item,Zed};\n";
+    let source =
+        b"#[cfg(any(unix,test))]\nuse z::{lower,Upper}; // test input\n#[allow(unused_imports)]\npub use a::{Item,Zed};\n";
     for (style, expected) in [
-        (StyleEdition::E2021, b"#[allow(unused_imports)]\npub use a::{Item, Zed};\n#[cfg(any(unix, test))]\nuse z::{lower, Upper}; // test input\n"),
-        (StyleEdition::E2024, b"#[allow(unused_imports)]\npub use a::{Item, Zed};\n#[cfg(any(unix, test))]\nuse z::{Upper, lower}; // test input\n"),
+        (
+            StyleEdition::E2021,
+            b"#[allow(unused_imports)]\npub use a::{Item, Zed};\n#[cfg(any(unix, test))]\nuse z::{lower, Upper}; // test input\n",
+        ),
+        (
+            StyleEdition::E2024,
+            b"#[allow(unused_imports)]\npub use a::{Item, Zed};\n#[cfg(any(unix, test))]\nuse z::{Upper, lower}; // test input\n",
+        ),
     ] {
         check(source, expected, Edition::E2021, style);
     }
@@ -888,7 +906,8 @@ fn first_body_comment_keeps_its_context() {
 fn comments_in_argument_lists() {
     let source =
         b"fn f(){call( /* prefix */ a );call(a /* left */, /* right */ b);call(a, // which\n b);call(a // final\n);}";
-    let expected = b"fn f() {\n    call(/* prefix */ a);\n    call(a /* left */, /* right */ b);\n    call(\n        a, // which\n        b,\n    );\n    call(\n        a, // final\n    );\n}\n";
+    let expected =
+        b"fn f() {\n    call(/* prefix */ a);\n    call(a /* left */, /* right */ b);\n    call(\n        a, // which\n        b,\n    );\n    call(\n        a, // final\n    );\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
     }
@@ -898,7 +917,8 @@ fn comments_in_argument_lists() {
 #[test]
 fn final_comment_uses_the_grammar_of_its_list() {
     let source = b"fn f(){call(a, // why\n b /* last */);let s=R{a:v, // field\n// note\n..base()};}";
-    let expected = b"fn f() {\n    call(\n        a, // why\n        b, /* last */\n    );\n    let s = R {\n        a: v, // field\n        // note\n        ..base()\n    };\n}\n";
+    let expected =
+        b"fn f() {\n    call(\n        a, // why\n        b, /* last */\n    );\n    let s = R {\n        a: v, // field\n        // note\n        ..base()\n    };\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
     }
@@ -909,7 +929,8 @@ fn final_comment_uses_the_grammar_of_its_list() {
 fn trailing_comment_groups_follow_their_element() {
     let source =
         b"struct S{a:bool // first\n // more\n}\nfn f(){call(a, // middle\n // next\n b // last\n // more\n);}";
-    let expected = b"struct S {\n    a: bool, // first\n             // more\n}\nfn f() {\n    call(\n        a, // middle\n        // next\n        b, // last\n          // more\n    );\n}\n";
+    let expected =
+        b"struct S {\n    a: bool, // first\n             // more\n}\nfn f() {\n    call(\n        a, // middle\n        // next\n        b, // last\n          // more\n    );\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
     }
@@ -1364,8 +1385,10 @@ fn a_final_arm_preserves_comment_placement() {
 /// A single method can exceed the chain width. Breaking inside its argument wastes space on the next line.
 #[test]
 fn nested_method_uses_the_available_argument_line() {
-    let source = b"fn draw(){sink.push_command(encoder.prepare(renderer.render_frame(current_view, previous_frame_descriptor)));}\n";
-    let expected = b"fn draw() {\n    sink.push_command(\n        encoder.prepare(renderer.render_frame(current_view, previous_frame_descriptor)),\n    );\n}\n";
+    let source =
+        b"fn draw(){sink.push_command(encoder.prepare(renderer.render_frame(current_view, previous_frame_descriptor)));}\n";
+    let expected =
+        b"fn draw() {\n    sink.push_command(\n        encoder.prepare(renderer.render_frame(current_view, previous_frame_descriptor)),\n    );\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
     }
@@ -1401,8 +1424,10 @@ let (sources,failed_sources)=source::init(sources_config.clone(),&iggy_clients.p
 /// The comma follows the last argument line. Charging it only to the receiver lets the method exceed 100 columns.
 #[test]
 fn nested_method_reserves_the_argument_comma() {
-    let source = b"fn draw(){sink.push_command(encoder.prepare(renderer.render_frame(current_view, previous_frame_and_scene_view_descriptors)));}\n";
-    let expected = b"fn draw() {\n    sink.push_command(\n        encoder.prepare(\n            renderer.render_frame(current_view, previous_frame_and_scene_view_descriptors),\n        ),\n    );\n}\n";
+    let source =
+        b"fn draw(){sink.push_command(encoder.prepare(renderer.render_frame(current_view, previous_frame_and_scene_view_descriptors)));}\n";
+    let expected =
+        b"fn draw() {\n    sink.push_command(\n        encoder.prepare(\n            renderer.render_frame(current_view, previous_frame_and_scene_view_descriptors),\n        ),\n    );\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
     }
@@ -1411,8 +1436,10 @@ fn nested_method_reserves_the_argument_comma() {
 /// Three long arguments can break inside a nested method. Moving the outer argument hides that break.
 #[test]
 fn nested_method_wraps_its_own_arguments() {
-    let source = b"fn draw(){sink.push_command(encoder.prepare(renderer.render_frame(current_view, previous_view, frame_descriptor)));}\n";
-    let expected = b"fn draw() {\n    sink.push_command(encoder.prepare(renderer.render_frame(\n        current_view,\n        previous_view,\n        frame_descriptor,\n    )));\n}\n";
+    let source =
+        b"fn draw(){sink.push_command(encoder.prepare(renderer.render_frame(current_view, previous_view, frame_descriptor)));}\n";
+    let expected =
+        b"fn draw() {\n    sink.push_command(encoder.prepare(renderer.render_frame(\n        current_view,\n        previous_view,\n        frame_descriptor,\n    )));\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
     }
@@ -1588,7 +1615,8 @@ fn an_overwide_macro_row_keeps_the_call_around_it() {
 fn braced_macro_items_keep_their_literal_spelling() {
     let source =
         b"mod m{\n  report! {\n    key,\n    r\"first\n  inside  \nend\",\n    nested(aa+-bb),\n  }\n  empty! {  }\n}";
-    let expected = b"mod m {\n    report! {\n      key,\n      r\"first\n  inside  \nend\",\n      nested(aa+-bb),\n    }\n    empty! {}\n}\n";
+    let expected =
+        b"mod m {\n    report! {\n      key,\n      r\"first\n  inside  \nend\",\n      nested(aa+-bb),\n    }\n    empty! {}\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
     }
@@ -1658,7 +1686,8 @@ fn let_conditions_and_range_endpoints_keep_their_scope() {
 /// A where bound drops an empty lifetime list. Dropping a named lifetime or a comment changes the source contract.
 #[test]
 fn where_trait_binders_keep_lifetimes_and_comments() {
-    let source = b"fn run<F,G,H>(f:F,g:G,h:H) where F: Send + for< > FnMut(&i32), G: for<'a> Fn(&'a str), H: for</*keep*/> Fn() {}";
+    let source =
+        b"fn run<F,G,H>(f:F,g:G,h:H) where F: Send + for< > FnMut(&i32), G: for<'a> Fn(&'a str), H: for</*keep*/> Fn() {}";
     let expected = b"fn run<F, G, H>(f: F, g: G, h: H)
 where
     F: Send + FnMut(&i32),
@@ -2112,7 +2141,8 @@ fn two_closures_share_the_list_limit() {
 /// A statement semicolon prevents that change and moves the whole call below its binding.
 #[test]
 fn method_break_depends_on_closure_tail() {
-    let source = b"fn f(){let segment_size=segment_size.map_or(very_long_module::DEFAULT_SEGMENT_SIZE,|segment_size|{segment_size.as_bytes_u64()});
+    let source =
+        b"fn f(){let segment_size=segment_size.map_or(very_long_module::DEFAULT_SEGMENT_SIZE,|segment_size|{segment_size.as_bytes_u64()});
 let segment_size=segment_size.map_or(very_long_module::DEFAULT_SEGMENT_SIZE,|segment_size|{segment_size.as_bytes_u64();});}";
     let expected = b"fn f() {
     let segment_size = segment_size
@@ -3303,7 +3333,8 @@ body
 /// A callback can wrap inside the final method. Measuring its parameters on the receiver line split earlier methods.
 #[test]
 fn nested_callback_can_break_before_its_parameters() {
-    let source = br##"fn f(){if condition{if condition{if condition{button.icon_size(IconSize::Small).on_click(cx.listener(move |picker, _, window, cx| { picker.delegate.remove_worktree_from_window(&worktree_path,window,cx); }))}}}}
+    let source =
+        br##"fn f(){if condition{if condition{if condition{button.icon_size(IconSize::Small).on_click(cx.listener(move |picker, _, window, cx| { picker.delegate.remove_worktree_from_window(&worktree_path,window,cx); }))}}}}
 "##;
     let expected = br##"fn f() {
     if condition {
@@ -3330,7 +3361,8 @@ fn nested_callback_can_break_before_its_parameters() {
 /// The layout has 103 columns. Keeping the source left the statement unformatted.
 #[test]
 fn an_overflowing_method_takes_its_own_line() {
-    let source = br##"fn f(){picker.delegate.remove_worktree_from_window_with_pending_changes_and_save_the_current_workspace_configuration(&path,window,cx); next( );}
+    let source =
+        br##"fn f(){picker.delegate.remove_worktree_from_window_with_pending_changes_and_save_the_current_workspace_configuration(&path,window,cx); next( );}
 "##;
     let expected = br##"fn f() {
     picker
@@ -3396,7 +3428,8 @@ fn long_string_initializers_keep_the_style_margin() {
 /// Both native styles format the list, because that layout has fewer columns past the limit.
 #[test]
 fn a_free_call_formats_around_an_overlong_literal() {
-    let source = br##"fn f(){let x=fetch(1,"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",2);next( );}
+    let source =
+        br##"fn f(){let x=fetch(1,"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",2);next( );}
 "##;
     let expected = br##"fn f() {
     let x = fetch(
@@ -3613,7 +3646,8 @@ Ok(Payload::Json(simd_json::to_owned_value(&mut payload).map_err(|error|{report(
 /// A path in a closure can fit when its method moves. A second pass used to put braces around the path.
 #[test]
 fn nested_error_path_stays_on_the_method_line() {
-    let source = b"fn decode() { Record { field: Handle::Index(encoded_payload_from_transport.map_err(|_| Error::InvalidJsonPayload)?) } }\n";
+    let source =
+        b"fn decode() { Record { field: Handle::Index(encoded_payload_from_transport.map_err(|_| Error::InvalidJsonPayload)?) } }\n";
     let expected = b"fn decode() {
     Record {
         field: Handle::Index(
@@ -3684,7 +3718,8 @@ return Err(Request::invalid_params().data("the URL must use HTTPS and include a 
 /// A negated multiline call keeps the next dot at its own indentation. The prefix used to hide the call.
 #[test]
 fn negated_multiline_receivers_align_the_next_method() {
-    let source = b"fn inspect(){ (!applicable_capabilities.any(|capabilities| { report(capabilities); capabilities.is_enabled() })).then_some(PrepareRenameResponse::OnlyUnpreparedRenameSupported) }\n";
+    let source =
+        b"fn inspect(){ (!applicable_capabilities.any(|capabilities| { report(capabilities); capabilities.is_enabled() })).then_some(PrepareRenameResponse::OnlyUnpreparedRenameSupported) }\n";
     let expected = b"fn inspect() {
     (!applicable_capabilities.any(|capabilities| {
         report(capabilities);
@@ -5499,7 +5534,8 @@ fn a_record_keeps_joint_field_punctuation() {
 /// A grouped callback kept all its bounds on the result line. The two styles indent the group differently.
 #[test]
 fn a_grouped_callback_splits_its_bounds_inside_the_parentheses() {
-    let source = br"fn visitors()->(impl Fn(AlphabeticalTraversal, Box<dyn TreeSink<AlphabeticalTraversal>>) -> BoxFuture<'static,Result<Box<dyn Sealed>,Status>> + Send + Sync + 'static) {todo!()}
+    let source =
+        br"fn visitors()->(impl Fn(AlphabeticalTraversal, Box<dyn TreeSink<AlphabeticalTraversal>>) -> BoxFuture<'static,Result<Box<dyn Sealed>,Status>> + Send + Sync + 'static) {todo!()}
 ";
     let legacy = br"fn visitors() -> (impl Fn(
     AlphabeticalTraversal,
@@ -5530,7 +5566,8 @@ fn a_grouped_callback_splits_its_bounds_inside_the_parentheses() {
 /// A long capture list can break after its opening angle bracket. An unsplit list exceeded the line limit.
 #[test]
 fn precise_captures_split_within_the_bound() {
-    let source = br##"fn collect<'first_collection,'second_collection,FirstCollection,SecondCollection,ThirdCollection,LastCollection>()->impl use<'first_collection,'second_collection,FirstCollection,SecondCollection,ThirdCollection,LastCollection>+Sized {()}
+    let source =
+        br##"fn collect<'first_collection,'second_collection,FirstCollection,SecondCollection,ThirdCollection,LastCollection>()->impl use<'first_collection,'second_collection,FirstCollection,SecondCollection,ThirdCollection,LastCollection>+Sized {()}
 fn empty()->impl Sized+use<>{()}
 "##;
     let expected = br##"fn collect<
@@ -5929,7 +5966,8 @@ fn tuple_argument_with_closure() {
 /// A type alias can fill the first line before its other bounds. Reserving a comma split the arguments too early.
 #[test]
 fn alias_keeps_a_full_first_bound() {
-    let source = b"type ResultsV2 = dyn Iterator<Item = ApplicationResponseWithDeserializedPayloadAndTransportMetadata> + Send + Sync;";
+    let source =
+        b"type ResultsV2 = dyn Iterator<Item = ApplicationResponseWithDeserializedPayloadAndTransportMetadata> + Send + Sync;";
     let expected =
         b"type ResultsV2 = dyn Iterator<Item = ApplicationResponseWithDeserializedPayloadAndTransportMetadata>
     + Send
@@ -5943,7 +5981,8 @@ fn alias_keeps_a_full_first_bound() {
 /// A callable result wraps inside the first bound. Aligning its arguments with later bounds lost one indentation level.
 #[test]
 fn callable_result_indents_the_first_bound() {
-    let source = b"type Callback = Box<dyn FnMut() -> Response<Reply = ApplicationReply, Error = ApplicationTransportErrorWithContextAndRetryDetails> + Send + Sync>;";
+    let source =
+        b"type Callback = Box<dyn FnMut() -> Response<Reply = ApplicationReply, Error = ApplicationTransportErrorWithContextAndRetryDetails> + Send + Sync>;";
     let expected = b"type Callback = Box<
     dyn FnMut() -> Response<
             Reply = ApplicationReply,
@@ -7401,7 +7440,8 @@ fn comments_inside_grouping_parentheses() {
 #[test]
 fn macro_docs_keep_their_spelling_and_argument() {
     let source = b"fn f(){m!(/// doc  \n A,    B,);m!(// note  \n A,    B,);}";
-    let expected = b"fn f() {\n    m!(\n        /// doc  \n        A,\n        B,\n    );\n    m!(\n        // note\n        A, B,\n    );\n}\n";
+    let expected =
+        b"fn f() {\n    m!(\n        /// doc  \n        A,\n        B,\n    );\n    m!(\n        // note\n        A, B,\n    );\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
     }
@@ -9254,7 +9294,8 @@ fn width(max: usize, heuristics: Heuristics) -> Options {
 fn row_widths_follow_max_width_and_heuristics() {
     let flat =
         b"fn f() {\n    let value = compute(first_argument_value, second_argument_value, third_argument_value);\n}\n";
-    let vertical = b"fn f() {\n    let value = compute(\n        first_argument_value,\n        second_argument_value,\n        third_argument_value,\n    );\n}\n";
+    let vertical =
+        b"fn f() {\n    let value = compute(\n        first_argument_value,\n        second_argument_value,\n        third_argument_value,\n    );\n}\n";
     check_options(flat, flat, width(120, Heuristics::Default));
     check_options(vertical, flat, width(100, Heuristics::Max));
     check_options(vertical, flat, width(100, Heuristics::Off));
@@ -9382,8 +9423,10 @@ fn tab_spaces_sets_each_indentation() {
 /// ends behind `comment_width`. Its documentation names no effect without `wrap_comments`. The targets come from it.
 #[test]
 fn comment_width_moves_a_comment_behind_the_last_statement() {
-    let same = b"fn f() {\n    function_with_a_long_name(first_argument_of_the_call, second_argument_of_it, another); // comment\n}\n";
-    let own = b"fn f() {\n    function_with_a_long_name(first_argument_of_the_call, second_argument_of_it, another);\n    // comment\n}\n";
+    let same =
+        b"fn f() {\n    function_with_a_long_name(first_argument_of_the_call, second_argument_of_it, another); // comment\n}\n";
+    let own =
+        b"fn f() {\n    function_with_a_long_name(first_argument_of_the_call, second_argument_of_it, another);\n    // comment\n}\n";
     for (comment_width, style_edition, expected) in [
         (80, StyleEdition::E2021, own.as_slice()),
         (100, StyleEdition::E2021, same.as_slice()),
@@ -9732,8 +9775,10 @@ fn match_block_trailing_comma_follows_each_block() {
 /// comes from pinned rustfmt. The layout of the default would change each long list of such a project.
 #[test]
 fn derive_lists_have_the_layout_of_attributes_without_merge_derives() {
-    let source = b"#[derive(Clone, Copy)]\n#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]\nstruct S;\n";
-    let expected = b"#[derive(Clone, Copy)]\n#[derive(\n    ::std::clone::Clone,\n    ::std::cmp::PartialEq,\n    ::std::default::Default,\n    ::std::fmt::Debug\n)]\nstruct S;\n";
+    let source =
+        b"#[derive(Clone, Copy)]\n#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]\nstruct S;\n";
+    let expected =
+        b"#[derive(Clone, Copy)]\n#[derive(\n    ::std::clone::Clone,\n    ::std::cmp::PartialEq,\n    ::std::default::Default,\n    ::std::fmt::Debug\n)]\nstruct S;\n";
     let options = Options {
         merge_derives: false,
         ..Options::new(StyleEdition::E2024)
@@ -9871,8 +9916,10 @@ fn macro_chains_break_behind_a_try() {
         );
         check_options(joint.as_bytes(), target.as_bytes(), Options::new(StyleEdition::E2024));
     }
-    let spaced = b"fn f(&self) -> Result<()> {\n    debug_assert!(self.index(drc_ref(&gc_ref))? .is_in_over_approximated_stack_roots(), \"roots\");\n    Ok(())\n}\n";
-    let target = b"fn f(&self) -> Result<()> {\n    debug_assert!(\n        self.index(drc_ref(&gc_ref))?\n            .is_in_over_approximated_stack_roots(),\n        \"roots\"\n    );\n    Ok(())\n}\n";
+    let spaced =
+        b"fn f(&self) -> Result<()> {\n    debug_assert!(self.index(drc_ref(&gc_ref))? .is_in_over_approximated_stack_roots(), \"roots\");\n    Ok(())\n}\n";
+    let target =
+        b"fn f(&self) -> Result<()> {\n    debug_assert!(\n        self.index(drc_ref(&gc_ref))?\n            .is_in_over_approximated_stack_roots(),\n        \"roots\"\n    );\n    Ok(())\n}\n";
     check_options(spaced, target, Options::new(StyleEdition::E2024));
 }
 
@@ -9924,7 +9971,8 @@ fn f3() {
     })
 }
 "##;
-    let joined = br##"fn f1() { let records = (fs::read_dir(scratch.dir.join("store/results-v13")) .into_iter() .flatten()) .count(); (solution .records() .chunk_by(|a, b| a.candidate().name == b.candidate().name)) .any(|run| { let name = names.text(run[0].candidate().name); run.len() > 1 && addition.names.iter().any(|added| added == name) }) } fn f2() { for set in sets.into_iter().filter(|_| !self.root.deps) { (self.cases( draft, set, edition, (&mut crates, &mut replaced, &mut errors), &mut skipped, )) .await?; } } fn f3() { for target in &policy.targets { let mut facts = (*cx .get::<toolchain::Target>(&(selection.clone(), target.clone(), None)) .await?) .clone(); } Runtime::new().unwrap().run(async |runtime| { let mut engine = engine(runtime, store, dist); (*engine .get::<Sysroot>(runtime, &keyed(store, components.to_vec())) .await .unwrap()) .clone() }) } 
+    let joined =
+        br##"fn f1() { let records = (fs::read_dir(scratch.dir.join("store/results-v13")) .into_iter() .flatten()) .count(); (solution .records() .chunk_by(|a, b| a.candidate().name == b.candidate().name)) .any(|run| { let name = names.text(run[0].candidate().name); run.len() > 1 && addition.names.iter().any(|added| added == name) }) } fn f2() { for set in sets.into_iter().filter(|_| !self.root.deps) { (self.cases( draft, set, edition, (&mut crates, &mut replaced, &mut errors), &mut skipped, )) .await?; } } fn f3() { for target in &policy.targets { let mut facts = (*cx .get::<toolchain::Target>(&(selection.clone(), target.clone(), None)) .await?) .clone(); } Runtime::new().unwrap().run(async |runtime| { let mut engine = engine(runtime, store, dist); (*engine .get::<Sysroot>(runtime, &keyed(store, components.to_vec())) .await .unwrap()) .clone() }) } 
 "##;
     check_options(target, target, Options::new(StyleEdition::E2024));
     check_options(joined, target, Options::new(StyleEdition::E2024));
@@ -9951,7 +9999,8 @@ fn a_guard_that_takes_more_rows_starts_below_its_pattern() {
     };
 }
 "##;
-    let wide_joined = br##"fn f() { let entries = match std::fs::read_dir(dir) { Ok(entries) => entries, Err(error) if matches!( error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory ) => { return Ok(false); } Err(error) => return Err(error), }; } 
+    let wide_joined =
+        br##"fn f() { let entries = match std::fs::read_dir(dir) { Ok(entries) => entries, Err(error) if matches!( error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory ) => { return Ok(false); } Err(error) => return Err(error), }; } 
 "##;
     check_options(wide, wide, width(120, Heuristics::Default));
     check_options(wide_joined, wide, width(120, Heuristics::Default));
@@ -9991,7 +10040,8 @@ fn h() {
     }
 }
 "##;
-    let tall_joined = br##"fn g() { match file { Some(file) if file .candidates .iter() .all(|v| !patch.accepts(requirement, Some(&v.version))) => { "the version requirement excludes the replacement" } Ok(current) if previous .and_then(|r| r.split_once('\n')) .is_some_and(|(_, n)| n == current) => {} Err(error) if error.kind() == ErrorKind::NotFound && match results.metadata() { Ok(file) => file.len() == 0, Err(error) if error.kind() == ErrorKind::NotFound => true, Err(error) => return Err(named(&results)(error)), } => { write(&identity_path, &fingerprint)? } Ok(x) if x => {} } } fn h() { match self { Segment::Symbolic(s, w) => write!(f, "{s}:{w}"), Segment::Constant(c, w) if w % 4 == 0 => { write!(f, "0x{c:0>nibbles$x}", nibbles = w / 4) } } } 
+    let tall_joined =
+        br##"fn g() { match file { Some(file) if file .candidates .iter() .all(|v| !patch.accepts(requirement, Some(&v.version))) => { "the version requirement excludes the replacement" } Ok(current) if previous .and_then(|r| r.split_once('\n')) .is_some_and(|(_, n)| n == current) => {} Err(error) if error.kind() == ErrorKind::NotFound && match results.metadata() { Ok(file) => file.len() == 0, Err(error) if error.kind() == ErrorKind::NotFound => true, Err(error) => return Err(named(&results)(error)), } => { write(&identity_path, &fingerprint)? } Ok(x) if x => {} } } fn h() { match self { Segment::Symbolic(s, w) => write!(f, "{s}:{w}"), Segment::Constant(c, w) if w % 4 == 0 => { write!(f, "0x{c:0>nibbles$x}", nibbles = w / 4) } } } 
 "##;
     check_options(tall, tall, Options::new(StyleEdition::E2024));
     check_options(tall_joined, tall, Options::new(StyleEdition::E2024));
@@ -10003,7 +10053,8 @@ fn h() {
 /// The targets are the pinned rustfmt output at 100 and 120 columns for the joined spelling.
 #[test]
 fn a_condition_with_a_one_row_block_stays_on_one_row() {
-    let joined = br##"fn f() { if !whole || flags & !(CLOCK | ENTROPY | UNVERIFIED | UNSAMPLED | places) != 0 || !each(events, |_, _| {}) { return 2; } if dirfd >= 0 && result == 0 && (path.is_null() || unsafe { *path == 0 }) { descriptor_metadata(dirfd, open, (buffer, at), result); } if reads && let Some(mapped) = unsafe { self.serve(object) } { let other = 1; } } 
+    let joined =
+        br##"fn f() { if !whole || flags & !(CLOCK | ENTROPY | UNVERIFIED | UNSAMPLED | places) != 0 || !each(events, |_, _| {}) { return 2; } if dirfd >= 0 && result == 0 && (path.is_null() || unsafe { *path == 0 }) { descriptor_metadata(dirfd, open, (buffer, at), result); } if reads && let Some(mapped) = unsafe { self.serve(object) } { let other = 1; } } 
 "##;
     let target = br##"fn f() {
     if !whole
@@ -10072,7 +10123,8 @@ fn a_value_that_stays_vertical_keeps_its_binding_row() {
     .unwrap_err();
 }
 "##;
-    let joined = br##"async fn f() { let (slot, copy, (captured, linked)) = copied( runtime, session, (root, &store, DraftSources::default()), move |copy, real, sources| { for file in &captured { write_copy((copy, real), &saved, &file.relative, file.bytes.as_deref())?; } Ok((captured, sources.linked)) }, ) .await?; let defaults = [ "/Applications/Xcode.app/Contents/Developer", "/Library/Developer/CommandLineTools", ] .map(PathBuf::from); let relative = run( context, &spec("sh", &[]), &context.tokens().acquire().await.unwrap(), std::future::pending(), |_| {}, ) .await .unwrap_err(); } 
+    let joined =
+        br##"async fn f() { let (slot, copy, (captured, linked)) = copied( runtime, session, (root, &store, DraftSources::default()), move |copy, real, sources| { for file in &captured { write_copy((copy, real), &saved, &file.relative, file.bytes.as_deref())?; } Ok((captured, sources.linked)) }, ) .await?; let defaults = [ "/Applications/Xcode.app/Contents/Developer", "/Library/Developer/CommandLineTools", ] .map(PathBuf::from); let relative = run( context, &spec("sh", &[]), &context.tokens().acquire().await.unwrap(), std::future::pending(), |_| {}, ) .await .unwrap_err(); } 
 "##;
     check_options(target, target, width(120, Heuristics::Default));
     check_options(joined, target, width(120, Heuristics::Default));
@@ -10107,7 +10159,8 @@ fn a_binary_closure_body_takes_one_row_or_braces() {
     };
 }
 "##;
-    let joined = br##"fn string(text: Option<&str>) -> String { let printable = |text: &&str| { text.len() <= TEXT && text .bytes() .all(|byte| byte == b' ' || byte.is_ascii_graphic()) }; for (at, unit) in units.iter().enumerate() { let tested = |item: &ci::Item| { item.obligation == "test" && item.unit.as_ref().is_some_and(|of| of.id == unit.unit) }; } let held = |name: &String| { advisory.is_some() || locks .iter() .any(|(_, lock)| crate::resolve::holds(lock, name)) }; let names = |(holder, _, at): (u32, String, PathBuf)| { holder == process && fs::canonicalize(at).is_ok_and(|at| at == dir) }; } 
+    let joined =
+        br##"fn string(text: Option<&str>) -> String { let printable = |text: &&str| { text.len() <= TEXT && text .bytes() .all(|byte| byte == b' ' || byte.is_ascii_graphic()) }; for (at, unit) in units.iter().enumerate() { let tested = |item: &ci::Item| { item.obligation == "test" && item.unit.as_ref().is_some_and(|of| of.id == unit.unit) }; } let held = |name: &String| { advisory.is_some() || locks .iter() .any(|(_, lock)| crate::resolve::holds(lock, name)) }; let names = |(holder, _, at): (u32, String, PathBuf)| { holder == process && fs::canonicalize(at).is_ok_and(|at| at == dir) }; } 
 "##;
     check_options(target, target, Options::new(StyleEdition::E2024));
     check_options(joined, target, Options::new(StyleEdition::E2024));
@@ -10123,7 +10176,8 @@ fn a_binary_closure_body_takes_one_row_or_braces() {
         |(holder, _, at): (u32, String, PathBuf)| holder == process && fs::canonicalize(at).is_ok_and(|at| at == dir);
 }
 "##;
-    let wide_joined = br##"fn string(text: Option<&str>) -> String { let printable = |text: &&str| text.len() <= TEXT && text.bytes().all(|byte| byte == b' ' || byte.is_ascii_graphic()); for (at, unit) in units.iter().enumerate() { let tested = |item: &ci::Item| item.obligation == "test" && item.unit.as_ref().is_some_and(|of| of.id == unit.unit); } let held = |name: &String| advisory.is_some() || locks.iter().any(|(_, lock)| crate::resolve::holds(lock, name)); let names = |(holder, _, at): (u32, String, PathBuf)| holder == process && fs::canonicalize(at).is_ok_and(|at| at == dir); } 
+    let wide_joined =
+        br##"fn string(text: Option<&str>) -> String { let printable = |text: &&str| text.len() <= TEXT && text.bytes().all(|byte| byte == b' ' || byte.is_ascii_graphic()); for (at, unit) in units.iter().enumerate() { let tested = |item: &ci::Item| item.obligation == "test" && item.unit.as_ref().is_some_and(|of| of.id == unit.unit); } let held = |name: &String| advisory.is_some() || locks.iter().any(|(_, lock)| crate::resolve::holds(lock, name)); let names = |(holder, _, at): (u32, String, PathBuf)| holder == process && fs::canonicalize(at).is_ok_and(|at| at == dir); } 
 "##;
     check_options(wide, wide, width(120, Heuristics::Default));
     check_options(wide_joined, wide, width(120, Heuristics::Default));
@@ -10191,7 +10245,8 @@ fn g() {
     }
 }
 "##;
-    let joined = br##"fn f(command: &[&str]) -> Result<(), ()> { match command { [] | [ "init" | "import" | "new" | "help" | "explain" | "report" | "completions" | "yank" | "why" | "editor" | "cargo" | "tool" | "toolchain", ] | ["self" | "skill" | "store" | "debug", ..] | ["toolchain", "list" | "install" | "run" | "keep" | "remove"] | ["query", "config" | "timings"] | ["why", "rebuild" | "reuse"] | ["ci", "verify"] | ["editor", _] => Ok(()), _ => Err(()), } } fn g() { if a { if b { Some("the source or output changed during compilation") } else if let store::Purity::Local(reason) | store::Purity::Impure(reason) = &record.purity { Some(reason.as_str()) } else { None } } } 
+    let joined =
+        br##"fn f(command: &[&str]) -> Result<(), ()> { match command { [] | [ "init" | "import" | "new" | "help" | "explain" | "report" | "completions" | "yank" | "why" | "editor" | "cargo" | "tool" | "toolchain", ] | ["self" | "skill" | "store" | "debug", ..] | ["toolchain", "list" | "install" | "run" | "keep" | "remove"] | ["query", "config" | "timings"] | ["why", "rebuild" | "reuse"] | ["ci", "verify"] | ["editor", _] => Ok(()), _ => Err(()), } } fn g() { if a { if b { Some("the source or output changed during compilation") } else if let store::Purity::Local(reason) | store::Purity::Impure(reason) = &record.purity { Some(reason.as_str()) } else { None } } } 
 "##;
     check_options(target, target, Options::new(StyleEdition::E2024));
     check_options(joined, target, Options::new(StyleEdition::E2024));
@@ -10219,7 +10274,8 @@ fn an_empty_closure_body_counts_on_its_row() {
     });
 }
 "##;
-    let joined = br##"fn f() { block_on(async { let output = Box::new(Output(tokens.clone(), sender)); let mut child = super::start_for( context, &spec, &held[0], std::future::pending(), |_| {}, (false, Some(output), None), ) .await .unwrap(); }); } 
+    let joined =
+        br##"fn f() { block_on(async { let output = Box::new(Output(tokens.clone(), sender)); let mut child = super::start_for( context, &spec, &held[0], std::future::pending(), |_| {}, (false, Some(output), None), ) .await .unwrap(); }); } 
 "##;
     check_options(target, target, width(120, Heuristics::Default));
     check_options(joined, target, width(120, Heuristics::Default));
@@ -10425,7 +10481,8 @@ fn a_method_with_a_one_row_last_link_does_not_overflow() {
     };
 }
 "##;
-    let joined = br##"fn f() { match name { "unify-exempt" => { settings.unify_exempt = texts( self.read .names_matching(node, name, |value| value == "*" || is_name(value)), ); } } if let Some(parent) = parent { for ban in policy.edge_bans(parent, name, self.now) { outside.union_with( &self.matching(var, |c| ban.version.as_ref().is_none_or(|r| r.matches(&c.version))), ); } } if let Some(version) = version { spec.version = Some( VersionReq::parse(&format!("={}", version.version)) .map_err(|_| vec![Diagnostic::error("SR6007", "the locked tool version is invalid")])?, ); } let range = match x { Some(start) => { let start = u64::try_from(start).map_err(|_| io::ErrorKind::InvalidData)?; Some( start ..start .checked_add(blocks.l2p_contigbytes.cast_unsigned()) .ok_or(io::ErrorKind::InvalidData)?, ) } }; } 
+    let joined =
+        br##"fn f() { match name { "unify-exempt" => { settings.unify_exempt = texts( self.read .names_matching(node, name, |value| value == "*" || is_name(value)), ); } } if let Some(parent) = parent { for ban in policy.edge_bans(parent, name, self.now) { outside.union_with( &self.matching(var, |c| ban.version.as_ref().is_none_or(|r| r.matches(&c.version))), ); } } if let Some(version) = version { spec.version = Some( VersionReq::parse(&format!("={}", version.version)) .map_err(|_| vec![Diagnostic::error("SR6007", "the locked tool version is invalid")])?, ); } let range = match x { Some(start) => { let start = u64::try_from(start).map_err(|_| io::ErrorKind::InvalidData)?; Some( start ..start .checked_add(blocks.l2p_contigbytes.cast_unsigned()) .ok_or(io::ErrorKind::InvalidData)?, ) } }; } 
 "##;
     check_options(target, target, width(120, Heuristics::Default));
     check_options(joined, target, width(120, Heuristics::Default));
@@ -10449,7 +10506,8 @@ fn a_closure_with_a_breaking_call_overflows_its_method() {
     }
 }
 "##;
-    let joined = br##"fn f() { if a { let entry = (!parts).then(|| { shared_entry( crates .into_iter() .chain(state.crates.iter().map(|row| row.0.clone())) .collect(), ) }); } } 
+    let joined =
+        br##"fn f() { if a { let entry = (!parts).then(|| { shared_entry( crates .into_iter() .chain(state.crates.iter().map(|row| row.0.clone())) .collect(), ) }); } } 
 "##;
     check_options(target, target, width(120, Heuristics::Default));
     check_options(joined, target, width(120, Heuristics::Default));
@@ -10481,7 +10539,8 @@ impl Session {
     }
 }
 "##;
-    let joined = br##"fn membership(view: &View) -> String { if members().any(|p| view.default_member(p) != (!has_root || p.dir.is_empty())) { let dirs = members() .filter(|p| view.default_member(p)) .map(|p| if p.dir.is_empty() { "." } else { p.dir.as_str() }); writeln!(text, "default-members = {}", toml::string_array(dirs)).unwrap_or_default(); } } impl Session { fn a() { if x { if y { let files: Vec<String> = files.iter().map(|file| format!("`{file}`")).collect(); let error = Diagnostic::error("SR0004", format!("`{only}` is not a valid value for `--lock`")) .help(format!("name a lock of the project: {}", files.join(", "))); } } } } 
+    let joined =
+        br##"fn membership(view: &View) -> String { if members().any(|p| view.default_member(p) != (!has_root || p.dir.is_empty())) { let dirs = members() .filter(|p| view.default_member(p)) .map(|p| if p.dir.is_empty() { "." } else { p.dir.as_str() }); writeln!(text, "default-members = {}", toml::string_array(dirs)).unwrap_or_default(); } } impl Session { fn a() { if x { if y { let files: Vec<String> = files.iter().map(|file| format!("`{file}`")).collect(); let error = Diagnostic::error("SR0004", format!("`{only}` is not a valid value for `--lock`")) .help(format!("name a lock of the project: {}", files.join(", "))); } } } } 
 "##;
     check_options(target, target, width(120, Heuristics::Default));
     check_options(joined, target, width(120, Heuristics::Default));
@@ -10513,7 +10572,8 @@ fn h() {
     }
 }
 "##;
-    let joined = br##"impl Exec<'_> { fn g() { if x { cx.runtime().notices().write(&Diagnostic::warning( "SR5080", format!("the unit stays local: {reason}"), )); return Ok(None); } } } fn h() { for (entity, view) in &views { commands.entity(entity).insert(PathtracerAccumulationTexture( texture_cache.get(&render_device, descriptor), )); } } 
+    let joined =
+        br##"impl Exec<'_> { fn g() { if x { cx.runtime().notices().write(&Diagnostic::warning( "SR5080", format!("the unit stays local: {reason}"), )); return Ok(None); } } } fn h() { for (entity, view) in &views { commands.entity(entity).insert(PathtracerAccumulationTexture( texture_cache.get(&render_device, descriptor), )); } } 
 "##;
     let narrow = br##"impl Exec<'_> {
     fn g() {
@@ -11001,7 +11061,8 @@ fn a_nested_attribute_list_loses_a_column_at_each_depth() {
 /// both styles.
 #[test]
 fn a_relaxed_bound_in_a_parameter_has_a_width() {
-    let source = b"fn fmt_iso_year_last_two(output: &mut (impl io::Write + ?Sized), last_two: LastTwo, modifier::IsoYearLastTwo { padding }: modifier::IsoYearLastTwo) -> io::Result<usize> {
+    let source =
+        b"fn fmt_iso_year_last_two(output: &mut (impl io::Write + ?Sized), last_two: LastTwo, modifier::IsoYearLastTwo { padding }: modifier::IsoYearLastTwo) -> io::Result<usize> {
     format_two_digits(output, last_two, padding)
 }
 ";
@@ -11646,7 +11707,8 @@ fn the_first_bound_of_a_parameter_takes_the_continuation_indent() {
 ) {
 }
 "#;
-    let joined = br#"fn handler<K: windows_core::RuntimeType + 'static, F: Fn(windows_core::Ref<IObservableMap<K, V>>, windows_core::Ref<IMapChangedEventArgs<K>>) -> windows_core::Result<()> + Send + 'static>(f: F) {}
+    let joined =
+        br#"fn handler<K: windows_core::RuntimeType + 'static, F: Fn(windows_core::Ref<IObservableMap<K, V>>, windows_core::Ref<IMapChangedEventArgs<K>>) -> windows_core::Result<()> + Send + 'static>(f: F) {}
 "#;
     for style in STYLES {
         check(source, source, Edition::E2024, style);
@@ -11845,7 +11907,8 @@ fn a() {
     }
 }
 "#;
-    let joined = br#"pub const CasedLetter: GeneralCategoryGroup = GCG((1 << (GC::UppercaseLetter as u32)) | (1 << (GC::LowercaseLetter as u32)) | (1 << (GC::TitlecaseLetter as u32)));
+    let joined =
+        br#"pub const CasedLetter: GeneralCategoryGroup = GCG((1 << (GC::UppercaseLetter as u32)) | (1 << (GC::LowercaseLetter as u32)) | (1 << (GC::TitlecaseLetter as u32)));
 pub const CasedLetter: GeneralCategoryGroup = GCGX((1 << (GC::UppercaseLetter as u32)) | (1 << (GC::LowercaseLetter as u32)) | (1 << (GC::TitlecaseLetter as u32)));
 
 fn a() {
@@ -11943,7 +12006,8 @@ fn a_tuple_field_attribute_takes_its_own_row_when_the_type_cannot_follow() {
     #[allow(dead_code)] u8,
 );
 "#;
-    let joined = br#"struct Wrapper<'a>(#[cfg(feature = "an-unusually-long-feature-name")] &'a Vec<(u32, &'a BTreeMap<bool, String>, Option<HashMap<u64, u64>>)>, #[cfg(not(feature = "an-unusually-long-feature-name"))] Vec<(u32, &'a BTreeMap<bool, String>)>, #[allow(dead_code)] u8);
+    let joined =
+        br#"struct Wrapper<'a>(#[cfg(feature = "an-unusually-long-feature-name")] &'a Vec<(u32, &'a BTreeMap<bool, String>, Option<HashMap<u64, u64>>)>, #[cfg(not(feature = "an-unusually-long-feature-name"))] Vec<(u32, &'a BTreeMap<bool, String>)>, #[allow(dead_code)] u8);
 "#;
     for style in STYLES {
         check(source, source, Edition::E2024, style);
@@ -12296,7 +12360,8 @@ fn f() {
         &hex!("05 8e38fc4ffe677662dde8e1a63fbcd45959d2a4c3004d27e98c4fed");
 }
 "#;
-    let joined = br#"const COMPACT_BASEPOINT: &[u8] = &hex!("05 8e38fc4ffe677662dde8e1a63fbcd45959d2a4c3004d27e98c4fedf2d0c14c01");
+    let joined =
+        br#"const COMPACT_BASEPOINT: &[u8] = &hex!("05 8e38fc4ffe677662dde8e1a63fbcd45959d2a4c3004d27e98c4fedf2d0c14c01");
 static COMPACT_BASEPOINT: &[u8] = &hex_literal_x("05 8e38fc4ffe677662dde8e1a63fbcd45959d2a4c3004d27e9");
 const DEFAULT_TIMEOUT_FOR_THE_CLIENT: Duration = Duration::from_secs(DEFAULT_SECONDS_VALUE_XX);
 fn f() {
@@ -12428,7 +12493,8 @@ fn f() {
     ];
 }
 "#;
-    let joined = br#"pub static A: [u32; 24] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118];
+    let joined =
+        br#"pub static A: [u32; 24] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118];
 fn f() {
     let seed = [1, 0, 0, 0, 23, 0, 0, 0, 200, 1, 0, 0, 210, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 }
@@ -13510,7 +13576,8 @@ fn a_list_that_cannot_fit_repeats_no_attribute() {
 /// a row of spaces in front of a brace or a comment behind a name that cannot fit. It reports an internal error for each.
 #[test]
 fn a_break_behind_a_visibility_or_a_name_leaves_no_space() {
-    let field = b"pub struct A(pub(in crate::module) Baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa<Bbbbbbbbbbbbbbbb>);
+    let field =
+        b"pub struct A(pub(in crate::module) Baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa<Bbbbbbbbbbbbbbbb>);
 ";
     let rows = b"pub struct A(
     pub(in crate::module)

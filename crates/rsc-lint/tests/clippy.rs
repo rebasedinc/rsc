@@ -507,7 +507,8 @@ fn attribute_versions() {
 #[test]
 fn duplicated_attribute_owners() {
     use rsc_lint::clippy::AttributeChecks;
-    let src = b"#![cfg_attr(miri, allow(dead_code))]\n#![cfg_attr(unix, allow(dead_code))]\nfn f() -> S {\n    S {\n        #[allow(deprecated)]\n        a: g(),\n        #[allow(deprecated)]\n        b: g(),\n    }\n}\n#[warn(unused)]\n#[warn(unused)]\nfn h() {}\n";
+    let src =
+        b"#![cfg_attr(miri, allow(dead_code))]\n#![cfg_attr(unix, allow(dead_code))]\nfn f() -> S {\n    S {\n        #[allow(deprecated)]\n        a: g(),\n        #[allow(deprecated)]\n        b: g(),\n    }\n}\n#[warn(unused)]\n#[warn(unused)]\nfn h() {}\n";
     let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2021);
     let checks = AttributeChecks::new(|name| name == "clippy::duplicated_attributes");
     let found: Vec<_> = checks

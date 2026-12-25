@@ -182,8 +182,11 @@ impl Items {
             path.push(MAIN_SEPARATOR);
         }
         path.push_str(segment);
-        emit(SourceMatch::new("clippy::inline_modules", start..item.range().end, "inline module found")
-            .advice(format!("move the contents of the module to `{path}.rs` or `{path}{MAIN_SEPARATOR}mod.rs`, and replace this with `{declaration};`")));
+        emit(
+            SourceMatch::new("clippy::inline_modules", start..item.range().end, "inline module found").advice(format!(
+                "move the contents of the module to `{path}.rs` or `{path}{MAIN_SEPARATOR}mod.rs`, and replace this with `{declaration};`"
+            )),
+        );
         Body::Module(parent)
     }
 }

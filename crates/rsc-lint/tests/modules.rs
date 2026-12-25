@@ -233,7 +233,8 @@ fn temporary_rules_use_the_same_links_and_source_revisions() {
     let old = Rules::compile(&[RULE], |_, level| level).unwrap();
     let file = RuleFile {
         name: "temporary",
-        bytes: b"v1 workspace::why attribute expect without(reason) => Explain.\nv1 workspace::a attribute expect => Review.",
+        bytes:
+            b"v1 workspace::why attribute expect without(reason) => Explain.\nv1 workspace::a attribute expect => Review.",
     };
     let next = Rules::compile(&[file], |_, _| Level::Deny).unwrap();
     let limits = Limits::default();

@@ -196,7 +196,9 @@ fn linked_modules_and_rechecks() {
 /// a callee and a macro path. A group leaf reports its own segments. The import binds `Mutex`, so `Mutex::new` matches.
 #[test]
 fn path_rules_match_imports_types_and_heads() {
-    let rules = compile(b"v1 workspace::no_mutex path std::sync::Mutex => Use parking_lot.\nv1 workspace::no_log path log => Use tracing.\n");
+    let rules = compile(
+        b"v1 workspace::no_mutex path std::sync::Mutex => Use parking_lot.\nv1 workspace::no_log path log => Use tracing.\n",
+    );
     let source = "use std::sync::{Arc, Mutex};\nuse std::sync::Mutex as Lock;\nuse std::{collections::HashMap, sync::{self, mpsc}};\nuse log::info;\nfn f(m: std::sync::Mutex<u8>) {\n    let _ = std::sync::Mutex::new(0);\n    let _ = Mutex::new(0);\n    log::warn!(\"x\");\n    let _: Vec<std::sync::Mutex<u8>> = Vec::new();\n}\n";
     let found = rules
         .check(&parse(source.as_bytes(), Edition::E2024), Limits::default())
@@ -220,7 +222,9 @@ fn path_rules_match_imports_types_and_heads() {
 /// `use super::*`. A module without the import keeps the written path. Before, `exit(1)` gave no finding.
 #[test]
 fn rules_follow_the_imports_of_their_module() {
-    let rules = compile(b"v1 workspace::no_exit call std::process::exit => E.\nv1 workspace::no_info macro log::info => I.\nv1 workspace::no_mutex path std::sync::Mutex => M.\n");
+    let rules = compile(
+        b"v1 workspace::no_exit call std::process::exit => E.\nv1 workspace::no_info macro log::info => I.\nv1 workspace::no_mutex path std::sync::Mutex => M.\n",
+    );
     let source = "use std::process::{self, exit};\nuse std::process::exit as quit;\nuse log::info;\nuse std::sync::Mutex;\nfn f() {\n    exit(1);\n    process::exit(2);\n    quit(3);\n    info!(\"x\");\n    let _ = Mutex::new(0);\n}\nmod plain {\n    fn g() {\n        exit(4);\n    }\n}\nmod tests {\n    use super::*;\n    fn t() {\n        exit(5);\n    }\n}\n";
     let found = rules
         .check(&parse(source.as_bytes(), Edition::E2024), Limits::default())

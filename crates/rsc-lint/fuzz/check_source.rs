@@ -19,7 +19,8 @@ const POLICY: RuleFile<'static> = RuleFile {
 // Syntax rules take the edit, undo, policy and module comparisons too.
 const SYNTAX: RuleFile<'static> = RuleFile {
     name: "syntax",
-    bytes: b"v1 workspace::no_dbg macro dbg => D.\nv1 workspace::no_unwrap method unwrap => U.\nv1 workspace::no_new call Vec::new => N.\nv1 workspace::no_mutex path std::sync::Mutex => P.\n",
+    bytes:
+        b"v1 workspace::no_dbg macro dbg => D.\nv1 workspace::no_unwrap method unwrap => U.\nv1 workspace::no_new call Vec::new => N.\nv1 workspace::no_mutex path std::sync::Mutex => P.\n",
 };
 
 pub(super) fn input(bytes: &[u8]) {
@@ -310,7 +311,8 @@ fn check_module_edit(rules: &Rules<'static>, before: &SyntaxTree<'_>, after: &Sy
 fn change_policy(next: &CheckedFile<'_, '_, '_>, before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, limits: Limits) {
     let file = RuleFile {
         name: "edited",
-        bytes: b"v1 workspace::expect_reason attribute expect => Review.\nv1 workspace::handwritten_allow attribute allow => Explain.",
+        bytes:
+            b"v1 workspace::expect_reason attribute expect => Review.\nv1 workspace::handwritten_allow attribute allow => Explain.",
     };
     let changed = Rules::compile(&[file, SYNTAX], |_, _| Level::Deny).expect("edited policy");
     let revised = changed.recheck(next, limits).expect("same identities and legal scopes");
@@ -365,7 +367,8 @@ fn check_child(rules: &Rules<'_>, tree: &SyntaxTree<'_>, clean: &[Finding<'_>]) 
     // The file check supplies the visible matches under the new selection.
     let file = RuleFile {
         name: "temporary",
-        bytes: b"v1 workspace::extra attribute derive => Review.\nv1 workspace::expect_reason attribute expect => Review.\nv1 workspace::handwritten_allow attribute allow => Explain.",
+        bytes:
+            b"v1 workspace::extra attribute derive => Review.\nv1 workspace::expect_reason attribute expect => Review.\nv1 workspace::handwritten_allow attribute allow => Explain.",
     };
     let next = Rules::compile(&[file, SYNTAX], |_, level| level).expect("temporary definitions");
     let more = Limits {

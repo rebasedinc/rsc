@@ -90,7 +90,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, frames: &[(&str, u64)], limi
                 );
             }
             if key == "&u8" {
-                out.add("clippy::trivially_copy_pass_by_ref", "this argument (1 byte) is passed by reference, but would be more efficient if passed by value (limit: 8 byte)",t.range());
+                out.add(
+                    "clippy::trivially_copy_pass_by_ref",
+                    "this argument (1 byte) is passed by reference, but would be more efficient if passed by value (limit: 8 byte)",
+                    t.range(),
+                );
             }
             if let Some(size) = items(root)
                 .find(|d| name(*d) == Some(key) && has_derive(*d, "Copy").is_some())
@@ -98,7 +102,14 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, frames: &[(&str, u64)], limi
                 .and_then(|x| bytes(src(x)))
                 && size > by_value
             {
-                out.add("clippy::large_types_passed_by_value",format!("this argument ({size} byte) is passed by value, but might be more efficient if passed by reference (limit: {by_value} byte)"),t.range()).replace(REVIEW,format!("&{key}"));
+                out.add(
+                    "clippy::large_types_passed_by_value",
+                    format!(
+                        "this argument ({size} byte) is passed by value, but might be more efficient if passed by reference (limit: {by_value} byte)"
+                    ),
+                    t.range(),
+                )
+                .replace(REVIEW, format!("&{key}"));
             }
         }
         if let Some(t) = child(i, N::Type)

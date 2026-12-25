@@ -375,7 +375,9 @@ impl Pair<'_, '_> {
             if shown.iter().any(|(_, other)| holds(*other, i)) {
                 out.add(
                     "clippy::inherent_to_string_shadow_display",
-                    format!("type `{key}` implements inherent method `to_string(&self) -> String` which shadows the implementation of `Display`"),
+                    format!(
+                        "type `{key}` implements inherent method `to_string(&self) -> String` which shadows the implementation of `Display`"
+                    ),
                     declared(m),
                 );
             // A macro of another crate can derive `Display`.
