@@ -1,6 +1,6 @@
 //! The rows of a layout that take the place of rows of the source, for an editor.
 
-use crate::guard;
+use crate::{guard, stable};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -16,13 +16,13 @@ use rsc_syntax::{SyntaxTree, parse};
 #[must_use]
 pub fn edits(tree: &SyntaxTree<'_>, layout: &[u8], range: Range<usize>) -> Vec<(Range<usize>, Range<usize>)> {
     let source = tree.source();
-    let places: BTreeMap<_, _> = guard::rows(&parse(layout, tree.edition())).into_iter().collect();
-    let cuts = guard::rows(tree)
-        .into_iter()
-        .filter_map(|(front, row)| Some((row, *places.get(&front)?)));
+    let (from, stop) = changed(tree, layout);
+    let mut start = (from, from);
+    let rows_of = |text| guard::rows(&parse(text, tree.edition())).into_iter();
+    let places: BTreeMap<_, _> = rows_of(&layout[from..stop.1]).collect();
+    let cuts = rows_of(&source[from..stop.0]).filter_map(|(front, row)| Some((from + row, from + places.get(&front)?)));
     let mut edits: Vec<(Range<usize>, Range<usize>)> = Vec::new();
-    let mut start = (0, 0);
-    for end in cuts.chain([(source.len(), layout.len())]) {
+    for end in cuts.chain([stop]) {
         // Two digests can be equal by accident. Then the rows of the layout are not in order.
         let Some(new) = layout.get(start.1..end.1) else {
             continue;
@@ -49,6 +49,25 @@ pub fn edits(tree: &SyntaxTree<'_>, layout: &[u8], range: Range<usize>) -> Vec<(
         start = end;
     }
     edits
+}
+
+/// The place of the items with a changed row: their start, which is the same in both texts, and their end in each one.
+/// It also holds the next item, which ends the last edit, and the imports in front, because a changed import can join one.
+fn changed(tree: &SyntaxTree<'_>, layout: &[u8]) -> (usize, (usize, usize)) {
+    let source = tree.source();
+    let front = equal(rows(source).zip(rows(layout)));
+    let back = equal(rows(&source[front..]).rev().zip(rows(&layout[front..]).rev()));
+    let (mut start, mut end) = (0, source.len());
+    for item in tree.root().child_nodes() {
+        let at = item.range();
+        if at.end <= front && stable::movable(item, source).is_none() {
+            start = at.end;
+        } else if at.start >= source.len() - back {
+            end = at.end;
+            break;
+        }
+    }
+    (start, (end, layout.len() - (source.len() - end)))
 }
 
 fn rows(text: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {

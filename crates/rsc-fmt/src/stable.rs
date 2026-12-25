@@ -168,7 +168,7 @@ fn is_gap(kind: Kind) -> bool {
 }
 
 /// The keyword of an item that a layout can move: an import or an external crate.
-fn movable<'a>(item: SyntaxNode<'_>, source: &'a [u8]) -> Option<&'a [u8]> {
+pub(crate) fn movable<'a>(item: SyntaxNode<'_>, source: &'a [u8]) -> Option<&'a [u8]> {
     let mut words = item.children().filter_map(|e| match e {
         Element::Token(Kind::Keyword, at) => Some(&source[at]),
         _ => None,

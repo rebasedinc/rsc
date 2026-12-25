@@ -634,7 +634,8 @@ fn f() { let x = 1; g(x) }
 
 /// An editor replaces only the selected rows, and each edit keeps the program. Two imports or modules that change places
 /// change together, and so do the two braces of a new block. An edit of one of these rows alone lost an import or left an
-/// open brace. The last layout is one of rustfmt, which sorts modules.
+/// open brace. An import that joins the unchanged one above it changes alone: a cut between the two selected the rest of
+/// the file. The last two layouts are of rustfmt, which joins imports and sorts modules.
 #[test]
 fn edits_format_the_selected_rows() {
     // The string passes the column 100 behind the arrow, and it fits in a block.
@@ -649,6 +650,7 @@ fn edits_format_the_selected_rows() {
     let modules = ("mod b;\nmod a;\n", "mod a;\nmod b;\n");
     let sorted = [modules.1, "fn f() {}\n"].concat();
     let modules_first = [modules.0, "fn  f() {}\n"].concat();
+    let joined = "use a::{b, c};\nuse a::c;\nfn  f() {}\nfn  g() {}\n".to_owned();
     // The selected text, and each text of the source that changes with its new rows.
     for (source, target, selected, changes) in [
         (&source, &*target, "// Above", &[("  // Above.", "    // Above.")][..]),
@@ -665,6 +667,12 @@ fn edits_format_the_selected_rows() {
         (&source, &target, "xx", &[(&arm, &block)]),
         (&source, &target, tail, &[("_   =>", "_ =>")]),
         (&source, &target, "}\n}\n", &[]),
+        (
+            &joined,
+            b"use a::{b, c};\nfn f() {}\nfn g() {}\n",
+            "g()",
+            &[("fn  g", "fn g")],
+        ),
         (&modules_first, sorted.as_bytes(), "mod a", &[modules]),
     ] {
         let at = source.find(selected).expect("the selected text");
