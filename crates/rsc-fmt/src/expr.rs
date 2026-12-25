@@ -1,6 +1,5 @@
 //! Expressions without lists of rows: literals, prefixes, calls, struct literals, control flow, assignments.
 
-use crate::ast::{ASYNC, CONST, EXTERN, GEN, Id, K, MOVE, NONE, TRY, UNSAFE, USE};
 use crate::blocks::row;
 use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
@@ -9,6 +8,7 @@ use crate::text::{P, Text, first_line, last_line, last_line_extendable, pos};
 use crate::{Engine, HexLiteralCase, R, Row};
 use alloc::vec;
 use alloc::vec::Vec;
+use rsc_syntax::ast::{ASYNC, CONST, EXTERN, GEN, Id, K, MOVE, NONE, TRY, UNSAFE, USE};
 
 /// The right side of `=` or `:`.
 #[derive(Clone, Copy, Debug)]

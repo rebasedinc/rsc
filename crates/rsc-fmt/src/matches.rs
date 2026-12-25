@@ -1,6 +1,5 @@
 //! `match` and its arms.
 
-use crate::ast::{Id, K, NONE, POSTFIX, UNSAFE};
 use crate::blocks::newlines;
 use crate::comments::rows;
 use crate::lists::{Format, Item, Tactic, ends_in_line_comment, find_uncommented};
@@ -8,6 +7,7 @@ use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, last_line_extendable, pos};
 use crate::{Engine, LeadingPipes, R};
 use alloc::vec::Vec;
+use rsc_syntax::ast::{Id, K, NONE, POSTFIX, UNSAFE};
 
 impl<'a> Engine<'a> {
     /// `rewrite_match`.

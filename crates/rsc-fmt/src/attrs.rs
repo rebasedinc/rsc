@@ -1,6 +1,5 @@
 //! Attributes: each one on its row, and the comments between them.
 
-use crate::ast::{Attr, Id, K, NONE, PAREN, REST, Role};
 use crate::blocks::{newlines, row};
 use crate::lists::{Format, Trailing, Wish};
 use crate::overflow::{Delimited, What};
@@ -8,6 +7,7 @@ use crate::shape::Shape;
 use crate::text::{P, Text};
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
+use rsc_syntax::ast::{Attr, Id, K, NONE, PAREN, REST, Role};
 
 impl<'a> Engine<'a> {
     /// Does a node have `#[rustfmt::skip]`?

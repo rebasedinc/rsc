@@ -9,7 +9,6 @@
 
 extern crate alloc;
 
-mod ast;
 mod attrs;
 mod blocks;
 mod chains;
@@ -31,7 +30,6 @@ mod pairs;
 mod patterns;
 mod settings;
 mod shape;
-mod short;
 mod stable;
 mod text;
 mod tokens;
@@ -42,9 +40,9 @@ mod width;
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
-use ast::{Ast, N};
 use core::ops::Range;
 use engine::{Cfg, Engine, R};
+use rsc_syntax::ast::{Ast, N};
 use rsc_syntax::{ParseDiagnostic, SyntaxTree, parse};
 pub use settings::{Migration, Refusal, Settings, Value, Values};
 use stable::{Stop, stable};

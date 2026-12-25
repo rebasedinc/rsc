@@ -1,12 +1,12 @@
 //! Paths, types and bounds.
 
-use crate::ast::{ANGLE, EXTERN, GLOBAL, Id, K, MUT, NONE, PAREN, PIN, UNSAFE};
 use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, last_line_extendable, pos};
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
+use rsc_syntax::ast::{ANGLE, EXTERN, GLOBAL, Id, K, MUT, NONE, PAREN, PIN, UNSAFE};
 
 impl<'a> Engine<'a> {
     /// `rewrite_path`. In an expression, `::` stands in front of generic arguments.

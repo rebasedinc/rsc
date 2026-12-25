@@ -1,6 +1,5 @@
 //! The state of one pass: the widths, the texts that the rules found, and the modes of the rules.
 
-use crate::ast::{Ast, Id, K, NONE};
 use crate::macros::rebound;
 use crate::observable::Rebound;
 use crate::shape::{INFINITE, Indent, Shape};
@@ -11,6 +10,7 @@ use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
 use rsc_syntax::Edition;
+use rsc_syntax::ast::{Ast, Id, K, NONE};
 
 /// The result of a rule: a text, or nothing when the node has no layout in the shape.
 pub(crate) type R = Option<Text>;
@@ -431,8 +431,8 @@ impl<'a> Engine<'a> {
 #[cfg(test)]
 mod tests {
     use super::{Cfg, Engine};
-    use crate::ast::{Ast, N};
     use crate::{Options, StyleEdition};
+    use rsc_syntax::ast::{Ast, N};
     use rsc_syntax::{Edition, parse};
 
     /// A pass that uses up its budget has no result. A rule that stops early could return a text without some tokens.

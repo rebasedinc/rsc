@@ -4,7 +4,6 @@
 //! The rules compare the widths of texts in many places. A part that is too wide therefore gets a stand-in with exactly
 //! the columns that it has there. The real text returns when the statement is complete.
 
-use crate::ast::Id;
 use crate::comments::{has_loose_end, trim_rows};
 use crate::engine::Rule;
 use crate::shape::{INFINITE, Indent, Shape};
@@ -12,6 +11,7 @@ use crate::text::{Text, contains};
 use crate::{Cfg, Engine, R};
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
+use rsc_syntax::ast::Id;
 use rsc_syntax::{Doc, Kind, lex};
 
 /// A stand-in is the first byte of the real text, its number in digits, filler, and the last byte.

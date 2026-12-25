@@ -1,12 +1,12 @@
 //! Patterns.
 
-use crate::ast::{Id, K, MOVE, MUT, NONE, PIN, REF, REST};
 use crate::lists::{Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
 use crate::text::{P, Text, pos};
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
+use rsc_syntax::ast::{Id, K, MOVE, MUT, NONE, PIN, REF, REST};
 
 impl<'a> Engine<'a> {
     pub(crate) fn pat(&mut self, id: Id, shape: Shape) -> R {

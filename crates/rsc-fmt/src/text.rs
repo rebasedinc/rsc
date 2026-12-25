@@ -6,6 +6,7 @@ use crate::wide::{blanks, split_blanks};
 pub(crate) use crate::width::width;
 use alloc::vec::Vec;
 use rsc_syntax::Edition;
+pub(crate) use rsc_syntax::ast::pos;
 
 /// The edition of a text that can come from a source of each edition. Edition 2024 only reserves `#"` and `##`, so the
 /// lexer of edition 2021 is right for each valid source.
@@ -13,15 +14,6 @@ pub(crate) const LEXED_AS: Edition = Edition::E2021;
 
 /// The bit that marks a slice of the source.
 const SOURCE: u32 = 1 << 31;
-
-/// A position in the source or in a buffer.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "`format` limits the source and `Engine::step` the buffer to less than 2^31 bytes"
-)]
-pub(crate) const fn pos(n: usize) -> u32 {
-    n as u32
-}
 
 /// A slice of the source or of the output buffer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

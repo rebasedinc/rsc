@@ -1,6 +1,5 @@
 //! Macro definitions. The body of each branch has the layout of a file or of a function body.
 
-use crate::ast::{Ast, Id, K, N};
 use crate::comments::{has_loose_end, string_rows, trim_rows};
 use crate::lists::{Format, Tactic, Trailing};
 use crate::shape::{Indent, Shape};
@@ -9,6 +8,7 @@ use crate::tokens::words;
 use crate::wide::shift;
 use crate::{Cfg, Engine, ImportsGranularity, R};
 use alloc::vec::Vec;
+use rsc_syntax::ast::{Ast, Id, K, N};
 use rsc_syntax::{Edition, Kind, lex, parse};
 
 /// The layout of `text` as a file with other limits. Nothing when a part of it has no layout.

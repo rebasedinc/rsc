@@ -1,6 +1,5 @@
 //! Items: headers, parameters, predicates, fields, variants and implementations.
 
-use crate::ast::{CONST, Form, Id, Item as Data, K, MUT, NONE, PIN, REF, Role, word};
 use crate::expr::{Assign, Rhs};
 use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
@@ -8,6 +7,7 @@ use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, pos};
 use crate::{Engine, ParamsLayout, R, Row};
 use alloc::vec::Vec;
+use rsc_syntax::ast::{CONST, Form, Id, Item as Data, K, MUT, NONE, PIN, REF, Role, word};
 use rsc_syntax::{Edition, Kind, lex};
 
 /// The place of the brace behind a function header.

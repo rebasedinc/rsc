@@ -1,6 +1,5 @@
 //! Closures.
 
-use crate::ast::{ASYNC, CONST, GEN, GLOBAL, Id, K, MOVE, NONE, POSTFIX, SEMI, STATIC, USE};
 use crate::lists::{Format, Item, Tactic, Wish};
 use crate::shape::Shape;
 use crate::text::{P, Text};
@@ -8,6 +7,7 @@ use crate::{Engine, R};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use rsc_syntax::ast::{ASYNC, CONST, GEN, GLOBAL, Id, K, MOVE, NONE, POSTFIX, SEMI, STATIC, USE};
 
 impl<'a> Engine<'a> {
     fn closure_words(&self, id: Id) -> String {
@@ -175,7 +175,7 @@ impl<'a> Engine<'a> {
         };
         let n = self.ast.get(body);
         // `async {}`, `const {}` and `try {}` are other expressions in rustc.
-        let is_block = n.kind == K::Block && n.flags & !crate::ast::UNSAFE == 0 && !self.ast.has_outer_attr(body);
+        let is_block = n.kind == K::Block && n.flags & !rsc_syntax::ast::UNSAFE == 0 && !self.ast.has_outer_attr(body);
         if !is_block {
             if self.flat_mode {
                 if self.is_forced(body) {

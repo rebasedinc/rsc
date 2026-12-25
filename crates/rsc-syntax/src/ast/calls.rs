@@ -1,8 +1,8 @@
 //! The input of macro calls: expressions, types, patterns, items, and the elements of two known macros.
 
 use super::{Ast, El, ITEMS, Id, K, Kids, LAZY, N, NONE, PARSED, REST, SELECT};
-use rsc_syntax::stream::Fragment;
-use rsc_syntax::{Element, Fragments, Kind, NodeKind, SyntaxNode};
+use crate::stream::Fragment;
+use crate::{Element, Fragments, Kind, NodeKind, SyntaxNode};
 
 /// Read arguments. Each one is the first of expression, type, pattern and item that the input can be.
 fn arguments(p: &mut Fragments<'_, '_>, is_vec: bool) -> Option<()> {

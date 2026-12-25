@@ -1,11 +1,11 @@
 //! Operators with two sides.
 
-use crate::ast::{GLOBAL, Id, K, NONE, SHORT_LIST};
 use crate::expr::Rhs;
 use crate::shape::{INFINITE, Shape};
 use crate::text::P;
 use crate::{Engine, R};
 use alloc::vec::Vec;
+use rsc_syntax::ast::{GLOBAL, Id, K, NONE, SHORT_LIST};
 
 /// The operator with a space on each side.
 fn spaced(op: &[u8]) -> &'static str {

@@ -1,6 +1,5 @@
 //! Imports: the imports of a group, the order of their names and the rows of their lists.
 
-use crate::ast::{Form, GLOBAL, Id, K, PAREN, REST};
 use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::shape::Shape;
 use crate::text::{P, Text};
@@ -12,6 +11,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use rsc_syntax::Edition;
+use rsc_syntax::ast::{Form, GLOBAL, Id, K, PAREN, REST};
 
 /// The most names in a path that can join another one. The syntax tree has the same limit for lists in lists.
 const LONGEST_PATH: usize = 64;

@@ -1,15 +1,15 @@
 //! Attributes: what the rules do with them, and their meta items.
 
-use super::{Ast, El, Id, K, Kids, N, NONE, PAREN, REST, lit_class};
-use crate::text::{LEXED_AS, pos};
+use super::{Ast, El, Id, K, Kids, N, NONE, PAREN, REST, lit_class, pos};
+use crate::{Edition, Kind, NodeKind};
 use alloc::vec::Vec;
-use rsc_syntax::{Kind, NodeKind};
 
 /// What a rule does with an attribute.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Role {
+pub enum Role {
     /// A documentation comment.
     Doc,
+    /// `derive(..)`.
     Derive,
     /// `rustfmt::skip`: the node keeps its source.
     Skip,
@@ -17,22 +17,29 @@ pub(crate) enum Role {
     SkipMacros,
     /// `rustfmt::skip::attributes(..)`: these attributes keep their source.
     SkipAttributes,
+    /// `macro_use`.
     MacroUse,
+    /// Each other attribute.
     Other,
 }
 
 /// One attribute of a node.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Attr {
-    pub(crate) id: Id,
-    pub(crate) lo: u32,
-    pub(crate) hi: u32,
-    pub(crate) inner: bool,
+pub struct Attr {
+    /// The node that has the attribute.
+    pub id: Id,
+    /// The start in the source.
+    pub lo: u32,
+    /// The end in the source.
+    pub hi: u32,
+    /// `#![..]` or an inner documentation comment.
+    pub inner: bool,
     /// `unsafe(..)` around the meta item.
-    pub(crate) is_unsafe: bool,
-    pub(crate) role: Role,
+    pub is_unsafe: bool,
+    /// What a rule does with it.
+    pub role: Role,
     /// The meta item, or `NONE` when the input has another form.
-    pub(crate) meta: Id,
+    pub meta: Id,
 }
 
 /// The attributes at `*i`.
@@ -47,10 +54,10 @@ pub(super) fn attrs_at<'t>(els: &[El<'t>], i: &mut usize) -> Vec<N<'t>> {
     found
 }
 
-/// A path without comments and white space.
+/// A path without comments and white space. Edition 2024 only reserves more marks than 2021, so 2021 reads each path.
 fn plain(s: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
-    for t in rsc_syntax::lex(s, LEXED_AS) {
+    for t in crate::lex(s, Edition::E2021) {
         if !matches!(t.kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)) {
             out.extend_from_slice(&s[t.range]);
         }
@@ -153,7 +160,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Is the path of a meta item this text?
-    pub(crate) fn meta_is(&self, meta: Id, path: &str) -> bool {
+    pub fn meta_is(&self, meta: Id, path: &str) -> bool {
         let n = self.get(meta);
         let s = self.text(n.a, n.b);
         n.kind == K::Meta

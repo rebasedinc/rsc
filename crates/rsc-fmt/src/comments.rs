@@ -9,6 +9,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::iter::from_fn;
 use core::ops::Range;
+use rsc_syntax::ast::is_doc;
 use rsc_syntax::{Doc, Kind, Token, lex};
 
 /// `rewrite_comment` of rustfmt with its default settings: trim each row and place it at the indentation.
@@ -91,16 +92,6 @@ fn light_rows(group: &[u8], indent: Indent, line: bool, cfg: Cfg, out: &mut Vec<
         // `trim_end_unless_two_whitespaces`.
         let keep = line && is_doc(text) && text.ends_with(b"  ");
         out.extend_from_slice(if keep { text } else { text.trim_ascii_end() });
-    }
-}
-
-/// Is this comment documentation?
-pub(crate) fn is_doc(comment: &[u8]) -> bool {
-    match comment {
-        [b'/', b'/' | b'*', b'!', ..] => true,
-        [b'/', b'/', b'/', rest @ ..] => rest.first() != Some(&b'/'),
-        [b'/', b'*', b'*', rest @ ..] => !matches!(rest.first(), Some(b'*' | b'/')),
-        _ => false,
     }
 }
 

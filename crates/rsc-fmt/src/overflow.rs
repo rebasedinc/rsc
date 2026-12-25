@@ -1,11 +1,11 @@
 //! Lists in delimiters: arguments, tuples, arrays, generic arguments.
 
-use crate::ast::{CONST, Id, K, NONE, PAREN, REST};
 use crate::lists::{Format, Item, Tactic, Trailing, Wish, ends_in_line_comment};
 use crate::shape::{INFINITE, Shape};
 use crate::text::{P, Text, first_line, pos, width};
 use crate::{Engine, R};
 use alloc::vec::Vec;
+use rsc_syntax::ast::{CONST, Id, K, NONE, PAREN, REST};
 
 /// The grammar of the items.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

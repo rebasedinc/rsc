@@ -1,7 +1,6 @@
 //! Files, modules and the bodies of traits and implementations: the visitor that places items and the gaps between
 //! them, functions, and groups of imports.
 
-use crate::ast::{Form, Id, NONE, Role};
 use crate::blocks::{newlines, row};
 use crate::items::Brace;
 use crate::lists::{Format, Tactic, ends_in_line_comment};
@@ -10,6 +9,7 @@ use crate::text::{P, Text, contains, last_line, pos};
 use crate::{Engine, GroupImports, ImportsGranularity, R};
 use alloc::vec;
 use alloc::vec::Vec;
+use rsc_syntax::ast::{Form, Id, NONE, Role};
 
 /// The most imports that the turns of one group read.
 const MOST_READ: usize = 1 << 14;

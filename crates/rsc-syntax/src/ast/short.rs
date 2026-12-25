@@ -6,7 +6,7 @@ use core::ops::{Deref, DerefMut};
 /// The values that a list keeps in place.
 const FEW: usize = 8;
 
-pub(crate) struct Short<T> {
+pub(super) struct Short<T> {
     few: [T; FEW],
     len: usize,
     /// All values of a list with more than `FEW`.
@@ -14,7 +14,7 @@ pub(crate) struct Short<T> {
 }
 
 impl<T: Copy + Default> Short<T> {
-    pub(crate) fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             few: [T::default(); FEW],
             len: 0,
@@ -22,11 +22,11 @@ impl<T: Copy + Default> Short<T> {
         }
     }
 
-    pub(crate) fn of(values: &[T]) -> Self {
+    pub(super) fn of(values: &[T]) -> Self {
         values.iter().copied().collect()
     }
 
-    pub(crate) fn push(&mut self, value: T) {
+    pub(super) fn push(&mut self, value: T) {
         if let Some(place) = self.few.get_mut(self.len) {
             *place = value;
         } else {
@@ -38,13 +38,13 @@ impl<T: Copy + Default> Short<T> {
         self.len += 1;
     }
 
-    pub(crate) fn extend_from_slice(&mut self, values: &[T]) {
+    pub(super) fn extend_from_slice(&mut self, values: &[T]) {
         for value in values {
             self.push(*value);
         }
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.len = 0;
         self.many.clear();
     }

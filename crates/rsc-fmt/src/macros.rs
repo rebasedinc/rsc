@@ -1,6 +1,5 @@
 //! Macro calls. Arguments that are expressions have a layout. Other input keeps its rows.
 
-use crate::ast::{Ast, Form, ITEMS, Id, K, LAZY, NONE, PARSED, REST, SELECT, UNSAFE};
 use crate::comments::{keep_layout, rows};
 use crate::expr::{Assign, Rhs};
 use crate::lists::{Format, Tactic, Trailing};
@@ -11,6 +10,7 @@ use crate::text::{P, Text, last_line};
 use crate::tokens::{Tokens, compare, words};
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
+use rsc_syntax::ast::{Ast, Form, ITEMS, Id, K, LAZY, NONE, PARSED, REST, SELECT, UNSAFE};
 use rsc_syntax::{Edition, Kind};
 
 /// The macros of the prelude that an item of the file binds to another macro.

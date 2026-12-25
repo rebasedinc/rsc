@@ -6,33 +6,53 @@
 mod attrs;
 mod calls;
 mod items;
+mod short;
 
-use crate::comments::is_doc;
-use crate::short::Short;
-use crate::text::{contains, pos};
+use crate::{Doc, Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 use alloc::vec::Vec;
 use attrs::attrs_at;
-pub(crate) use attrs::{Attr, Role};
+pub use attrs::{Attr, Role};
 use core::ops::Range;
-pub(crate) use items::{Form, Item, word};
-use rsc_syntax::{Doc, Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
+pub use items::{Form, Item, word};
+use short::Short;
+
+/// A position in the source, or an index of the tree.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the tree of a source has 32-bit positions, and the formatter keeps its buffer below 2^31 bytes"
+)]
+#[must_use]
+pub const fn pos(n: usize) -> u32 {
+    n as u32
+}
+
+/// Is this comment documentation?
+#[must_use]
+pub fn is_doc(comment: &[u8]) -> bool {
+    match comment {
+        [b'/', b'/' | b'*', b'!', ..] => true,
+        [b'/', b'/', b'/', rest @ ..] => rest.first() != Some(&b'/'),
+        [b'/', b'*', b'*', rest @ ..] => !matches!(rest.first(), Some(b'*' | b'/')),
+        _ => false,
+    }
+}
 
 /// The index of a node.
-pub(crate) type Id = u32;
+pub type Id = u32;
 /// No node.
-pub(crate) const NONE: Id = u32::MAX;
+pub const NONE: Id = u32::MAX;
 
 /// The expressions and types that can stand in each other. The rules call themselves for each level, so the limit keeps
 /// them on the 2 MiB stack of a thread. The files of 1,783 published crates need 65 levels at most.
-pub(crate) const MOST_NESTED: usize = 256;
+pub const MOST_NESTED: usize = 256;
 
 /// The expressions on the left side of each other whose rules can call themselves. A longer list uses a loop.
-pub(crate) const SHORT_LIST: usize = 16;
+pub const SHORT_LIST: usize = 16;
 
 /// The kind of a node. The comment gives its children and the meaning of `a` and `b`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u8)]
-pub(crate) enum K {
+pub enum K {
     /// A literal token. `a`: 1 for a string that can hold a line end, 2 for a raw string.
     Lit,
     /// Segments. `a`: the type of `<T as ..>` or `NONE`. `b`: the number of segments inside the brackets.
@@ -173,12 +193,15 @@ pub(crate) enum K {
 
     /// `a..b`: the name. `[pattern or NONE]`.
     PatIdent,
+    /// `_`.
     PatWild,
+    /// `..`.
     PatRest,
     /// `[expression]`.
     PatExpr,
     /// `[path]`.
     PatPath,
+    /// Patterns in parentheses, with a comma or a `..`.
     PatTup,
     /// `[path, patterns..]`. `a..b`: the parentheses.
     PatTupStruct,
@@ -186,9 +209,11 @@ pub(crate) enum K {
     PatStruct,
     /// `[pattern or NONE]`. `a..b`: the name.
     PatField,
+    /// Patterns in brackets.
     PatSlice,
     /// `[pattern]`.
     PatRef,
+    /// The alternatives between `|`.
     PatOr,
     /// `[lhs or NONE, rhs or NONE]`. `a..b`: the operator.
     PatRange,
@@ -203,13 +228,17 @@ pub(crate) enum K {
     TySlice,
     /// `[type, length]`.
     TyArray,
+    /// Types in parentheses, with a comma or without a type.
     TyTup,
     /// `[type]`.
     TyParen,
+    /// `!`.
     TyNever,
+    /// `_`.
     TyInfer,
     /// `[output or NONE, parameters..]`. `a..b`: the ABI string, or two equal numbers.
     TyFn,
+    /// `...`.
     TyVariadic,
     /// `unsafe<..> T`: `[type, parameters..]`.
     TyUnsafe,
@@ -223,6 +252,7 @@ pub(crate) enum K {
     Bound,
     /// `use<..>`: arguments.
     BoundUse,
+    /// A lifetime.
     Lifetime,
     /// `[name, type]`.
     BindEq,
@@ -236,102 +266,117 @@ pub(crate) enum K {
 }
 
 /// `&mut`, `ref mut`, `*mut`.
-pub(crate) const MUT: u16 = 1;
+pub const MUT: u16 = 1;
 /// A trailing `;`.
-pub(crate) const SEMI: u16 = 1 << 1;
+pub const SEMI: u16 = 1 << 1;
 /// `unsafe`.
-pub(crate) const UNSAFE: u16 = 1 << 2;
+pub const UNSAFE: u16 = 1 << 2;
 /// `const`.
-pub(crate) const CONST: u16 = 1 << 3;
+pub const CONST: u16 = 1 << 3;
 /// `async`.
-pub(crate) const ASYNC: u16 = 1 << 4;
+pub const ASYNC: u16 = 1 << 4;
 /// `move`.
-pub(crate) const MOVE: u16 = 1 << 5;
+pub const MOVE: u16 = 1 << 5;
 /// `gen`.
-pub(crate) const GEN: u16 = 1 << 6;
+pub const GEN: u16 = 1 << 6;
 /// `try`.
-pub(crate) const TRY: u16 = 1 << 7;
+pub const TRY: u16 = 1 << 7;
 /// Arguments in `<>`.
-pub(crate) const ANGLE: u16 = 1 << 8;
+pub const ANGLE: u16 = 1 << 8;
 /// Arguments in `()`.
-pub(crate) const PAREN: u16 = 1 << 9;
+pub const PAREN: u16 = 1 << 9;
 /// A path starts with `::`, a segment has `::` in front of `<`.
-pub(crate) const GLOBAL: u16 = 1 << 10;
+pub const GLOBAL: u16 = 1 << 10;
 /// `ref`.
-pub(crate) const REF: u16 = 1 << 11;
+pub const REF: u16 = 1 << 11;
 /// A `..` ends the fields.
-pub(crate) const REST: u16 = 1 << 12;
+pub const REST: u16 = 1 << 12;
 /// `static` closure.
-pub(crate) const STATIC: u16 = 1 << 13;
+pub const STATIC: u16 = 1 << 13;
 /// `x.match {}`.
-pub(crate) const POSTFIX: u16 = REF;
+pub const POSTFIX: u16 = REF;
 /// `pin` behind `&` or `ref`.
-pub(crate) const PIN: u16 = STATIC;
+pub const PIN: u16 = STATIC;
 /// `extern`, or `await` in a `for await` loop.
-pub(crate) const EXTERN: u16 = 1 << 14;
+pub const EXTERN: u16 = 1 << 14;
 /// `use` closure, or `|` in front of a pattern.
-pub(crate) const USE: u16 = 1 << 15;
+pub const USE: u16 = 1 << 15;
 /// The arguments of a macro call are in the tree.
-pub(crate) const PARSED: u16 = 1;
+pub const PARSED: u16 = 1;
 /// Each argument of a macro call is an item.
-pub(crate) const ITEMS: u16 = 1 << 1;
+pub const ITEMS: u16 = 1 << 1;
 /// The elements of `lazy_static!`.
-pub(crate) const LAZY: u16 = 1 << 2;
+pub const LAZY: u16 = 1 << 2;
 /// The arms of `cfg_select!`.
-pub(crate) const SELECT: u16 = 1 << 3;
+pub const SELECT: u16 = 1 << 3;
 
 /// A range of `Ast::ids`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Span {
-    pub(crate) start: u32,
-    pub(crate) len: u32,
+pub struct Span {
+    /// The first index.
+    pub start: u32,
+    /// The number of children.
+    pub len: u32,
 }
 
 /// One node.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Node {
-    pub(crate) kind: K,
+pub struct Node {
+    /// The kind, which gives the meaning of the other fields.
+    pub kind: K,
     /// `Ast::attrs` can have attributes of this node.
     has_attrs: bool,
-    pub(crate) flags: u16,
-    pub(crate) lo: u32,
-    pub(crate) hi: u32,
-    pub(crate) kids: Span,
-    pub(crate) a: u32,
-    pub(crate) b: u32,
+    /// The words and marks of the node, such as [`MUT`].
+    pub flags: u16,
+    /// The start in the source, without outer attributes.
+    pub lo: u32,
+    /// The end in the source.
+    pub hi: u32,
+    /// The children.
+    pub kids: Span,
+    /// A number that the kind explains.
+    pub a: u32,
+    /// A number that the kind explains.
+    pub b: u32,
 }
 
 /// The tree of one file or of one macro argument.
-pub(crate) struct Ast<'a> {
-    pub(crate) src: &'a [u8],
-    pub(crate) nodes: Vec<Node>,
-    pub(crate) items: Vec<Item>,
-    pub(crate) ids: Vec<Id>,
+#[derive(Debug)]
+pub struct Ast<'a> {
+    /// The complete source, also for the tree of a macro argument.
+    pub src: &'a [u8],
+    /// Each node. A child stands in front of its parent.
+    pub nodes: Vec<Node>,
+    /// The items and variants. The field `a` of their node is the index.
+    pub items: Vec<Item>,
+    /// The children of all nodes.
+    pub ids: Vec<Id>,
     /// The attributes in the order of their nodes.
-    pub(crate) attrs: Vec<Attr>,
+    pub attrs: Vec<Attr>,
     /// Each comment: start, end, `true` for a line comment.
-    pub(crate) comments: Vec<(u32, u32, bool)>,
+    pub comments: Vec<(u32, u32, bool)>,
     /// A literal holds `//` or `/*`.
-    pub(crate) quoted_marks: bool,
+    pub quoted_marks: bool,
     /// The expressions and types around the current one.
     depth: usize,
     /// More than [`MOST_NESTED`] parts nest, so the tree is not complete.
-    pub(crate) too_deep: bool,
+    pub too_deep: bool,
     /// An expression has more than [`SHORT_LIST`] others on its left side.
-    pub(crate) has_long_list: bool,
+    pub has_long_list: bool,
     /// The finished left side of the next expression.
     left: Option<Id>,
 }
 
 /// A node of a syntax tree. The tree of a macro argument starts at the source position `base`.
-#[derive(Clone, Copy)]
-pub(crate) struct N<'t> {
+#[derive(Clone, Copy, Debug)]
+pub struct N<'t> {
     node: SyntaxNode<'t>,
     base: u32,
 }
 
 impl<'t> N<'t> {
-    pub(crate) fn new(node: SyntaxNode<'t>) -> Self {
+    /// A node of the tree of the complete source.
+    pub fn new(node: SyntaxNode<'t>) -> Self {
         Self { node, base: 0 }
     }
 
@@ -469,7 +514,7 @@ fn lit_class(kind: Option<Kind>) -> u32 {
 
 impl<'a> Ast<'a> {
     /// An empty tree with the comments of `tree`.
-    pub(crate) fn new(tree: &'a SyntaxTree<'a>) -> Self {
+    pub fn new(tree: &'a SyntaxTree<'a>) -> Self {
         let mut comments = Vec::new();
         let mut quoted_marks = false;
         for (kind, r) in tree.root().tokens() {
@@ -478,7 +523,7 @@ impl<'a> Ast<'a> {
                 Kind::BlockComment(_) => comments.push((pos(r.start), pos(r.end), false)),
                 Kind::Literal(_) => {
                     let text = &tree.source()[r];
-                    quoted_marks |= contains(text, b"//") || contains(text, b"/*");
+                    quoted_marks |= text.windows(2).any(|w| w == b"//" || w == b"/*");
                 }
                 _ => {}
             }
@@ -498,25 +543,29 @@ impl<'a> Ast<'a> {
         }
     }
 
-    pub(crate) fn get(&self, id: Id) -> Node {
+    /// The node of an index.
+    pub fn get(&self, id: Id) -> Node {
         self.nodes[id as usize]
     }
 
-    pub(crate) fn kids(&self, id: Id) -> &[Id] {
+    /// The children of a node.
+    pub fn kids(&self, id: Id) -> &[Id] {
         let s = self.nodes[id as usize].kids;
         &self.ids[s.start as usize..(s.start + s.len) as usize]
     }
 
-    pub(crate) fn kid(&self, id: Id, i: usize) -> Id {
+    /// The child `i` of a node.
+    pub fn kid(&self, id: Id, i: usize) -> Id {
         self.kids(id)[i]
     }
 
-    pub(crate) fn text(&self, lo: u32, hi: u32) -> &'a [u8] {
+    /// The source in `lo..hi`.
+    pub fn text(&self, lo: u32, hi: u32) -> &'a [u8] {
         &self.src[lo as usize..hi as usize]
     }
 
     /// The text in front of `at` in its row.
-    pub(crate) fn row_front(&self, at: u32) -> &[u8] {
+    pub fn row_front(&self, at: u32) -> &[u8] {
         self.src[..at as usize]
             .rsplit(|b| *b == b'\n')
             .next()
@@ -524,25 +573,25 @@ impl<'a> Ast<'a> {
     }
 
     /// The start of the first comment in `lo..hi`.
-    pub(crate) fn first_comment(&self, lo: u32, hi: u32) -> Option<u32> {
+    pub fn first_comment(&self, lo: u32, hi: u32) -> Option<u32> {
         let i = self.comments.partition_point(|c| c.1 <= lo);
         self.comments.get(i).map(|c| c.0).filter(|start| *start < hi)
     }
 
     /// Is there a comment in `lo..hi`?
-    pub(crate) fn has_comment(&self, lo: u32, hi: u32) -> bool {
+    pub fn has_comment(&self, lo: u32, hi: u32) -> bool {
         self.first_comment(lo, hi).is_some()
     }
 
     /// Is there a comment in `lo..hi` that is no documentation?
-    pub(crate) fn has_plain_comment(&self, lo: u32, hi: u32) -> bool {
+    pub fn has_plain_comment(&self, lo: u32, hi: u32) -> bool {
         let first = self.comments.partition_point(|c| c.1 <= lo);
         let mut comments = self.comments[first..].iter().take_while(|c| c.0 < hi);
         comments.any(|c| !is_doc(self.text(c.0, c.1)))
     }
 
     /// The end of the comments behind `at` in its row. It is `at` when other text follows them in that row.
-    pub(crate) fn row_comments(&self, at: u32) -> u32 {
+    pub fn row_comments(&self, at: u32) -> u32 {
         let first = self.comments.partition_point(|c| c.1 <= at);
         let mut end = at;
         for c in &self.comments[first..] {
@@ -558,7 +607,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Does a `break` inside this node have a value?
-    pub(crate) fn breaks_with_value(&self, id: Id) -> bool {
+    pub fn breaks_with_value(&self, id: Id) -> bool {
         let lo = self.nodes[id as usize].lo;
         // The parts of a node are directly in front of it.
         let mut parts = self.nodes[..id as usize].iter().rev().take_while(|n| n.lo >= lo);
@@ -566,7 +615,7 @@ impl<'a> Ast<'a> {
     }
 
     /// The attributes of a node, outer and inner.
-    pub(crate) fn attrs(&self, id: Id) -> &[Attr] {
+    pub fn attrs(&self, id: Id) -> &[Attr] {
         if !self.nodes[id as usize].has_attrs {
             return &[];
         }
@@ -575,16 +624,18 @@ impl<'a> Ast<'a> {
         &self.attrs[start..start + len]
     }
 
-    pub(crate) fn has_outer_attr(&self, id: Id) -> bool {
+    /// Does an attribute or a documentation comment stand in front of the node?
+    pub fn has_outer_attr(&self, id: Id) -> bool {
         self.attrs(id).iter().any(|a| !a.inner)
     }
 
-    pub(crate) fn has_inner_attr(&self, id: Id) -> bool {
+    /// Does the node hold an inner attribute or an inner documentation comment?
+    pub fn has_inner_attr(&self, id: Id) -> bool {
         self.attrs(id).iter().any(|a| a.inner)
     }
 
     /// The start of a node with its outer attributes.
-    pub(crate) fn lo(&self, id: Id) -> u32 {
+    pub fn lo(&self, id: Id) -> u32 {
         let lo = self.nodes[id as usize].lo;
         self.attrs(id).iter().find(|a| !a.inner).map_or(lo, |a| a.lo.min(lo))
     }
@@ -666,7 +717,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower one expression.
-    pub(crate) fn expr(&mut self, n: N<'_>) -> Id {
+    pub fn expr(&mut self, n: N<'_>) -> Id {
         self.nested(n, Self::expr_list)
     }
 
@@ -1143,7 +1194,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower one path.
-    pub(crate) fn path(&mut self, n: N<'_>) -> Id {
+    pub fn path(&mut self, n: N<'_>) -> Id {
         let (lo, hi) = n.span();
         let els = self.els(n);
         // Most paths are one name.
@@ -1548,7 +1599,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower a block. `lo` is the start of its first keyword.
-    pub(crate) fn block(&mut self, n: N<'_>, lo: u32, label: u32, flags: u16) -> Id {
+    pub fn block(&mut self, n: N<'_>, lo: u32, label: u32, flags: u16) -> Id {
         let hi = n.hi();
         let mut kids = Kids::new();
         let mut inner = Vec::new();
@@ -1656,7 +1707,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower one pattern.
-    pub(crate) fn pat(&mut self, n: N<'_>) -> Id {
+    pub fn pat(&mut self, n: N<'_>) -> Id {
         let (lo, hi) = n.span();
         let els = self.els(n);
         let mut i = 0;
@@ -1939,7 +1990,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower one type.
-    pub(crate) fn ty(&mut self, n: N<'_>) -> Id {
+    pub fn ty(&mut self, n: N<'_>) -> Id {
         self.nested(n, Self::ty_rule)
     }
 
@@ -2087,7 +2138,7 @@ impl<'a> Ast<'a> {
     }
 
     /// The parameters of `for<..>` of a function pointer or a closure, and the other children.
-    pub(crate) fn binder_of(&self, id: Id) -> (&[Id], &[Id]) {
+    pub fn binder_of(&self, id: Id) -> (&[Id], &[Id]) {
         let node = self.get(id);
         let kids = self.kids(id);
         if node.flags & GLOBAL == 0 {

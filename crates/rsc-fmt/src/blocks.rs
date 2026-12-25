@@ -1,6 +1,5 @@
 //! Blocks: their statements, the gaps between them, and the comments in the gaps.
 
-use crate::ast::{ASYNC, CONST, GEN, Id, K, NONE, SEMI, TRY};
 use crate::comments::{rows, string_rows, trim_rows};
 use crate::expr::{Assign, Rhs};
 use crate::lists::ends_in_line_comment;
@@ -8,6 +7,7 @@ use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, pos};
 use crate::{Cfg, Engine, R, Row};
 use alloc::vec::Vec;
+use rsc_syntax::ast::{ASYNC, CONST, GEN, Id, K, NONE, SEMI, TRY};
 
 /// The mode of a block in the table of layouts.
 const BLOCK: u8 = 1 << 7;

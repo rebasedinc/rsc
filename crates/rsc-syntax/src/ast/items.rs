@@ -1,81 +1,108 @@
 //! Items: functions, types, traits, implementations, modules and macros.
 
 use super::attrs::attrs_at;
-use super::{Ast, CONST, El, GLOBAL, Id, K, Kids, MUT, N, NONE, PAREN, PIN, REF, REST};
-use crate::text::pos;
+use super::{Ast, CONST, El, GLOBAL, Id, K, Kids, MUT, N, NONE, PAREN, PIN, REF, REST, pos};
+use crate::{Kind, NodeKind};
 use alloc::vec::Vec;
-use rsc_syntax::{Kind, NodeKind};
 
 /// The form of an item.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum Form {
+pub enum Form {
+    /// A function. Its children are the parameters.
     Fn,
     /// A struct or a union. The open delimiter tells the form of its fields.
     Struct,
+    /// A variant of an enum. Its children are the fields.
     Variant,
+    /// An enum. Its children are the variants.
     Enum,
+    /// An implementation. Its children are the items.
     Impl,
+    /// A trait. Its children are the items.
     Trait,
+    /// `trait A = B;`.
     TraitAlias,
+    /// A type alias or an associated type.
     TypeAlias,
     /// `const` and `static`.
     Const,
     /// `const { .. }`.
     ConstBlock,
+    /// An import. `value` is its tree.
     Use,
+    /// `extern crate a as b;`.
     ExternCrate,
+    /// A module. Its children are the items when it has a body.
     Mod,
+    /// `extern { .. }`. Its children are the items.
     Foreign,
     /// `macro_rules!` and `macro`.
     MacroDef,
+    /// A macro call. `value` is the call.
     MacroCall,
     /// An item without a rule.
     Opaque,
 }
 
 /// The words in front of the keyword of an item, and other single tokens.
-pub(crate) mod word {
-    pub(crate) const DEFAULT: u16 = 1;
-    pub(crate) const CONST: u16 = 1 << 1;
-    pub(crate) const ASYNC: u16 = 1 << 2;
-    pub(crate) const GEN: u16 = 1 << 3;
-    pub(crate) const UNSAFE: u16 = 1 << 4;
-    pub(crate) const SAFE: u16 = 1 << 5;
-    pub(crate) const EXTERN: u16 = 1 << 6;
-    pub(crate) const AUTO: u16 = 1 << 7;
+pub mod word {
+    /// `default`.
+    pub const DEFAULT: u16 = 1;
+    /// `const`.
+    pub const CONST: u16 = 1 << 1;
+    /// `async`.
+    pub const ASYNC: u16 = 1 << 2;
+    /// `gen`.
+    pub const GEN: u16 = 1 << 3;
+    /// `unsafe`.
+    pub const UNSAFE: u16 = 1 << 4;
+    /// `safe`.
+    pub const SAFE: u16 = 1 << 5;
+    /// `extern`.
+    pub const EXTERN: u16 = 1 << 6;
+    /// `auto`.
+    pub const AUTO: u16 = 1 << 7;
     /// `static mut`.
-    pub(crate) const MUT: u16 = 1 << 8;
+    pub const MUT: u16 = 1 << 8;
     /// `impl !Trait`.
-    pub(crate) const NOT: u16 = 1 << 9;
+    pub const NOT: u16 = 1 << 9;
 }
 
 /// An item. A range that the item does not have is `(0, 0)`, a node is `NONE`.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Item {
-    pub(crate) form: Form,
-    pub(crate) vis: (u32, u32),
-    pub(crate) words: u16,
+pub struct Item {
+    /// The form.
+    pub form: Form,
+    /// The visibility and an `impl` restriction.
+    pub vis: (u32, u32),
+    /// The words of [`word`].
+    pub words: u16,
     /// The string behind `extern`. The new name of an `extern crate`.
-    pub(crate) abi: (u32, u32),
-    pub(crate) keyword: (u32, u32),
-    pub(crate) name: (u32, u32),
-    pub(crate) generics: Id,
+    pub abi: (u32, u32),
+    /// The word that gives the form.
+    pub keyword: (u32, u32),
+    /// The name.
+    pub name: (u32, u32),
+    /// The generic parameters.
+    pub generics: Id,
     /// The predicates in front of the body, or in front of `=`.
-    pub(crate) preds: Id,
+    pub preds: Id,
     /// The predicates behind the type of an alias.
-    pub(crate) preds_after: Id,
-    pub(crate) bounds: Id,
+    pub preds_after: Id,
+    /// The supertraits, or the bounds of an associated type.
+    pub bounds: Id,
     /// The output, the type, or the type of an implementation.
-    pub(crate) ty: Id,
+    pub ty: Id,
     /// The trait of an implementation.
-    pub(crate) of: Id,
+    pub of: Id,
     /// The value, or the macro call.
-    pub(crate) value: Id,
-    pub(crate) body: Id,
+    pub value: Id,
+    /// The block of a function or a constant.
+    pub body: Id,
     /// The open delimiter of the parameters, fields or items, or the `=`. 0 when there is none.
-    pub(crate) open: u32,
+    pub open: u32,
     /// The end of the close delimiter.
-    pub(crate) close: u32,
+    pub close: u32,
 }
 
 impl Item {
@@ -100,7 +127,8 @@ impl Item {
         }
     }
 
-    pub(crate) fn has(&self, bit: u16) -> bool {
+    /// Has the item this word of [`word`]?
+    pub fn has(&self, bit: u16) -> bool {
         self.words & bit != 0
     }
 }
@@ -172,12 +200,12 @@ impl<'t> Cur<'_, 't> {
 
 impl<'a> Ast<'a> {
     /// The item of a `StItem` or `Variant` node.
-    pub(crate) fn item_of(&self, id: Id) -> &Item {
+    pub fn item_of(&self, id: Id) -> &Item {
         &self.items[self.get(id).a as usize]
     }
 
     /// Lower a file: its inner attributes and its items.
-    pub(crate) fn file(&mut self, n: N<'_>) -> Id {
+    pub fn file(&mut self, n: N<'_>) -> Id {
         let mut inner = Vec::new();
         let mut kids = Kids::new();
         for c in n.children() {
@@ -196,7 +224,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower one item.
-    pub(crate) fn item(&mut self, n: N<'_>) -> Id {
+    pub fn item(&mut self, n: N<'_>) -> Id {
         let (mut lo, hi) = n.span();
         let els = self.els(n);
         let mut cur = Cur { els: &els, i: 0 };

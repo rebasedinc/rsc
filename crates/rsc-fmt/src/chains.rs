@@ -1,11 +1,11 @@
 //! Chains of method calls, fields, `?` and `.await`.
 
-use crate::ast::{ANGLE, Id, K};
 use crate::comments::rows;
 use crate::shape::Shape;
 use crate::text::{P, Text, first_line, last_line_extendable};
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
+use rsc_syntax::ast::{ANGLE, Id, K};
 
 /// What stands in front of the dot of a tuple field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
