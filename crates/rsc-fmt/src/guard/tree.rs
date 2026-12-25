@@ -68,8 +68,8 @@ struct Events<'a> {
     digest: Digest,
     /// The source of the element that the walk reads.
     at: Range<usize>,
-    /// The digest behind each event, when the caller looks for a difference.
-    steps: Option<Vec<(Range<usize>, u64)>>,
+    /// The reader of the digest of each event. Without one, `digest` is the digest of all events.
+    each: Option<&'a mut dyn FnMut(Range<usize>, u64)>,
 }
 
 impl<'a> Events<'a> {
@@ -113,9 +113,12 @@ impl<'a> Events<'a> {
                 Event::Crates(crates) => crates.sort_unstable(),
                 _ => {}
             }
-            event.hash(&mut self.digest);
-            if let Some(steps) = &mut self.steps {
-                steps.push((at, self.digest.finish()));
+            if let Some(each) = &mut self.each {
+                let mut digest = Digest::default();
+                event.hash(&mut digest);
+                each(at, digest.finish());
+            } else {
+                event.hash(&mut self.digest);
             }
         }
     }
@@ -136,16 +139,23 @@ pub(super) fn difference(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>) -> Opt
     }
     // Only a defect of a layout rule gets here, so the second walk can keep a digest for each event.
     let [old, new] = [before, after].map(|tree| {
-        let steps = Some(Vec::new());
-        let events = Events {
-            steps,
-            ..Events::default()
-        };
-        events.read(tree).steps.unwrap_or_default()
+        let mut all = Vec::new();
+        elements(tree, &mut |at, digest| all.push((at, digest)));
+        all
     });
     let same = old.iter().zip(&new).take_while(|(a, b)| a.1 == b.1).count();
     let end = before.source().len();
     Some(old.into_iter().nth(same).map_or(end..end, |(at, _)| at))
+}
+
+/// Give `each` the place and a digest of each element of a tree, in the order of the source. Adjacent imports are one
+/// element, and so are the input of a macro and an attribute. A mark that a layout can add or remove is none.
+fn elements<'a>(tree: &'a SyntaxTree<'_>, each: &'a mut dyn FnMut(Range<usize>, u64)) {
+    let events = Events {
+        each: Some(each),
+        ..Events::default()
+    };
+    events.read(tree);
 }
 
 fn significant(node: SyntaxNode<'_>) -> impl Iterator<Item = Element<'_>> + Clone {

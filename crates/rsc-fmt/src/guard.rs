@@ -19,23 +19,27 @@ pub(crate) fn difference(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>) -> Opt
         .or_else(|| lost_comment(before, after))
 }
 
-/// The comments of a tree, each with a digest of its words. The margin of a block comment can change, and a list can put
-/// a comment behind another item, so the caller compares neither the space nor the order. Documentation is an attribute,
-/// so the other two comparisons read it.
-fn comments<'a>(tree: &'a SyntaxTree<'_>) -> impl Iterator<Item = (Range<usize>, u64)> + 'a {
-    let comment = |(kind, _): &(Kind, _)| matches!(kind, Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None));
-    tree.root().tokens().filter(comment).map(|(_, range)| {
-        let margin = |b: &u8| b.is_ascii_whitespace() || matches!(b, b'/' | b'*');
-        let words = tree.source()[range.clone()]
-            .split(margin)
-            .filter(|word| !word.is_empty());
-        let sum = words.fold(0_u64, |sum, word| {
-            let mut digest = Digest::default();
-            digest.write(word);
-            sum.wrapping_add(digest.finish())
-        });
-        (range, sum)
+/// Documentation is an attribute, so the structure of a tree holds it.
+fn is_comment(kind: Kind) -> bool {
+    matches!(kind, Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None))
+}
+
+/// A digest of the words of a comment. The margin of a block comment can change, so the space does not count.
+fn words(comment: &[u8]) -> u64 {
+    let margin = |b: &u8| b.is_ascii_whitespace() || matches!(b, b'/' | b'*');
+    let words = comment.split(margin).filter(|word| !word.is_empty());
+    words.fold(0, |sum, word| {
+        let mut digest = Digest::default();
+        digest.write(word);
+        sum.wrapping_add(digest.finish())
     })
+}
+
+/// The comments of a tree, each with a digest of its words. A list can put a comment behind another item, so the caller
+/// does not compare the order.
+fn comments<'a>(tree: &'a SyntaxTree<'_>) -> impl Iterator<Item = (Range<usize>, u64)> + 'a {
+    let comments = tree.root().tokens().filter(|(kind, _)| is_comment(*kind));
+    comments.map(|(_, range)| (range.clone(), words(&tree.source()[range])))
 }
 
 /// The first comment that `after` does not hold.
