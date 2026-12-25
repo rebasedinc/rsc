@@ -642,6 +642,8 @@ Code below an attribute macro, such as `#[tokio::main]`, has the types that it h
 | Code without a type | Reason |
 | --- | --- |
 | A use of another crate | The store holds no record of that crate. |
+| A name of the prelude, such as `Vec`, below a glob import of such a crate | The import can hide the name. |
+| A name of an item whose `cfg` the host cannot decide | The name can also come from the prelude or from another crate. |
 | The output of a macro of another crate | The expansion does not have that macro. |
 | A call with a constant in its path, such as `s.as_chunks::<3>()` | The analysis does not read that constant yet. |
 

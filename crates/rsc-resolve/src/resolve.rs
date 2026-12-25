@@ -722,6 +722,16 @@ impl<'t> Model<'t> {
                 table.entry(import.binding.into()).or_insert((None, false));
             }
         }
+        for (scope, name) in &self.undecided {
+            let names = &mut names[*scope];
+            if name.is_empty() {
+                names.open.push(("".into(), false));
+                continue;
+            }
+            for table in [&mut names.types, &mut names.values] {
+                table.insert((*name).into(), (None, false));
+            }
+        }
         let resolving = (1..self.defs.len()).map(|d| (key(d), self.defs[d].at)).collect();
         let opened = (1..self.defs.len())
             .filter_map(|d| match self.follow(Decl::Def(d)) {

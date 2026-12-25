@@ -344,6 +344,8 @@ pub(crate) struct Model<'t> {
     pub(crate) partial: Option<&'static str>,
     /// A macro that is not known can add any item. A derive adds impls of its own type alone.
     pub(crate) open: bool,
+    /// The names that an item with an undecided `cfg` can bind, with their scope. The empty name is any name.
+    pub(crate) undecided: Vec<(usize, &'t str)>,
 }
 
 enum Registration<'t> {
@@ -1071,6 +1073,7 @@ pub(crate) fn collect<'t, 'c>(
             modern: input.edition >= Edition::E2018,
             partial: None,
             open: false,
+            undecided: Vec::new(),
         },
         calls: Vec::new(),
         bodies: BTreeMap::new(),
@@ -1149,6 +1152,20 @@ impl<'t> Collector<'t, '_> {
 
     fn partial(&mut self, reason: &'static str) {
         self.model.partial.get_or_insert(reason);
+    }
+
+    /// Keep each name of an item whose `cfg` the host cannot decide. The item can hide a name of the prelude.
+    fn undecided(&mut self, node: SyntaxNode<'t>, scope: usize) {
+        self.partial("cfg");
+        let names = match header(&direct(node)) {
+            ("impl", _) => Vec::new(),
+            ("use", _) => (leaves(node).iter())
+                .map(|leaf| leaf.name.map_or("", |_| leaf.binding))
+                .collect(),
+            ("extern" | "", _) => vec![""],
+            (_, name) => vec![name],
+        };
+        self.model.undecided.extend(names.into_iter().map(|name| (scope, name)));
     }
 
     /// Add each name in the tokens of a node to the seeds. A glob path in macro tokens can re-export any name.
@@ -1454,7 +1471,7 @@ impl<'t> Collector<'t, '_> {
         match attrs.active {
             Some(true) => {}
             Some(false) => return,
-            None => return self.partial("cfg"),
+            None => return self.undecided(node, scope),
         }
         let words = direct(node);
         if self.call(file, node, &words, scope, None) {
@@ -1485,7 +1502,7 @@ impl<'t> Collector<'t, '_> {
                 match own.active {
                     Some(true) => {}
                     Some(false) => return,
-                    None => return self.partial("cfg"),
+                    None => return self.undecided(node, scope),
                 }
                 // `#![macro_use]` in the body has the same effect as the attribute of the item.
                 attrs.macro_use = attrs.macro_use.or(own.macro_use);

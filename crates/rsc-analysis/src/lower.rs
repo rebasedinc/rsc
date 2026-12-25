@@ -919,8 +919,10 @@ impl<'a> World<'a> {
                 },
                 Some(Named::Free) => self.cx.s.child(self.prelude, first, value),
                 Some(Named::Glob(_)) => {
-                    let globs = krate.globs(file, start).map(|g| self.cx.s.path(g, false));
-                    let mut found = globs.chain([self.prelude]).map(|m| self.cx.s.child(m, first, value));
+                    let globs: Vec<D> = krate.globs(file, start).map(|g| self.cx.s.path(g, false)).collect();
+                    // A module that is not known can have the name, so the prelude does not decide it.
+                    let prelude = (!globs.contains(&NO)).then_some(self.prelude);
+                    let mut found = (globs.into_iter().chain(prelude)).map(|m| self.cx.s.child(m, first, value));
                     found.find(|d| *d != NO).unwrap_or(NO)
                 }
                 None => NO,

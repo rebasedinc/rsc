@@ -1544,25 +1544,29 @@ fn proved_edits() {
 }
 
 /// Contract: a finding proves its edit only when no part that the check cannot read can give the method. Each line hides
-/// a trait with a method `first`, or can hide one. The own method of a `&[T]` wins over each trait. Defect: `--fix` calls
-/// the method of another trait, and the code still compiles.
+/// a trait with a method `first`, or can hide one. The own method of a `&[T]` wins over each trait. A part that can bind
+/// the name `Vec` leaves the first call without a finding. Defect: `--fix` calls the method of another trait or type, and
+/// the code still compiles.
 #[test]
 fn unread_parts_prove_no_edit() {
     let calls = "fn read(v: &Vec<i32>, s: &[i32]) { let _ = (v.get(0), s.get(0)); }";
     for (line, proved) in [
-        ("#[derive(ext::Pick)] struct S;", true),
-        ("thread_local! { static A: u8 = const { 0 }; }", true),
-        ("use ext::Pick;", false),
-        ("use ext::Pick as _;", false),
-        ("use ext::*;", false),
-        ("ext::pick! { Vec<i32> }", false),
-        ("#[ext::pick] impl S {} struct S;", false),
-        ("mod pick;", false),
-        ("include!(\"pick.rs\");", false),
-        ("#[cfg(set)] mod pick { use super::*; }", false),
+        ("#[derive(ext::Pick)] struct S;", &[true, true][..]),
+        ("thread_local! { static A: u8 = const { 0 }; }", &[true, true]),
+        ("use ext::Pick;", &[false, true]),
+        ("use ext::Pick as _;", &[false, true]),
+        ("use ext::*;", &[true]),
+        ("#[cfg(set)] use std::collections::VecDeque as Vec;", &[true]),
+        ("#[cfg(set)] struct Vec<T>(T);", &[true]),
+        ("#[cfg(set)] ext::pick! {}", &[true]),
+        ("ext::pick! { Vec<i32> }", &[false, true]),
+        ("#[ext::pick] impl S {} struct S;", &[false, true]),
+        ("mod pick;", &[false, true]),
+        ("include!(\"pick.rs\");", &[false, true]),
+        ("#[cfg(set)] mod pick { use super::*; }", &[false, true]),
         (
             "trait Pick { fn first(&self); } #[cfg(set)] impl Pick for Vec<i32> { fn first(&self) {} }",
-            false,
+            &[false, true],
         ),
     ] {
         let mut got = Vec::new();
@@ -1575,7 +1579,7 @@ fn unread_parts_prove_no_edit() {
             |rule| rule == "clippy::get_first",
             |hit| got.push(hit.proved),
         );
-        assert_eq!(got, [proved, true], "{line}");
+        assert_eq!(got, proved, "{line}");
     }
 }
 
