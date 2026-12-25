@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+rsc-fmt = { path = "../crates/rsc-fmt" }
 rsc-syntax = { path = "../crates/rsc-syntax" }
 
 [lints]

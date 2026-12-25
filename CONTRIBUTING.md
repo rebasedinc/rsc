@@ -5,9 +5,9 @@ On the development Mac, `~/machine` owns tool installation.
 
 ## Local checks
 
-1. Run `cargo xtask fix` to format the sources and apply Clippy fixes.
-   For a focused change, use `cargo xtask fix -p rsc-lint -p xtask`.
-   Use only `-p NAME` or `--package NAME` pairs to limit both tools. Other options retain workspace formatting.
+1. Run `cargo xtask fix` to format the sources with `rsc-fmt` and apply Clippy fixes.
+   For a focused change, use `cargo xtask fix -p rsc-lint -p xtask`. The options limit only Clippy.
+   Use `cargo xtask fmt` to format without Clippy. Both read `rustfmt.toml`, and pinned rustfmt accepts the result.
 2. Test the affected packages. Use `cargo xtask test -p rsc-syntax` for conformance and fuzz corpus replay.
    For macro expansion, run `cargo xtask test -p rsc-resolve -p rsc-lint --test expansion`.
    Use `cargo xtask test -p rsc-resolve --test project` for dependency aliases, visibility and host inputs.

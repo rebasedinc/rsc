@@ -6,19 +6,33 @@ mod fuzz;
 mod stability;
 mod unicode;
 
+use rsc_fmt::{Options, Settings, Value};
+use rsc_syntax::Edition;
 use std::{
+    borrow::Cow,
     env,
     ffi::OsString,
-    fs::{File, TryLockError},
+    fs::{self, File, TryLockError},
     io,
+    num::NonZero,
+    path::Path,
     process::{Child, Command, ExitCode, ExitStatus},
-    thread,
+    thread::{self, ScopedJoinHandle},
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [--pinned | --record | clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY [--targets DIRECTORY]\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-fmt --manifest FILE [--capture DIRECTORY | --replay]\n       cargo xtask compare-fmt --manifest FILE --review CHANNEL DIRECTORY\n       cargo xtask compare-fmt --manifest FILE --against FILE\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_config|lint_catalog|lint] --build | --runs COUNT --seed SEED\n       cargo xtask std-stability\n       cargo xtask unicode UCD_DIRECTORY";
+const USAGE: &str = "Usage: cargo xtask fix [Clippy options]\n       cargo xtask fmt [--check]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [--pinned | --record | clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY [--targets DIRECTORY]\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-fmt --manifest FILE [--capture DIRECTORY | --replay]\n       cargo xtask compare-fmt --manifest FILE --review CHANNEL DIRECTORY\n       cargo xtask compare-fmt --manifest FILE --against FILE\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_config|lint_catalog|lint] --build | --runs COUNT --seed SEED\n       cargo xtask std-stability\n       cargo xtask unicode UCD_DIRECTORY";
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 const TOOLCHAIN: &str = include_str!("../../rust-toolchain.toml");
 const STANDALONE: [&str; 2] = ["tools/lexer-oracle/Cargo.toml", "fuzz/Cargo.toml"];
+/// The Rust files that are inputs of a test or a fuzz target. Each other one has the layout of rsc-fmt.
+const INPUTS: [&str; 5] = [
+    ":(exclude)fuzz/corpus",
+    ":(exclude)crates/rsc-fmt/tests/fixtures",
+    ":(exclude)crates/rsc-syntax/tests/fixtures",
+    ":(exclude,glob)crates/rsc-lint/tests/fixtures/*/**",
+    ":(exclude)crates/rsc-lint/tests/fixtures/checkout.rs",
+];
 const STEP_LIMIT: Duration = Duration::from_secs(600);
 
 fn main() -> ExitCode {
@@ -100,6 +114,8 @@ fn run(args: &[OsString]) -> Result<(), String> {
         Some("std-stability") if options.is_empty() => stability::generate(),
         Some("unicode") => unicode::generate(options),
         Some("fix") => fix(options),
+        Some("fmt") if options.is_empty() => format_sources(false),
+        Some("fmt") if options == ["--check"] => format_sources(true),
         Some("test") => cargo(&["test", "--locked", "--all-features"], options),
         Some("gate") if options.is_empty() => {
             fix(&[])?;
@@ -133,16 +149,7 @@ fn machine_lease() -> Result<File, String> {
 }
 
 fn fix(options: &[OsString]) -> Result<(), String> {
-    // Only a list of package pairs has the same meaning for both tools.
-    if !options.is_empty()
-        && options
-            .chunks(2)
-            .all(|pair| matches!(pair, [flag, _] if flag == "-p" || flag == "--package"))
-    {
-        cargo(&["fmt"], options)?;
-    } else {
-        format_sources(false)?;
-    }
+    format_sources(false)?;
     cargo(
         &[
             "clippy",
@@ -157,13 +164,72 @@ fn fix(options: &[OsString]) -> Result<(), String> {
     )
 }
 
+/// Formats each source of the repository with rsc-fmt, or names the files that it would change.
 fn format_sources(check: bool) -> Result<(), String> {
-    let options: &[OsString] = if check { &[OsString::from("--check")] } else { &[] };
-    cargo(&["fmt", "--all"], options)?;
-    for manifest in STANDALONE {
-        cargo(&["fmt", "--manifest-path", manifest], options)?;
+    eprintln!("rsc-fmt");
+    let options = format_options()?;
+    let list = Command::new("git")
+        .current_dir(ROOT)
+        .args("ls-files -z --cached --others --exclude-standard -- *.rs".split(' '))
+        .args(INPUTS)
+        .output()
+        .map_err(|e| format!("git ls-files: {e}"))?;
+    if !list.status.success() {
+        return Err(String::from_utf8_lossy(&list.stderr).into_owned());
     }
-    Ok(())
+    let list = String::from_utf8(list.stdout).map_err(|e| e.to_string())?;
+    // Git also names a file that is deleted and not staged yet.
+    let exists = |name: &&str| Path::new(ROOT).join(name).exists();
+    let names: Vec<_> = list.split_terminator('\0').filter(exists).collect();
+    let threads = thread::available_parallelism().map_or(1, NonZero::get);
+    let errors = thread::scope(|scope| {
+        let workers = names.chunks(names.len().div_ceil(threads).max(1)).map(|names| {
+            let error = move |name: &&str| format_source(name, options, check).err();
+            // The formatter needs this stack in a build without optimization.
+            let thread = thread::Builder::new().stack_size(8 << 20);
+            thread.spawn_scoped(scope, move || names.iter().filter_map(error).collect::<Vec<_>>())
+        });
+        let workers = workers.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        let join = |worker: ScopedJoinHandle<'_, _>| worker.join().map_err(|_| "a format thread panicked".to_owned());
+        workers.into_iter().map(join).collect::<Result<Vec<_>, _>>()
+    })?;
+    let errors = errors.concat();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+fn format_source(name: &str, options: Options, check: bool) -> Result<(), String> {
+    let path = Path::new(ROOT).join(name);
+    let failed = |e: io::Error| format!("{name}: {e}");
+    let source = fs::read(&path).map_err(failed)?;
+    let tree = rsc_syntax::parse(&source, Edition::E2024);
+    let layout = rsc_fmt::format(&tree, options).map_err(|e| format!("{name}: {e:?}"))?;
+    match layout.text {
+        _ if !layout.kept.is_empty() => Err(format!("{name}: rsc-fmt has no layout for {:?}", layout.kept)),
+        Cow::Owned(_) if check => Err(format!("{name}: run `cargo xtask fmt`")),
+        Cow::Owned(text) => fs::write(&path, text).map_err(failed),
+        Cow::Borrowed(_) => Ok(()),
+    }
+}
+
+/// The settings of `rustfmt.toml`, which the editors also read. Each row there is `key = value`.
+fn format_options() -> Result<Options, String> {
+    let mut settings = Settings::new(true);
+    for row in include_str!("../../rustfmt.toml").lines().filter(|row| !row.is_empty()) {
+        let (key, value) = row.split_once(" = ").ok_or(row)?;
+        let value = match (value.parse(), value.parse()) {
+            (Ok(on), _) => Value::Flag(on),
+            (_, Ok(number)) => Value::Number(number),
+            _ => Value::Text(value.trim_matches('"')),
+        };
+        settings
+            .set(key, value)
+            .map_err(|e| format!("rustfmt.toml: `{row}`: {e:?}"))?;
+    }
+    Ok(settings.options(Edition::E2024))
 }
 
 fn check() -> Result<(), String> {
@@ -224,7 +290,7 @@ fn pinned_channel() -> Result<&'static str, String> {
 fn command_on(channel: &str, program: &str) -> Command {
     let mut command = Command::new("rustup");
     command
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+        .current_dir(ROOT)
         .args(["run", channel, program])
         .env("RUSTUP_TOOLCHAIN", channel)
         .env("RUSTUP_AUTO_INSTALL", "0")
