@@ -12,12 +12,7 @@ extern crate rustc_interface;
 extern crate rustc_middle;
 extern crate rustc_span;
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    env, fs,
-    io::Write as _,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, env, fs, io::Write as _, path::PathBuf};
 
 use rsc_analysis::{Ty, Typed, Types};
 use rsc_resolve::{Crate, Input};
@@ -34,8 +29,8 @@ use rustc_span::{FileName, Span, Symbol, edition};
 
 const ROWS: &str = "TYPE_ORACLE";
 
-/// The index of a file and the first and the last byte of an expression.
-type Place = (usize, usize, usize);
+/// The expressions of each file by their first and their last byte, also of a file that the crate facts do not hold.
+type Rows<'tcx> = BTreeMap<PathBuf, BTreeMap<(usize, usize), Row<'tcx>>>;
 
 /// What rustc and rsc-analysis state for one expression.
 struct Row<'tcx> {
@@ -88,31 +83,27 @@ fn compare(tcx: TyCtxt<'_>) -> Result<(), String> {
         cfg: &cfg,
     };
     let facts = Crate::read(name, &input, &mut |path| Some(fs::read(base.join(path)).ok()?.leak()));
-    // The first tree of a file stands for each branch of a macro call that has a tree of its own.
-    let mut files = HashMap::new();
-    for (i, (path, _)) in facts.files().enumerate() {
-        files.entry(base.join(path)).or_insert(i);
-    }
-
-    let mut rows = BTreeMap::new();
+    let mut rows = Rows::new();
     for owner in tcx.hir_body_owners().filter(|d| !tcx.is_typeck_child(d.to_def_id())) {
         let mut body = Body {
             tcx,
             types: tcx.typeck(owner),
-            files: &files,
             rows: &mut rows,
         };
         body.visit_body(tcx.hir_body_owned_by(owner));
     }
     let types = Types::new(&facts);
-    for (file, (path, tree)) in facts.files().enumerate() {
-        let first = files[&base.join(path)];
+    let paths: Vec<_> = facts.files().map(|(path, _)| base.join(path)).collect();
+    for (file, (_, tree)) in facts.files().enumerate() {
+        let Some(rows) = rows.get_mut(&paths[file]) else {
+            continue;
+        };
         for item in tree.root().descendants().filter(|n| n.kind() == NodeKind::Item) {
             let Some(typed) = Typed::of(&types, file, &item.range()) else {
                 continue;
             };
             for node in item.descendants() {
-                if let Some(row) = rows.get_mut(&(first, node.range().start, node.range().end)) {
+                if let Some(row) = rows.get_mut(&(node.range().start, node.range().end)) {
                     row.own = row.own.take().or_else(|| typed.ty(node));
                 }
             }
@@ -122,10 +113,10 @@ fn compare(tcx: TyCtxt<'_>) -> Result<(), String> {
     let judge = Judge {
         tcx,
         types: &types,
-        files: &files,
+        paths: &paths,
     };
     let mut counts = [0; 4];
-    for row in rows.values() {
+    for row in rows.values().flat_map(BTreeMap::values) {
         let class = match row.own.as_ref().map(|own| judge.verdict(own, row.rustc)) {
             Some(Some(true)) => 0,
             Some(Some(false)) => 1,
@@ -149,23 +140,22 @@ fn compare(tcx: TyCtxt<'_>) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// The place of code that the source writes. Code from a macro has none.
-fn place(tcx: TyCtxt<'_>, files: &HashMap<PathBuf, usize>, span: Span) -> Option<Place> {
+/// The file, the first and the last byte of code that the source writes. Code from a macro has none.
+fn place(tcx: TyCtxt<'_>, span: Span) -> Option<(PathBuf, (usize, usize))> {
     if !span.ctxt().is_root() || span.is_dummy() {
         return None;
     }
     let file = tcx.sess.source_map().lookup_source_file(span.lo());
     let FileName::Real(name) = &file.name else { return None };
     let at = |p| file.original_relative_byte_pos(p).0 as usize;
-    Some((*files.get::<Path>(name.local_path()?)?, at(span.lo()), at(span.hi())))
+    Some((name.local_path()?.to_owned(), (at(span.lo()), at(span.hi()))))
 }
 
 /// Collects the type of each expression of one body.
 struct Body<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     types: &'tcx ty::TypeckResults<'tcx>,
-    files: &'a HashMap<PathBuf, usize>,
-    rows: &'a mut BTreeMap<Place, Row<'tcx>>,
+    rows: &'a mut Rows<'tcx>,
 }
 
 impl<'tcx> Visitor<'tcx> for Body<'_, 'tcx> {
@@ -187,7 +177,7 @@ impl<'tcx> Visitor<'tcx> for Body<'_, 'tcx> {
             }
             _ => false,
         };
-        if let Some(place) = place(self.tcx, self.files, e.span).filter(|_| !made)
+        if let Some((path, range)) = place(self.tcx, e.span).filter(|_| !made)
             && let Some(rustc) = self.types.node_type_opt(e.hir_id)
         {
             let row = Row {
@@ -195,7 +185,7 @@ impl<'tcx> Visitor<'tcx> for Body<'_, 'tcx> {
                 rustc,
                 own: None,
             };
-            self.rows.entry(place).or_insert(row);
+            self.rows.entry(path).or_default().entry(range).or_insert(row);
         }
         intravisit::walk_expr(self, e);
     }
@@ -204,7 +194,8 @@ impl<'tcx> Visitor<'tcx> for Body<'_, 'tcx> {
 struct Judge<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     types: &'a Types<'a>,
-    files: &'a HashMap<PathBuf, usize>,
+    /// The path of each file of the crate facts.
+    paths: &'a [PathBuf],
 }
 
 impl<'tcx> Judge<'_, 'tcx> {
@@ -252,8 +243,8 @@ impl<'tcx> Judge<'_, 'tcx> {
     /// Whether an answer names this struct, enum or union.
     fn names(&self, own: &Ty, id: DefId) -> bool {
         if let Some((file, item)) = self.types.declaration(own) {
-            let name = self.tcx.def_ident_span(id).and_then(|s| place(self.tcx, self.files, s));
-            return name.is_some_and(|(f, start, _)| f == file && item.range().contains(&start));
+            let name = self.tcx.def_ident_span(id).and_then(|s| place(self.tcx, s));
+            return name.is_some_and(|(path, (start, _))| path == self.paths[file] && item.range().contains(&start));
         }
         let below = |path: &str| path.split_once("::").map(|(_, path)| path.to_owned());
         !id.is_local()
