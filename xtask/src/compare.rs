@@ -2,11 +2,12 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    env,
     ffi::OsString,
     fs,
     io::{BufRead, BufReader, Read},
     path::Path,
-    process::Stdio,
+    process::{self, Stdio},
 };
 
 use crate::{command, step, wait};
@@ -75,6 +76,45 @@ pub(super) fn run(paths: &[OsString]) -> Result<(), String> {
         ])
         .args(paths);
     step("compare with the pinned compiler", &mut cargo)
+}
+
+/// Compare the types that rsc-analysis states with rustc on each crate of these Cargo workspaces.
+pub(super) fn types(workspaces: &[OsString]) -> Result<(), String> {
+    let target = Path::new(crate::ROOT).join("target/type-oracle");
+    let mut build = command("cargo")?;
+    build
+        .args("build --release --locked --manifest-path tools/type-oracle/Cargo.toml --target-dir".split(' '))
+        .arg(&target);
+    step("build the type oracle", &mut build)?;
+    let oracle = target
+        .join("release/type-oracle")
+        .with_extension(env::consts::EXE_EXTENSION);
+    // The name differs in each run, so Cargo checks each crate again.
+    let rows = target.join(format!("{}.tsv", process::id()));
+    for workspace in workspaces {
+        let mut check = command("cargo")?;
+        check
+            .current_dir(workspace)
+            .args(["check", "--workspace", "--target-dir"])
+            .arg(&target)
+            .env("RUSTC_WORKSPACE_WRAPPER", &oracle)
+            .env("TYPE_ORACLE", &rows);
+        step(&format!("compare the types of {}", workspace.display()), &mut check)?;
+    }
+    let text = fs::read_to_string(&rows).map_err(|e| format!("{}: {e}", rows.display()))?;
+    fs::remove_file(&rows).map_err(|e| format!("{}: {e}", rows.display()))?;
+    let mut total = [0_u64; 4];
+    for row in text.lines() {
+        for (sum, count) in total.iter_mut().zip(row.split('\t').skip(1)) {
+            *sum += count.parse::<u64>().map_err(|e| format!("{row}: {e}"))?;
+        }
+    }
+    let [exact, part, none, wrong] = total;
+    println!("crate\texact\tpart\tnone\twrong\n{text}total\t{exact}\t{part}\t{none}\t{wrong}");
+    if wrong > 0 {
+        return Err(format!("{wrong} types differ from rustc"));
+    }
+    Ok(())
 }
 
 /// Check both native namespaces. A driver that skips Clippy would also accept the control case.

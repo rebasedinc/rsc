@@ -21,10 +21,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "Usage: cargo xtask fix [Clippy options]\n       cargo xtask fmt [--check]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [--pinned | --record | clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY [--targets DIRECTORY]\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-fmt --manifest FILE [--capture DIRECTORY | --replay]\n       cargo xtask compare-fmt --manifest FILE --review CHANNEL DIRECTORY\n       cargo xtask compare-fmt --manifest FILE --against FILE\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_config|lint_catalog|lint] --build | --runs COUNT --seed SEED\n       cargo xtask std-stability\n       cargo xtask unicode UCD_DIRECTORY";
+const USAGE: &str = "Usage: cargo xtask fix [Clippy options]\n       cargo xtask fmt [--check]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [--pinned | --record | clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY [--targets DIRECTORY]\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-fmt --manifest FILE [--capture DIRECTORY | --replay]\n       cargo xtask compare-fmt --manifest FILE --review CHANNEL DIRECTORY\n       cargo xtask compare-fmt --manifest FILE --against FILE\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask compare-types DIRECTORY...\n       cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_config|lint_catalog|lint] --build | --runs COUNT --seed SEED\n       cargo xtask std-stability\n       cargo xtask unicode UCD_DIRECTORY";
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 const TOOLCHAIN: &str = include_str!("../../rust-toolchain.toml");
-const STANDALONE: [&str; 2] = ["tools/lexer-oracle/Cargo.toml", "fuzz/Cargo.toml"];
+const STANDALONE: [&str; 3] = [
+    "tools/lexer-oracle/Cargo.toml",
+    "tools/type-oracle/Cargo.toml",
+    "fuzz/Cargo.toml",
+];
 /// The Rust files that are inputs of a test or a fuzz target. Each other one has the layout of rsc-fmt.
 const INPUTS: [&str; 5] = [
     ":(exclude)fuzz/corpus",
@@ -53,7 +57,8 @@ fn run(args: &[OsString]) -> Result<(), String> {
     };
     let _lease = match verb.to_str() {
         Some(
-            "gate" | "test" | "compare" | "compare-parse" | "compare-fmt" | "compare-lint" | "lint-catalog" | "fuzz",
+            "gate" | "test" | "compare" | "compare-parse" | "compare-types" | "compare-fmt" | "compare-lint"
+            | "lint-catalog" | "fuzz",
         ) => Some(machine_lease()?),
         _ => None,
     };
@@ -109,6 +114,7 @@ fn run(args: &[OsString]) -> Result<(), String> {
             args.extend_from_slice(options);
             compare::run(&args)
         }
+        Some("compare-types") if !options.is_empty() => compare::types(options),
         Some("compare") if !options.is_empty() => compare::run(options),
         Some("fuzz") => fuzz::run(options),
         Some("std-stability") if options.is_empty() => stability::generate(),

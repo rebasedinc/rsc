@@ -14,7 +14,13 @@ include-dev = true
 ignore = true
 
 [bans]
-allow = [{ crate = "lexer-oracle" }, { crate = "rsc-syntax" }]
+allow = [
+  { crate = "lexer-oracle" },
+  { crate = "type-oracle" },
+  { crate = "rsc-analysis" },
+  { crate = "rsc-resolve" },
+  { crate = "rsc-syntax" },
+]
 wildcards = "deny"
 allow-wildcard-paths = true
 

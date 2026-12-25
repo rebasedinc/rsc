@@ -14,7 +14,7 @@ On the development Mac, `~/machine` owns tool installation.
 3. Run `cargo xtask gate` once when the change is complete.
 
 The gate checks formatting, Clippy, tests and documentation.
-It checks advisories, licenses, bans and sources for the [workspace](deny.toml), [lexer oracle](tools/lexer-oracle/deny.toml) and [fuzz targets](fuzz/deny.toml).
+It checks advisories, licenses, bans and sources for the [workspace](deny.toml), [compiler tools](tools/deny.toml) and [fuzz targets](fuzz/deny.toml).
 It fetches locked fuzz dependencies before the offline checks.
 It also compares the committed inputs and all Unicode scalar values with the pinned compiler.
 Use `cargo xtask gate --check` for a read-only check of the source.
@@ -39,6 +39,10 @@ Compare crate-root parsing with `cargo xtask compare-parse EDITION DIRECTORY`.
 To select an edition per file, pass `--manifest FILE` after `compare-parse`. Each UTF-8 line contains an edition, a tab, and a path.
 The comparator verifies source coverage, acceptance, and the first error range. An acceptance difference fails the command.
 The local gate compares the committed parser seeds in all four editions.
+
+Compare types with `cargo xtask compare-types DIRECTORY...`. Each directory holds a Cargo workspace.
+The table counts the exact, partial, missing and wrong types of each crate.
+A wrong type gives a warning at its expression and fails the command.
 
 ## Formatter comparison
 

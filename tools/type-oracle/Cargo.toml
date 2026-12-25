@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "type-oracle"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+rsc-analysis = { path = "../../crates/rsc-analysis" }
+rsc-resolve = { path = "../../crates/rsc-resolve" }
+rsc-syntax = { path = "../../crates/rsc-syntax" }
