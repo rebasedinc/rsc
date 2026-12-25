@@ -36,6 +36,20 @@ pub(crate) enum Wide {
     Never,
 }
 
+impl Wide {
+    /// The result of a rule that accepts only rows that fit.
+    pub(crate) fn of(r: R) -> Self {
+        r.map_or(Self::Never, |t| Self::Done(0, t))
+    }
+
+    pub(crate) fn text(self) -> R {
+        match self {
+            Self::Done(_, t) => Some(t),
+            Self::Next(_) | Self::Never => None,
+        }
+    }
+}
+
 /// The spaces and tabs in front of the text of a row, and the text.
 pub(crate) fn split_blanks(row: &[u8]) -> (&[u8], &[u8]) {
     let text = row.iter().position(|b| !matches!(b, b' ' | b'\t'));
@@ -133,7 +147,7 @@ impl<'a> Engine<'a> {
 
     /// The text of a node with the fewest columns past the limit. The text of the normal rules wins when it fits.
     pub(crate) fn search(&mut self, id: Id, shape: Shape, flags: u8, rule: Rule<'a>) -> R {
-        let from = match self.tables.wide.get(id, shape, flags) {
+        let from = match self.tables.get(id, shape, flags) {
             Some(Wide::Done(n, t)) if n <= self.allow => return Some(t),
             Some(Wide::Done(n, _)) => {
                 self.need = self.need.min(n);
@@ -145,7 +159,7 @@ impl<'a> Engine<'a> {
                 if let Some(t) = self.strictly(|e| e.run(id, shape, rule))
                     && self.fits(t, shape)
                 {
-                    self.tables.wide.insert(id, shape, flags, Wide::Done(0, t));
+                    self.tables.insert(id, shape, flags, Wide::Done(0, t));
                     return Some(t);
                 }
                 0
@@ -164,11 +178,8 @@ impl<'a> Engine<'a> {
             let t = e.strictly(|e| e.run(id, shape, rule))?;
             e.clip(t, shape)
         });
-        self.tables.wide.insert(id, shape, flags, found);
-        match found {
-            Wide::Done(_, t) => Some(t),
-            Wide::Next(_) | Wide::Never => None,
-        }
+        self.tables.insert(id, shape, flags, found);
+        found.text()
     }
 
     /// Run a rule, and then the same rule for one row, when the shape has no room for its parts.

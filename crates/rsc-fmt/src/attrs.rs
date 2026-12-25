@@ -160,7 +160,8 @@ impl<'a> Engine<'a> {
             return if n.a == 2 {
                 self.wrap(self.source(id), shape)
             } else {
-                self.expr(id, shape)
+                // The tables hold no attribute, because its nodes stand behind the complete item.
+                self.expr_rule(id, shape)
             };
         }
         let path = self.meta_path(id);

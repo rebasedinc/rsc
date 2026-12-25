@@ -108,7 +108,7 @@ impl<'a> Engine<'a> {
             }
             let group = &items[i..end];
             let (lo, mut hi) = (self.ast.lo(group[0]), self.ast.get(group[group.len() - 1]).hi);
-            let mark = self.mark();
+            let mark = self.mark(group[0]);
             let t = self.group(group, form, lo, &mut hi, indent);
             self.push_rewrite(out, last, lo, hi, t, indent);
             self.release(mark);
@@ -267,7 +267,7 @@ impl<'a> Engine<'a> {
         if self.steps == 0 {
             return;
         }
-        let mark = self.mark();
+        let mark = self.mark(id);
         let names = (self.skip_macros.len(), self.skip_attrs.len());
         if !member {
             self.add_skips(id);

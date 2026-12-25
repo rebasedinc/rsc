@@ -71,6 +71,8 @@ pub mod word {
 /// An item. A range that the item does not have is `(0, 0)`, a node is `NONE`.
 #[derive(Clone, Copy, Debug)]
 pub struct Item {
+    /// The first node of the item. The nodes from this one to the node of the item are its parts.
+    pub first: Id,
     /// The form.
     pub form: Form,
     /// The visibility and an `impl` restriction.
@@ -106,8 +108,9 @@ pub struct Item {
 }
 
 impl Item {
-    const fn new() -> Self {
+    const fn new(first: Id) -> Self {
         Self {
+            first,
             form: Form::Opaque,
             vis: (0, 0),
             words: 0,
@@ -229,7 +232,7 @@ impl<'a> Ast<'a> {
         let els = self.els(n);
         let mut cur = Cur { els: &els, i: 0 };
         let mut found = Vec::new();
-        let mut it = Item::new();
+        let mut it = Item::new(pos(self.nodes.len()));
         let mut kids = Kids::new();
         let mut inner = Vec::new();
         if n.kind() == NodeKind::Item {
@@ -241,7 +244,7 @@ impl<'a> Ast<'a> {
             if self.item_parts(&mut cur, &mut it, &mut kids, &mut inner).is_none() {
                 it = Item {
                     vis: it.vis,
-                    ..Item::new()
+                    ..Item::new(it.first)
                 };
                 kids.clear();
                 inner.clear();
@@ -827,7 +830,7 @@ impl<'a> Ast<'a> {
         let mut cur = Cur { els: &els, i: 0 };
         let found = cur.attrs();
         let lo = cur.lo()?;
-        let mut it = Item::new();
+        let mut it = Item::new(pos(self.nodes.len()));
         it.form = Form::Variant;
         // A variant with a visibility has no rule.
         it.name = cur.token()?;

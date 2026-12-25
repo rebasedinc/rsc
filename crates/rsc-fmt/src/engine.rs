@@ -7,7 +7,6 @@ use crate::text::{Buf, Text, any_byte, pos};
 use crate::wide::{Wide, is_mark};
 use crate::{Heuristics, Options, ROWS, Row, StyleEdition};
 use alloc::collections::BTreeSet;
-use alloc::vec;
 use alloc::vec::Vec;
 use rsc_syntax::Edition;
 use rsc_syntax::ast::{Ast, Id, K, NONE};
@@ -101,39 +100,56 @@ enum Flat {
     Yes(Text, u16, u8),
 }
 
+/// The layout of a node in one shape and mode.
 #[derive(Clone, Copy, Debug)]
-struct Entry<V> {
-    id: Id,
+struct Entry {
     shape: Shape,
     flags: u8,
-    value: V,
+    found: Wide,
     /// The older entry of the same node.
     next: u32,
 }
 
-/// What the rules found for a node, a shape and the modes.
-#[derive(Debug)]
-pub(crate) struct Memo<V> {
-    /// The newest entry of each node.
-    heads: Vec<u32>,
-    entries: Vec<Entry<V>>,
+/// What the rules found for one node.
+#[derive(Clone, Copy, Debug)]
+struct Slot {
+    /// The one-row texts outside and inside macro calls, and the same two in the mode that changes no token.
+    flat: [Flat; 4],
+    /// The newest entry.
+    entry: u32,
 }
 
-impl<V> Default for Memo<V> {
-    fn default() -> Self {
-        Self {
-            heads: Vec::new(),
-            entries: Vec::new(),
-        }
+/// The finished texts of the open items. An item has its slots and entries behind those of the item around it.
+#[derive(Debug, Default)]
+pub(crate) struct Tables {
+    slots: Vec<Slot>,
+    entries: Vec<Entry>,
+    /// The first node of the innermost item, and its slot.
+    first: (Id, usize),
+}
+
+impl Tables {
+    /// The slot of a node. A rule asks only for the nodes of its item.
+    fn place(&self, id: Id) -> usize {
+        let (first, slot) = self.first;
+        assert!(first <= id, "node {id} stands in front of its item at {first}");
+        slot + (id - first) as usize
     }
-}
 
-impl<V: Copy> Memo<V> {
-    pub(crate) fn get(&self, id: Id, shape: Shape, flags: u8) -> Option<V> {
-        let mut at = *self.heads.get(id as usize)?;
+    fn slot(&mut self, id: Id) -> &mut Slot {
+        let at = self.place(id);
+        if self.slots.len() <= at {
+            let flat = [Flat::Unknown; 4];
+            self.slots.resize(at + 1, Slot { flat, entry: NONE });
+        }
+        &mut self.slots[at]
+    }
+
+    pub(crate) fn get(&self, id: Id, shape: Shape, flags: u8) -> Option<Wide> {
+        let mut at = self.slots.get(self.place(id))?.entry;
         while let Some(e) = self.entries.get(at as usize) {
-            if e.shape == shape && e.flags == flags {
-                return Some(e.value);
+            if e.flags == flags && e.shape == shape {
+                return Some(e.found);
             }
             at = e.next;
         }
@@ -141,47 +157,25 @@ impl<V: Copy> Memo<V> {
     }
 
     /// Add an entry. It hides an older one with the same key.
-    pub(crate) fn insert(&mut self, id: Id, shape: Shape, flags: u8, value: V) {
-        if self.heads.len() <= id as usize {
-            self.heads.resize(id as usize + 1, NONE);
-        }
-        let next = core::mem::replace(&mut self.heads[id as usize], pos(self.entries.len()));
+    pub(crate) fn insert(&mut self, id: Id, shape: Shape, flags: u8, found: Wide) {
+        let entry = pos(self.entries.len());
+        let next = core::mem::replace(&mut self.slot(id).entry, entry);
         self.entries.push(Entry {
-            id,
             shape,
             flags,
-            value,
+            found,
             next,
         });
     }
-
-    fn truncate(&mut self, len: usize) {
-        while self.entries.len() > len
-            && let Some(e) = self.entries.pop()
-        {
-            self.heads[e.id as usize] = e.next;
-        }
-    }
 }
 
-/// The finished texts of the nodes.
-#[derive(Debug, Default)]
-pub(crate) struct Tables {
-    /// The one-row texts outside and inside macro calls. Empty until the first use.
-    flat: Vec<Flat>,
-    /// The places of `flat` in the order of their first use.
-    known: Vec<u32>,
-    pub(crate) memo: Memo<R>,
-    /// The results of the search for rows past the limit.
-    pub(crate) wide: Memo<Wide>,
-}
-
-/// The sizes of the buffer and of the tables. Everything behind them belongs to one item.
+/// The sizes of the buffer and of the tables in front of an item, and the place of the item around it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Mark {
     text: usize,
     clips: usize,
-    tables: [[usize; 3]; 2],
+    entries: usize,
+    outer: (Id, usize),
 }
 
 /// The bytes that the texts and the table of one item can use.
@@ -206,8 +200,6 @@ pub(crate) struct Engine<'a> {
     /// The edition of the source.
     pub(crate) edition: Edition,
     pub(crate) tables: Tables,
-    /// The texts of the rules that change no token.
-    pub(crate) exact_tables: Tables,
     /// The number of layouts that the source can still ask for. At 0 the pass has no result.
     pub(crate) steps: usize,
     /// The rules that wait for the result of another one.
@@ -261,7 +253,6 @@ impl<'a> Engine<'a> {
             cfg,
             edition,
             tables: Tables::default(),
-            exact_tables: Tables::default(),
             steps: ast
                 .src
                 .len()
@@ -299,8 +290,7 @@ impl<'a> Engine<'a> {
     /// Count one layout. False when the source used all of them, or when an item used its bytes. Then the rules stop,
     /// and the pass has no result.
     pub(crate) fn step(&mut self) -> bool {
-        let entries = self.tables.memo.entries.len() + self.tables.wide.entries.len();
-        let bytes = self.buf.out.len() + entries * size_of::<Entry<Wide>>();
+        let bytes = self.buf.out.len() + self.tables.entries.len() * size_of::<Entry>();
         self.steps = if bytes > MOST_BYTES {
             0
         } else {
@@ -311,7 +301,16 @@ impl<'a> Engine<'a> {
 
     /// The modes that change the text of a node in one shape.
     pub(crate) fn mode_flags(&self) -> u8 {
-        u8::from(self.one_line_chain) | u8::from(self.in_macro) << 1 | u8::from(self.kept_by_rustfmt) << 2
+        u8::from(self.one_line_chain)
+            | u8::from(self.in_macro) << 1
+            | u8::from(self.kept_by_rustfmt) << 2
+            | u8::from(self.exact) << 3
+            | u8::from(self.relaxed) << 4
+    }
+
+    /// The place of a one-row text in the slot of its node.
+    fn flat_place(&self) -> usize {
+        usize::from(self.in_macro) | usize::from(self.exact) << 1
     }
 
     /// Run a rule. Too many rules in each other use up the source's layouts.
@@ -328,22 +327,19 @@ impl<'a> Engine<'a> {
 
     /// Is the layout of a node in a shape known, also when it is nothing?
     pub(crate) fn is_known(&self, id: Id, shape: Shape) -> bool {
-        match self.tables.flat.get(2 * id as usize + usize::from(self.in_macro)) {
+        let slot = self.tables.slots.get(self.tables.place(id));
+        match slot.map(|slot| slot.flat[self.flat_place()]) {
             None | Some(Flat::Unknown) => return false,
-            Some(Flat::Yes(_, columns, slack)) if usize::from(*columns) + usize::from(*slack) <= shape.width => {
+            Some(Flat::Yes(_, columns, slack)) if usize::from(columns) + usize::from(slack) <= shape.width => {
                 return true;
             }
             Some(_) => {}
         }
-        let flags = self.mode_flags();
-        if self.flat_mode {
-            true
-        } else if self.relaxed {
-            let found = self.tables.wide.get(id, shape, flags);
-            found.is_some_and(|w| !matches!(w, Wide::Next(n) if n <= self.allow))
-        } else {
-            self.tables.memo.get(id, shape, flags).is_some()
-        }
+        self.flat_mode
+            || match self.tables.get(id, shape, self.mode_flags()) {
+                Some(Wide::Next(n)) => n > self.allow,
+                found => found.is_some(),
+            }
     }
 
     /// The layout of a node: its one-row text when that fits, or the text of its rule.
@@ -360,28 +356,25 @@ impl<'a> Engine<'a> {
         if self.relaxed {
             return self.search(id, shape, flags, rule);
         }
-        if let Some(r) = self.tables.memo.get(id, shape, flags) {
-            return r;
+        if let Some(found) = self.tables.get(id, shape, flags) {
+            return found.text();
         }
         let r = self.run(id, shape, rule);
-        self.tables.memo.insert(id, shape, flags, r);
+        self.tables.insert(id, shape, flags, Wide::of(r));
         r
     }
 
     /// The one-row text of a node, its columns and its slack.
     pub(crate) fn flat_of(&mut self, id: Id, rule: Rule<'a>) -> Option<(Text, usize, usize)> {
-        if self.tables.flat.is_empty() {
-            self.tables.flat = vec![Flat::Unknown; 2 * self.ast.nodes.len()];
-        }
-        let at = 2 * id as usize + usize::from(self.in_macro);
-        match self.tables.flat[at] {
+        let at = self.flat_place();
+        match self.tables.slot(id).flat[at] {
             Flat::Yes(t, columns, slack) => {
                 let slack = usize::from(slack);
                 self.slack = self.slack.max(slack);
                 return Some((t, usize::from(columns), slack));
             }
             Flat::No => return None,
-            Flat::Unknown => self.tables.known.push(pos(at)),
+            Flat::Unknown => {}
         }
         let outer = core::mem::replace(&mut self.slack, 0);
         let mode = core::mem::replace(&mut self.flat_mode, true);
@@ -396,21 +389,22 @@ impl<'a> Engine<'a> {
         {
             // The real rule gives a part the room of a nested row. A wide tab leaves less there than the one row.
             let slack = u8::try_from(slack + self.cfg.tab.saturating_sub(4)).unwrap_or(u8::MAX);
-            self.tables.flat[at] = Flat::Yes(t, columns, slack);
+            self.tables.slot(id).flat[at] = Flat::Yes(t, columns, slack);
             self.slack = outer.max(slack.into());
             return Some((t, columns.into(), slack.into()));
         }
-        self.tables.flat[at] = Flat::No;
+        self.tables.slot(id).flat[at] = Flat::No;
         None
     }
 
-    /// The state in front of an item.
-    pub(crate) fn mark(&self) -> Mark {
-        let sizes = |t: &Tables| [t.known.len(), t.memo.entries.len(), t.wide.entries.len()];
+    /// The state in front of an item. The tables start again for the nodes of the item.
+    pub(crate) fn mark(&mut self, item: Id) -> Mark {
+        let first = (self.ast.item_of(item).first, self.tables.slots.len());
         Mark {
             text: self.buf.out.len(),
             clips: self.clips.len(),
-            tables: [sizes(&self.tables), sizes(&self.exact_tables)],
+            entries: self.tables.entries.len(),
+            outer: core::mem::replace(&mut self.tables.first, first),
         }
     }
 
@@ -418,13 +412,9 @@ impl<'a> Engine<'a> {
     pub(crate) fn release(&mut self, mark: Mark) {
         self.buf.out.truncate(mark.text);
         self.clips.truncate(mark.clips);
-        for (tables, [known, memo, wide]) in [&mut self.tables, &mut self.exact_tables].into_iter().zip(mark.tables) {
-            for at in tables.known.drain(known..) {
-                tables.flat[at as usize] = Flat::Unknown;
-            }
-            tables.memo.truncate(memo);
-            tables.wide.truncate(wide);
-        }
+        self.tables.entries.truncate(mark.entries);
+        self.tables.slots.truncate(self.tables.first.1);
+        self.tables.first = mark.outer;
     }
 }
 

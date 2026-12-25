@@ -100,14 +100,9 @@ impl Engine<'_> {
 
     /// Run a rule in the mode that changes no token.
     pub(crate) fn exactly<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        if self.exact {
-            return f(self);
-        }
-        self.exact = true;
-        core::mem::swap(&mut self.tables, &mut self.exact_tables);
+        let exact = core::mem::replace(&mut self.exact, true);
         let r = f(self);
-        core::mem::swap(&mut self.tables, &mut self.exact_tables);
-        self.exact = false;
+        self.exact = exact;
         r
     }
 

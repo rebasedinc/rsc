@@ -5,6 +5,7 @@ use crate::expr::{Assign, Rhs};
 use crate::lists::ends_in_line_comment;
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, pos};
+use crate::wide::Wide;
 use crate::{Cfg, Engine, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::ast::{ASYNC, CONST, GEN, Id, K, NONE, SEMI, TRY};
@@ -357,14 +358,14 @@ impl<'a> Engine<'a> {
         }
         // Only the indentation changes the rows.
         let at = Shape::legacy(0, shape.indent);
-        let flags = BLOCK | u8::from(else_follows) | u8::from(self.kept_by_rustfmt) << 1;
-        if let Some(t) = self.tables.memo.get(id, at, flags) {
-            return t;
+        let flags = BLOCK | u8::from(else_follows) | u8::from(self.kept_by_rustfmt) << 1 | u8::from(self.exact) << 2;
+        if let Some(found) = self.tables.get(id, at, flags) {
+            return found.text();
         }
         let mut out = Vec::new();
         self.visitor(|e| e.visit_block(&mut out, id, shape.indent, else_follows));
         let t = Some(self.buf.bytes(&out));
-        self.tables.memo.insert(id, at, flags, t);
+        self.tables.insert(id, at, flags, Wide::of(t));
         t
     }
 
