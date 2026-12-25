@@ -456,6 +456,14 @@ impl<'s> Expanded<'s> {
         None
     }
 
+    /// Whether the code of a context comes from the expansion `outer`, or from an expansion in it.
+    fn within(&self, context: usize, outer: usize) -> bool {
+        let parent = |c: &usize| Some(self.call(c.checked_sub(1)?)?.site.context);
+        std::iter::successors(Some(context), parent)
+            .take(context + 1)
+            .any(|c| c == outer)
+    }
+
     // Captures keep their context through forwarding. Only template names can use the
     // definition's scope. Local definition indices can change when a round adds items.
     fn lookup(
@@ -513,18 +521,14 @@ impl<'s> Expanded<'s> {
         {
             let mut names = model.textual_in(site.textual, name, origin.marked.map(|(_, mark)| mark));
             if let Some(def) = names.next() {
-                // A generated definition cannot displace a name from another expansion at an authored call.
-                // An authored declaration can shadow either one.
                 let context = |d: usize| {
                     let item = &model.defs[d];
                     self.span(self.id(&loaded.files, item.file), item.node).context
                 };
-                if let Some(previous) = names.next()
-                    && let current = context(def)
-                    && current != 0
-                    && current != self.site_span(id, site).context
-                    && current != context(previous)
-                {
+                // The definition of an expansion cannot hide an older one from code outside of that expansion.
+                let own = context(def);
+                let outside = |c: usize| !self.within(c, own);
+                if own != 0 && outside(self.site_span(id, site).context) && names.any(|d| outside(context(d))) {
                     return Err(Error::Ambiguous);
                 }
                 return Ok(Address { unit: self.slot(), def });
@@ -909,24 +913,30 @@ impl<'s> Expanded<'s> {
         })
     }
 
-    fn loaded(&self) -> Loaded<'_> {
-        Loaded::read(&self.root, &self.input, !self.observed, |path| {
+    // The files after the expansion, or as the source writes them.
+    fn loaded(&self, written: bool) -> Loaded<'_> {
+        Loaded::read(&self.root, &self.input, written || !self.observed, |path| {
             let Some(file) = self.files.get(path) else {
                 return Ok(None);
             };
             if let Some(error) = file.failure {
                 return Err(error);
             }
-            Ok(match self.streams.get(&file.id) {
+            Ok(match self.streams.get(&file.id).filter(|_| !written) {
                 Some(stream) => stream.buffer.tree(),
                 None => file.revision.as_ref().map(rsc_syntax::ParseRevision::snapshot),
             })
         })
     }
 
+    /// The facts of the crate as the source writes it, before the expansion.
+    pub fn written(&self) -> Crate<'_> {
+        Crate::from_loaded(self.loaded(true), &self.input, None)
+    }
+
     /// Resolve the final token streams with the existing module and visibility owners.
     pub fn facts(&self) -> Crate<'_> {
-        let mut facts = Crate::from_loaded(self.loaded(), &self.input, Some(self));
+        let mut facts = Crate::from_loaded(self.loaded(false), &self.input, Some(self));
         if !self.gaps.is_empty() {
             facts.partial.get_or_insert("expansion");
         }

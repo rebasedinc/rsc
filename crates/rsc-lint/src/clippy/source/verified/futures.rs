@@ -144,7 +144,7 @@ pub(super) fn run(
         for n in b.descendants() {
             if let Some((p, v)) = binding(n) {
                 if src(p) == "_" {
-                    let known = |f| types.of(f).map(|t| future(v, f, t, exports));
+                    let known = |f| types.of(f).map(|t| future(v, t));
                     // A stated type shows that the author knows what the statement drops.
                     if child(n, N::Type).is_none() && holder(i, n.range().start).and_then(known) == Some(true) {
                         out.add(
@@ -200,8 +200,8 @@ pub(super) fn run(
                 && let Some(f) = holder(i, n.range().start)
                 && let Some(typed) = types.of(f)
             {
-                awaits(n, f, typed, exports, out);
-                yields(n, f, typed, exports, out);
+                awaits(n, f, typed, out);
+                yields(n, typed, out);
             }
             if root.edition() == rsc_syntax::Edition::E2021
                 && let Some((c, _, Some(other))) = branches(n)
@@ -231,44 +231,16 @@ fn block(n: Node<'_>) -> bool {
     n.kind() == N::Expression && word(n, "async") && !word(n, "|")
 }
 
-// Whether a value certainly is a future: an `async` block, a call of an `async` function of the crate, a value whose
-// type implements or states `Future`, or a local that holds one of these.
-fn future(value: Node<'_>, f: Node<'_>, typed: &Typed<'_, '_>, exports: Exports<'_>) -> bool {
-    let certain = |v: Node<'_>| {
-        let callee = first(v).filter(|p| v.kind() == N::Postfix && word(v, "(") && p.kind() == N::Path);
-        let started = callee
-            .and_then(|path| typed.function(path))
-            .and_then(|(file, start)| exports.definition(file, start))
-            .is_some_and(|d| word(d, "async"));
-        let named = |t: &String| matches!(&**t, "std::future::Future" | "core::future::Future");
-        let implemented = |t| {
-            exports
-                .types
-                .is_some_and(|types| types.implements(&t, "future::Future"))
-        };
-        block(v) || started || typed.traits(v).iter().any(named) || typed.ty(v).is_some_and(implemented)
-    };
-    let mut value = unwrapped(value);
-    // Each step enters a child, so the depth of the tree bounds the loop.
-    while value.kind() == N::Block
-        && let Some(last) = result(value)
-    {
-        value = unwrapped(last);
-    }
-    if certain(value) {
-        return true;
-    }
-    let locals = typed.locals();
-    let bytes = locals
-        .at(value.range().start)
-        .filter(|_| value.kind() == N::Path)
-        .and_then(|i| locals.get(i)?.value.clone());
-    bytes.is_some_and(|r| f.descendants().find(|v| v.range() == r).is_some_and(certain))
+// Whether the type of a value implements `Future`.
+fn future(value: Node<'_>, typed: &Typed<'_>) -> bool {
+    typed
+        .ty(value)
+        .is_some_and(|ty| typed.holds(&ty, "future::Future") == Some(true))
 }
 
 // The pinned `redundant_async_block`: the block only awaits one future, so the future can replace it. The block must own
 // each value that it captures, and an effect of the expression before `.await` must stay in the block.
-fn awaits(n: Node<'_>, f: Node<'_>, typed: &Typed<'_, '_>, exports: Exports<'_>, out: &mut Output) {
+fn awaits(n: Node<'_>, f: Node<'_>, typed: &Typed<'_>, out: &mut Output) {
     let Some(mut at) = child(n, N::Block).filter(|_| !word(n, "|")) else {
         return;
     };
@@ -295,14 +267,10 @@ fn awaits(n: Node<'_>, f: Node<'_>, typed: &Typed<'_, '_>, exports: Exports<'_>,
     let redundant = if inner.kind() == N::Expression {
         block(inner) && owns(n) && owns(inner)
     } else {
-        // A block without `move` borrows a value that is `Copy`. An `impl` type can state that bound.
-        let copied = || {
-            let locals = typed.locals();
-            let bytes = locals.at(inner.range().start).and_then(|i| locals.get(i)?.ty.clone());
-            bytes.is_some_and(|r| slice(n, r).contains("Copy")) || typed.ty(inner).is_some_and(|t| typed.copy(&t))
-        };
+        // A block without `move` borrows a value that is `Copy`.
+        let copied = || typed.ty(inner).is_some_and(|t| typed.copy(&t));
         let plain = place(inner) && matches!(inner.kind(), N::Path | N::Postfix);
-        plain && future(inner, f, typed, exports) && (word(n, "move") || !copied())
+        plain && future(inner, typed) && (word(n, "move") || !copied())
     };
     if redundant {
         out.add(
@@ -315,14 +283,14 @@ fn awaits(n: Node<'_>, f: Node<'_>, typed: &Typed<'_, '_>, exports: Exports<'_>,
 }
 
 // The pinned `async_yields_async`: the value of an `async` block or closure is a future that nothing awaits.
-fn yields(n: Node<'_>, f: Node<'_>, typed: &Typed<'_, '_>, exports: Exports<'_>, out: &mut Output) {
+fn yields(n: Node<'_>, typed: &Typed<'_>, out: &mut Output) {
     let Some(body) = n.child_nodes().last() else { return };
     let value = match body.kind() {
         N::Block => result(body),
         N::Path => word(n, "|").then_some(body),
         _ => None,
     };
-    if let Some(value) = value.filter(|v| future(*v, f, typed, exports)) {
+    if let Some(value) = value.filter(|v| future(*v, typed)) {
         let text = match unwrapped(value) {
             v if block(v) => src(value).into(),
             _ => receiver(value),

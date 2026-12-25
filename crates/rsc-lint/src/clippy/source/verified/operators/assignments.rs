@@ -23,7 +23,7 @@ fn assignable(n: Node<'_>) -> bool {
     }
 }
 
-pub(super) fn assigned<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn assigned<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
     if !assignable(o.left) {
         return;
     }
@@ -50,7 +50,7 @@ pub(super) fn assigned<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut
 }
 
 /// The pinned `assign_op_pattern`: the operator and the other operand of `a = a + b`.
-fn operated<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>) -> Option<(&'a str, Node<'a>)> {
+fn operated<'a>(body: &Body<'_, 'a>, o: &Operation<'a>) -> Option<(&'a str, Node<'a>)> {
     let value = unwrapped(o.right);
     let [a, sign, b] = binary(value)?;
     let sign = src(sign);
@@ -93,20 +93,12 @@ fn operated<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>) -> Option<(&'a str, 
             let all = types.implementations(&to, &path);
             !all.is_empty() && all.iter().all(|(_, i)| word(*i, "const"))
         };
-    let bounded = own == to && matches!(&own, Ty::Param(name) if body.typed.bounded(name, &path));
-    // A literal takes the type that the operator needs, as in `delay = delay * 2`.
-    let open = body.typed.number(other).filter(|t| t.starts_with('{'));
-    let mut numbers = INTEGERS
-        .iter()
-        .chain(&["f32", "f64"])
-        .filter(|t| open.is_some_and(|o| integral(o) == integral(t)));
-    let fits = |to: &Ty| types.operates(&own, &path, to) == Some(true);
-    let fits = bounded || fits(&to) || numbers.any(|t| fits(&Ty::Std(t, Vec::new())));
+    let fits = body.typed.operates(&own, &path, &to) == Some(true);
     (fits && allowed && !inside && !borrows).then_some((sign, other))
 }
 
 /// The pinned `new_instead_of_clear`: the local of `v = Vec::new()`.
-fn emptied<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>) -> Option<&'a str> {
+fn emptied<'a>(body: &Body<'_, 'a>, o: &Operation<'a>) -> Option<&'a str> {
     let value = unwrapped(o.right);
     let empty = if called(value) == Some("vec") {
         let group = child(value, N::TokenTree)?;
@@ -148,7 +140,7 @@ fn emptied<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>) -> Option<&'a str> {
 }
 
 /// The rules on `a op= b`.
-pub(super) fn compound<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn compound<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
     arithmetic::decimal(
         body,
         &Operation {
@@ -165,7 +157,7 @@ pub(super) fn compound<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut
 }
 
 /// The pinned `misrefactored_assign_op`: `a += a + 1`.
-fn misplaced<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut Output) {
+fn misplaced<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
     let value = unwrapped(o.right);
     let Some([a, sign, b]) = binary(value).filter(|[_, s, _]| o.sign.strip_suffix('=') == Some(src(*s))) else {
         return;

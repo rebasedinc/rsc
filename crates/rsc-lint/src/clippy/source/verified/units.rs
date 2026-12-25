@@ -3,7 +3,7 @@ use rsc_analysis::{Ty, Typed};
 
 /// The pinned `let_unit_value`: a `let` of a value of the unit type, or an assignment of one to `_`. The type of the
 /// value must be known. A `cfg` in the statement can change that type in another build, so the rule skips it.
-pub(super) fn check(f: Node<'_>, typed: &Typed<'_, '_>, out: &mut Output) {
+pub(super) fn check(f: Node<'_>, typed: &Typed<'_>, out: &mut Output) {
     let Some(body) = child(f, N::Block) else { return };
     for n in body.descendants_pruned(|k| k == N::Item) {
         let (name, value) = match n.kind() {

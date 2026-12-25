@@ -32,7 +32,7 @@ pub(super) fn character(n: Node<'_>) -> Option<String> {
 /// The types of text.
 pub(super) const TEXT: &[&str] = &["str", "String"];
 
-impl<'a> Body<'_, '_, 'a> {
+impl<'a> Body<'_, 'a> {
     /// Whether a call selects a method of `str`.
     pub(super) fn textual(&self, call: &Call<'a>) -> bool {
         matches!(self.own(call), Some(Ty::Std("str" | "String", _)))
@@ -45,7 +45,7 @@ impl<'a> Body<'_, '_, 'a> {
 }
 
 /// The pinned `single_char_add_str`: `push_str` or `insert_str` with one character.
-pub(super) fn added<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn added<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let (name, index, value) = match call.args[..] {
         [value] if call.name == "push_str" => ("push", String::new(), value),
         [index, value] if call.name == "insert_str" => ("insert", format!("{}, ", src(index)), value),
@@ -76,7 +76,7 @@ pub(super) fn added<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Outp
 }
 
 /// The pinned `chars_next_cmp` and `chars_last_cmp`: a comparison with the first or the last character.
-pub(super) fn compared<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn compared<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
     let Some([a, operator, b]) = binary(n) else { return };
     let sign = match src(operator) {
         "==" => "",
@@ -112,7 +112,7 @@ pub(super) fn compared<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Outpu
 }
 
 /// The pinned `no_effect_replace` and `collapsible_str_replace`.
-pub(super) fn replaced<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, [from, to]: [Node<'a>; 2], out: &mut Output) {
+pub(super) fn replaced<'a>(body: &Body<'_, 'a>, call: &Call<'a>, [from, to]: [Node<'a>; 2], out: &mut Output) {
     if !body.textual(call) {
         return;
     }
@@ -159,7 +159,7 @@ pub(super) fn replaced<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, [from, to]:
 }
 
 /// The rules on a call without arguments after another one, as `x.bytes().count()`.
-pub(super) fn chained<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, before: &Call<'a>, out: &mut Output) {
+pub(super) fn chained<'a>(body: &Body<'_, 'a>, call: &Call<'a>, before: &Call<'a>, out: &mut Output) {
     let (whole, source) = (body.span(call.node), src(before.receiver));
     match (before.name, call.name) {
         ("bytes", "count") if body.is(before.receiver, TEXT) => out
@@ -168,6 +168,7 @@ pub(super) fn chained<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, before: &Cal
                 "using long and hard to read `.bytes().count()`",
                 whole,
             )
+            .proved(body.lent(call.receiver) && body.trusted(before.receiver, "len"))
             .replace(MACHINE, format!("{source}.len()")),
         ("as_bytes" | "bytes", "is_empty" | "len") if body.textual(before) => out
             .add(
@@ -175,6 +176,7 @@ pub(super) fn chained<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, before: &Cal
                 format!("needless call to `{}`", before.name),
                 whole,
             )
+            .proved(body.lent(call.receiver) && body.trusted(before.receiver, call.name))
             .replace(MACHINE, format!("{source}.{}()", call.name)),
         ("as_str", "as_bytes" | "is_empty") if matches!(body.typed.ty(before.receiver), Some(Ty::Std("String", _))) => {
             out.add(
@@ -196,7 +198,7 @@ pub(super) fn chained<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, before: &Cal
 }
 
 /// The pinned `bytes_nth`.
-pub(super) fn nth<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, before: &Call<'a>, index: Node<'a>, out: &mut Output) {
+pub(super) fn nth<'a>(body: &Body<'_, 'a>, call: &Call<'a>, before: &Call<'a>, index: Node<'a>, out: &mut Output) {
     let owner = match body.typed.ty(before.receiver).as_ref().map(Ty::peeled) {
         Some(Ty::Std(name @ ("str" | "String"), _)) => *name,
         _ => return,
@@ -216,11 +218,12 @@ pub(super) fn nth<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, before: &Call<'a
         format!("called `.bytes().nth(){called}` on a `{owner}`"),
         span,
     )
+    .proved(called.is_empty() && body.lent(call.receiver) && body.trusted(before.receiver, "as_bytes"))
     .replace(MACHINE, text);
 }
 
 /// The pinned `sliced_string_as_bytes`.
-pub(super) fn sliced<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn sliced<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let slice = unwrapped(call.receiver);
     if slice.kind() == N::Postfix
         && src(slice).ends_with(']')
@@ -238,7 +241,7 @@ pub(super) fn sliced<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Out
 }
 
 /// The pinned `needless_character_iteration`: `all` or `any` on the characters of a string.
-pub(super) fn tested<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, chars: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn tested<'a>(body: &Body<'_, 'a>, call: &Call<'a>, chars: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let Some(closure) = Closure::of(f).filter(|_| chars.args.is_empty() && body.textual(chars)) else {
         return;
     };
@@ -297,7 +300,7 @@ pub(super) fn tested<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, chars: &Call<
 }
 
 /// The pinned `string_extend_chars`.
-pub(super) fn extended<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, value: Node<'a>, out: &mut Output) {
+pub(super) fn extended<'a>(body: &Body<'_, 'a>, call: &Call<'a>, value: Node<'a>, out: &mut Output) {
     let Some(chars) = Call::of(value).filter(|c| c.name == "chars" && c.args.is_empty()) else {
         return;
     };
@@ -320,7 +323,7 @@ pub(super) fn extended<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, value: Node
 }
 
 /// The pinned `string_from_utf8_as_bytes`: `from_utf8(&x.as_bytes()[a..b])`.
-pub(super) fn decoded<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, argument: Node<'a>, out: &mut Output) {
+pub(super) fn decoded<'a>(body: &Body<'_, 'a>, n: Node<'a>, argument: Node<'a>, out: &mut Output) {
     if let Some(("&", slice)) = prefix(argument)
         && let (Some(bytes), Some(range)) = (first(slice), arg(slice).filter(|r| r.kind() == N::Range))
         && src(slice).ends_with(']')
@@ -337,7 +340,7 @@ pub(super) fn decoded<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, argument: Node<'
 }
 
 /// The pinned `str_split_at_newline`: `x.trim().split("\n")`.
-pub(super) fn lines<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, trim: &Call<'a>, at: Node<'a>, out: &mut Output) {
+pub(super) fn lines<'a>(body: &Body<'_, 'a>, call: &Call<'a>, trim: &Call<'a>, at: Node<'a>, out: &mut Output) {
     let constant = |n: Node<'a>| n.kind() == N::Literal || n.kind() == N::Path && body.typed.constant(n);
     if body.textual(trim)
         && !constant(unwrapped(trim.receiver))
@@ -353,7 +356,7 @@ pub(super) fn lines<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, trim: &Call<'a
 }
 
 /// The pinned `repeat_once`.
-pub(super) fn repeated<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, count: Node<'a>, out: &mut Output) {
+pub(super) fn repeated<'a>(body: &Body<'_, 'a>, call: &Call<'a>, count: Node<'a>, out: &mut Output) {
     let (owner, method) = match body.typed.ty(call.receiver).as_ref().map(Ty::peeled) {
         Some(Ty::Std("str", _)) => ("str", "to_string"),
         Some(Ty::Slice(_) | Ty::Array(..)) => ("slice", "to_vec"),
@@ -371,7 +374,7 @@ pub(super) fn repeated<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, count: Node
 }
 
 /// The pinned `is_digit_ascii_radix`.
-pub(super) fn digit<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, radix: Node<'a>, out: &mut Output) {
+pub(super) fn digit<'a>(body: &Body<'_, 'a>, call: &Call<'a>, radix: Node<'a>, out: &mut Output) {
     let (number, method) = match body.counted(radix) {
         Some(10) => (10, "is_ascii_digit"),
         Some(16) => (16, "is_ascii_hexdigit"),
@@ -388,7 +391,7 @@ pub(super) fn digit<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, radix: Node<'a
 }
 
 /// The pinned `case_sensitive_file_extension_comparisons` and `path_ends_with_ext`.
-pub(super) fn ending<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, end: Node<'a>, out: &mut Output) {
+pub(super) fn ending<'a>(body: &Body<'_, 'a>, call: &Call<'a>, end: Node<'a>, out: &mut Output) {
     const DOTFILES: [&str; 12] = [
         "git", "svn", "gem", "npm", "vim", "env", "rnd", "ssh", "vnc", "smb", "nvm", "bin",
     ];
@@ -456,7 +459,7 @@ pub(super) fn ending<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, end: Node<'a>
 }
 
 /// The pinned `join_absolute_paths` and `path_buf_push_overwrite`.
-pub(super) fn joined<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, part: Node<'a>, out: &mut Output) {
+pub(super) fn joined<'a>(body: &Body<'_, 'a>, call: &Call<'a>, part: Node<'a>, out: &mut Output) {
     let text = body.initial(part);
     let Some(value) = string(text).filter(|v| v.starts_with(['/', '\\'])) else {
         return;
@@ -496,7 +499,7 @@ pub(super) fn joined<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, part: Node<'a
 }
 
 /// The pinned `manual_str_repeat`: `repeat(x).take(n).collect()` to a `String`.
-pub(super) fn copies<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, take: &Call<'a>, out: &mut Output) {
+pub(super) fn copies<'a>(body: &Body<'_, 'a>, call: &Call<'a>, take: &Call<'a>, out: &mut Output) {
     let ([count], repeat) = (&take.args[..], unwrapped(take.receiver)) else {
         return;
     };
@@ -532,7 +535,7 @@ pub(super) fn copies<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, take: &Call<'
 }
 
 /// The pinned `suspicious_splitn`, `needless_splitn` and `manual_split_once`.
-pub(super) fn limited<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, count: Node<'a>, out: &mut Output) {
+pub(super) fn limited<'a>(body: &Body<'_, 'a>, call: &Call<'a>, count: Node<'a>, out: &mut Output) {
     let Some(count) = body.typed.value(count) else { return };
     let whole = body.span(call.node);
     if count <= 1 {
@@ -581,7 +584,7 @@ pub(super) fn limited<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, count: Node<
     }
 }
 
-impl<'a> Body<'_, '_, 'a> {
+impl<'a> Body<'_, 'a> {
     // The index of the item that `next`, `nth` or `skip` and `next` take from an iterator, and the last of these calls.
     fn taken(&self, n: Node<'a>) -> Option<(u128, Node<'a>)> {
         let call = self.next(n)?;
@@ -607,7 +610,7 @@ impl<'a> Body<'_, '_, 'a> {
 }
 
 // `let mut it = x.splitn(2, p); let a = it.next()?; let b = it.next()?;`.
-fn pair<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, [r, once, message]: [&str; 3], out: &mut Output) {
+fn pair<'a>(body: &Body<'_, 'a>, call: &Call<'a>, [r, once, message]: [&str; 3], out: &mut Output) {
     let mut around = body.around(call.node);
     let (Some(statement), Some(block)) = (around.next(), around.next()) else {
         return;
@@ -664,7 +667,7 @@ fn terminated(n: Node<'_>) -> Option<String> {
 }
 
 /// The pinned `manual_c_str_literals` for `"x\0".as_ptr()` outside a function of `CStr`.
-pub(super) fn pointer<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn pointer<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let literal = unwrapped(call.receiver);
     let Some(text) = terminated(literal).filter(|_| call.node.edition() >= rsc_syntax::Edition::E2021) else {
         return;
@@ -691,13 +694,7 @@ pub(super) fn pointer<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Ou
 }
 
 /// The pinned `manual_c_str_literals` for a function of `CStr`.
-pub(super) fn constructed<'a>(
-    body: &Body<'_, '_, 'a>,
-    n: Node<'a>,
-    function: &str,
-    argument: Node<'a>,
-    out: &mut Output,
-) {
+pub(super) fn constructed<'a>(body: &Body<'_, 'a>, n: Node<'a>, function: &str, argument: Node<'a>, out: &mut Output) {
     if n.edition() < rsc_syntax::Edition::E2021 {
         return;
     }
@@ -739,7 +736,7 @@ pub(super) fn constructed<'a>(
 }
 
 /// The pinned `string_lit_chars_any`: a pattern of `matches!` holds the characters of a literal.
-pub(super) fn matching<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, chars: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn matching<'a>(body: &Body<'_, 'a>, call: &Call<'a>, chars: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let (Some(text), Some(closure)) = (string(unwrapped(chars.receiver)), Closure::of(f)) else {
         return;
     };

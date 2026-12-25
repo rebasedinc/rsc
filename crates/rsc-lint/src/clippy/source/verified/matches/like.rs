@@ -8,7 +8,7 @@ pub(super) const RULE: &str = "clippy::match_like_matches_macro";
 /// a guard. The answer tells whether the match has this form.
 pub(super) fn matched(
     function: Node<'_>,
-    body: Option<&Body<'_, '_, '_>>,
+    body: Option<&Body<'_, '_>>,
     m: &Match<'_>,
     on: On<'_>,
     out: &mut Output,
@@ -48,7 +48,7 @@ pub(super) fn matched(
 /// Check `if let P = v { true } else { false }`.
 pub(super) fn tested<'a>(
     function: Node<'a>,
-    body: Option<&Body<'_, '_, 'a>>,
+    body: Option<&Body<'_, 'a>>,
     n: Node<'a>,
     [pattern, value, yes, no]: [Node<'a>; 4],
     on: On<'_>,
@@ -76,7 +76,7 @@ pub(super) fn tested<'a>(
 }
 
 // `matches!(value, pattern)`, or its negation. A borrow of a reference goes.
-fn matches(yes: bool, value: Node<'_>, pattern: &str, body: Option<&Body<'_, '_, '_>>) -> String {
+fn matches(yes: bool, value: Node<'_>, pattern: &str, body: Option<&Body<'_, '_>>) -> String {
     let borrowed = prefix(bare(value))
         .filter(|(operator, _)| matches!(*operator, "&" | "&mut"))
         .map(|(_, v)| v)

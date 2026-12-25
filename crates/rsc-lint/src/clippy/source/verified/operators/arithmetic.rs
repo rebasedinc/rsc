@@ -5,7 +5,7 @@ use super::identity::peeled;
 use super::*;
 
 /// The value of an integer literal.
-pub(super) fn literal(body: &Body<'_, '_, '_>, n: Node<'_>) -> Option<u128> {
+pub(super) fn literal(body: &Body<'_, '_>, n: Node<'_>) -> Option<u128> {
     let n = unwrapped(n);
     let digits = n.kind() == N::Literal && src(n).starts_with(|c: char| c.is_ascii_digit());
     body.typed.value(n).filter(|_| digits)
@@ -17,7 +17,7 @@ fn expanded(n: Node<'_>) -> bool {
 }
 
 /// Whether the expressions name the same local.
-fn local(body: &Body<'_, '_, '_>, a: Node<'_>, b: Node<'_>) -> bool {
+fn local(body: &Body<'_, '_>, a: Node<'_>, b: Node<'_>) -> bool {
     let locals = body.typed.locals();
     let [a, b] = [a, b].map(|n| {
         Some(unwrapped(n))
@@ -28,7 +28,7 @@ fn local(body: &Body<'_, '_, '_>, a: Node<'_>, b: Node<'_>) -> bool {
 }
 
 /// The pinned `needless_bitwise_bool`: `a & !b`.
-pub(super) fn lazy(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn lazy(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     let sign = match o.sign {
         "&" => "&&",
         "|" => "||",
@@ -52,36 +52,11 @@ pub(super) fn lazy(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output)
     }
 }
 
-/// The type of the value of an operation: the type of its operands or of an operation around it, the one that its place
-/// states, or the one that Rust gives a number in a statement of its own.
-fn settled(body: &Body<'_, '_, '_>, o: &Operation<'_>, ty: &'static str) -> Option<&'static str> {
-    let joins = |p: &Node<'_>| {
-        let path = binary(*p).and_then(|[_, sign, _]| operation(src(sign)));
-        path.is_some_and(|path| path.starts_with("ops::") && !path.starts_with("ops::Sh"))
-    };
-    let whole = body.around(o.node).take_while(joins).last().unwrap_or(o.node);
-    let stated = || match body.typed.expected(whole)?.ty {
-        Ty::Std(name, _) => Some(name),
-        _ => body.typed.number(whole).and_then(closed),
-    };
-    let free = || {
-        let statement = ancestors(body.function, o.node)
-            .into_iter()
-            .rev()
-            .find(|p| bare(*p).range() == p.range());
-        let unused = |s: Node<'_>| s.kind() == N::Statement && child(s, N::Pattern).is_none_or(|p| src(p) == "_");
-        statement
-            .is_some_and(unused)
-            .then_some(if integral(ty) { "i32" } else { "f64" })
-    };
-    closed(ty).or_else(stated).or_else(free)
-}
-
 /// The pinned `manual_midpoint`: `(a + b) / 2`.
-pub(super) fn midpoint(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn midpoint(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     let half = |n: Node<'_>, number: f64| {
         let n = unwrapped(n);
-        n.kind() == N::Literal && body.typed.evaluated(n, None) == Some(Value::Float(number))
+        n.kind() == N::Literal && body.typed.evaluated(n) == Some(Value::Float(number))
     };
     let sum = match o.sign {
         "/" if literal(body, o.right) == Some(2) || half(o.right, 2.0) => o.left,
@@ -98,10 +73,7 @@ pub(super) fn midpoint(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Out
         return;
     };
     let borrowed = [a, b].iter().any(|n| body.typed.ty(*n).is_some_and(|t| t.is_ref()));
-    let Some(ty) = settled(body, o, ty).filter(|_| ty == other && !borrowed) else {
-        return;
-    };
-    if o.sign == ">>" && !ty.starts_with('u') {
+    if ty != other || borrowed || o.sign == ">>" && !ty.starts_with('u') {
         return;
     }
     out.add(
@@ -114,7 +86,7 @@ pub(super) fn midpoint(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Out
 }
 
 /// The pinned `manual_is_multiple_of`: `a % b == 0`.
-pub(super) fn multiple(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn multiple<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
     let zero = |n| body.typed.integer(n) == Some(0) && body.typed.fixed(n);
     let value = match o.sign {
         "==" | "!=" | ">" if zero(o.right) => o.left,
@@ -122,25 +94,10 @@ pub(super) fn multiple(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Out
         _ => return,
     };
     let remainder = op(unwrapped(value), "%");
-    let Some((a, b)) = remainder.filter(|(a, b)| unwrapped(*b).kind() != N::Literal && body.stated(*a)) else {
+    let Some((a, b)) = remainder.filter(|(a, b)| unwrapped(*b).kind() != N::Literal && body.typed.certain(*a)) else {
         return;
     };
-    let ty = body.typed.ty(b);
-    let Some(number) = body.typed.number(a).filter(|t| t.starts_with('u')) else {
-        return;
-    };
-    // The type of the divisor can come from the dividend. Only a reference to a number divides a number, unless the
-    // crate states another operator.
-    let other = || {
-        body.exports
-            .types
-            .is_none_or(|t| !t.implementations(&Ty::Std(number, Vec::new()), "ops::Rem").is_empty())
-    };
-    let divides = match numbers(body, [a, b]) {
-        Some([_, divisor]) => divisor.starts_with('u'),
-        None => matches!(&ty, Some(Ty::Ref(false, v)) if **v == Ty::Unknown) && !other(),
-    };
-    if !divides {
+    if !numbers(body, [a, b]).is_some_and(|types| types.iter().all(|t| t.starts_with('u'))) {
         return;
     }
     let not = if o.sign == "==" { "" } else { "!" };
@@ -149,7 +106,7 @@ pub(super) fn multiple(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Out
         "manual implementation of `.is_multiple_of()`",
         o.span.clone(),
     );
-    let stars = "*".repeat(ty.map_or(0, |t| layers(&t)));
+    let stars = "*".repeat(body.typed.ty(b).map_or(0, |t| layers(&t)));
     let divisor = if stars.is_empty() { written(b) } else { receiver(b) };
     hit.replace(
         MACHINE,
@@ -158,7 +115,7 @@ pub(super) fn multiple(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Out
 }
 
 /// The pinned `manual_isolate_lowest_one`: `x & x.wrapping_neg()`.
-pub(super) fn lowest(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn lowest(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     if o.sign != "&" {
         return;
     }
@@ -199,7 +156,7 @@ pub(super) fn lowest(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outpu
 
 /// The pinned `decimal_bitwise_operands`: a decimal literal from 10 on that is neither a power of two nor one less, such
 /// as `224`, but not `63`.
-pub(super) fn decimal(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn decimal(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     if !matches!(o.sign, "&" | "|" | "^") {
         return;
     }
@@ -228,19 +185,19 @@ pub(super) fn decimal(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outp
 }
 
 /// Whether an expression is an operation on floats.
-fn floats(body: &Body<'_, '_, '_>, n: Node<'_>) -> bool {
+fn floats(body: &Body<'_, '_>, n: Node<'_>) -> bool {
     let float = |n| body.typed.number(n).is_some_and(floating);
     if let Some([a, o, b]) = binary(n) {
         let sign = src(o).trim_end_matches('=');
         return operation(sign).is_some_and(|path| path.starts_with("ops::")) && float(a) && float(b);
     }
     let negated = prefix(n).is_some_and(|(o, value)| o == "-" && float(value));
-    negated && !(body.typed.evaluated(n, None).is_some() && body.typed.fixed(n))
+    negated && !(body.typed.evaluated(n).is_some() && body.typed.fixed(n))
 }
 
 /// Whether an operation has an operand of an unknown type. The driver reports the outermost operation, so a rule cannot
 /// tell whether it reports one inside this one.
-fn open(body: &Body<'_, '_, '_>, n: Node<'_>) -> bool {
+fn open(body: &Body<'_, '_>, n: Node<'_>) -> bool {
     let sides = if let Some((_, value)) = prefix(n).filter(|(o, _)| *o == "-") {
         [value, value]
     } else if let Some([a, sign, b]) = binary(n) {
@@ -256,7 +213,7 @@ fn open(body: &Body<'_, '_, '_>, n: Node<'_>) -> bool {
 }
 
 /// The pinned `float_arithmetic`, which reports the outermost operation outside constants.
-pub(super) fn floating_point(body: &Body<'_, '_, '_>, n: Node<'_>, out: &mut Output) {
+pub(super) fn floating_point<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
     let around = |p| floats(body, p) || open(body, p);
     let inner = || body.compiled(n) || ancestors(body.function, n).into_iter().any(around);
     if floats(body, n) && !inner() {
@@ -269,19 +226,19 @@ pub(super) fn floating_point(body: &Body<'_, '_, '_>, n: Node<'_>, out: &mut Out
 }
 
 /// The value of an integer literal, also after an operator, or of a constant.
-fn digits(body: &Body<'_, '_, '_>, n: Node<'_>) -> Option<u128> {
+fn digits(body: &Body<'_, '_>, n: Node<'_>) -> Option<u128> {
     let mut at = unwrapped(n);
     // Each step enters a child, so the depth of the tree bounds the loop.
     while let Some((_, value)) = prefix(at).filter(|(o, _)| !o.starts_with('&')) {
         at = unwrapped(value);
     }
-    literal(body, at).or_else(|| constants::bits(body.typed.evaluated(n, None)?))
+    literal(body, at).or_else(|| constants::bits(body.typed.evaluated(n)?))
 }
 
 /// The operation that can overflow, panic or run code of a type, or the divisor of a method that can panic.
-fn risk<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>) -> Option<Node<'a>> {
+fn risk<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> Option<Node<'a>> {
     let typed = body.typed;
-    let local = |n| typed.evaluated(n, None).is_some() && typed.fixed(n);
+    let local = |n| typed.evaluated(n).is_some() && typed.fixed(n);
     // The path of a type, as the settings write it.
     let named = |ty: &Ty| match ty {
         Ty::Local(file, start, _) => body.exports.definition(*file, *start).and_then(name).map(str::to_owned),
@@ -295,8 +252,7 @@ fn risk<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>) -> Option<Node<'a>> {
     let all = body.config.strings("arithmetic-side-effects-allowed");
     if let Some((_, value)) = prefix(n).filter(|(o, _)| *o == "-") {
         let [ty, _] = operands(body, [value, value])?;
-        let known =
-            typed.evaluated(value, None).is_some() || digits(body, peeled(value)).is_some() || hidden(body, value);
+        let known = typed.evaluated(value).is_some() || digits(body, peeled(value)).is_some() || hidden(body, value);
         let ty = ty.peeled();
         let own = named(ty)?;
         let allowed = body.config.strings("arithmetic-side-effects-allowed-unary");
@@ -401,7 +357,7 @@ fn risk<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>) -> Option<Node<'a>> {
 }
 
 /// The pinned `arithmetic_side_effects`, which reports the outermost operation outside constants.
-pub(super) fn risky<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn risky<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
     let rule = "clippy::arithmetic_side_effects";
     if body.exports.on(rule, n.range().start) == Some(false) {
         return;
@@ -420,7 +376,7 @@ pub(super) fn risky<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) 
 }
 
 /// The pinned `duration_subsec`: `t.subsec_nanos() / 1_000`.
-pub(super) fn subsecond(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn subsecond(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     let call = unwrapped(o.left);
     let (Some(name), Some(value)) = (method_name(call).filter(|_| o.sign == "/"), call.method_receiver()) else {
         return;
@@ -446,7 +402,7 @@ pub(super) fn subsecond(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Ou
 }
 
 /// The pinned `integer_division` and `integer_division_remainder_used`.
-pub(super) fn divided(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn divided(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     let sign = o.sign.strip_suffix('=').unwrap_or(o.sign);
     if !matches!(sign, "/" | "%") {
         return;
@@ -468,13 +424,12 @@ pub(super) fn divided(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outp
 }
 
 /// The pinned `modulo_one` and `modulo_arithmetic`.
-pub(super) fn remainder(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn remainder<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
     if !matches!(o.sign, "%" | "%=") {
         return;
     }
     let types = numbers(body, [o.left, o.right]);
-    let ty = types.and_then(|[ty, _]| closed(ty));
-    let value = |n| body.typed.evaluated(n, ty);
+    let value = |n| body.typed.evaluated(n);
     let integer = types.is_some_and(|[a, b]| integral(a) && integral(b));
     if o.sign == "%" && integer {
         let message = match value(o.right) {
@@ -524,7 +479,7 @@ pub(super) fn remainder(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Ou
 }
 
 /// The pinned `manual_div_ceil`: `(x + (y - 1)) / y`.
-pub(super) fn rounded<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn rounded<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
     let (sum, by) = (unwrapped(o.left), o.right);
     let equal = |n| equal::typed(body, n, by);
     // `y - 1`, where `y` is the divisor.
@@ -571,21 +526,17 @@ pub(super) fn rounded<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut 
             _ => return,
         }
     };
-    let types = [value, by].map(|n| body.typed.number(n));
-    let open = |ty: Option<&str>| ty.is_some_and(|t| t.starts_with('{'));
-    let ty = match types {
-        [Some(a), Some(b)] if integral(a) && integral(b) => {
-            closed(a).or_else(|| closed(b)).or_else(|| settled(body, o, a))
-        }
-        _ => None,
-    };
-    let Some(ty) = ty.filter(|t| t.starts_with('u') || body.exports.facts.feature("int_roundings")) else {
+    let Some([ty, other]) = numbers(body, [value, by]) else {
         return;
     };
+    let rounds = ty.starts_with('u') || body.exports.facts.feature("int_roundings");
+    if !rounds || !integral(ty) || !integral(other) {
+        return;
+    }
     let mut text = receiver(value).into_owned();
     // A literal needs its type before a method.
     let digits = unwrapped(negated(value).unwrap_or(value));
-    if digits.kind() == N::Literal && open(body.typed.number(digits)) {
+    if digits.kind() == N::Literal && numbers::unsuffixed(digits) {
         let end = text.len() - usize::from(text.starts_with('(') && text.ends_with(')'));
         text.insert_str(end, &format!("_{ty}"));
     }

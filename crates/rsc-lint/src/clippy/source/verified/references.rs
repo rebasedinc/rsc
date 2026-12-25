@@ -44,18 +44,18 @@ pub(super) fn layers(ty: &Ty) -> usize {
 /// Check the chain of `&` and `*` that starts at the prefix expression `n` of function `f`. With `auto`, report
 /// `explicit_auto_deref`, else `needless_borrow`.
 ///
-/// The driver counts the dereferences that the compiler adds to `&x`. In an argument, a field value, a typed `let` or
-/// a result, two of them make the borrow needless: `x` is a reference, and the stated type is a reference to a type
-/// that is no reference and needs no inference. On the receiver of an inherent method with `&self` or `&mut self`,
-/// one is enough. `&*x` and `*x` are needless where the stated type lets the compiler dereference by itself.
-pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, auto: bool, out: &mut Output) {
+/// The driver counts the dereferences that the compiler adds to `&x`. Two of them make the borrow needless, and on the
+/// receiver of an inherent method, one is enough. `&*x` and `*x` are needless where the stated type lets the compiler
+/// dereference by itself.
+pub(super) fn check(typed: &Typed<'_>, f: Node<'_>, n: Node<'_>, auto: bool, out: &mut Output) {
     let above = ancestors(f, n);
-    let Some((head, mut operand)) = prefix(n) else { return };
+    let Some((head, value)) = prefix(n) else { return };
     let chained = |p: &Node<'_>| prefix(*p).is_some_and(|(o, _)| matches!(o, "&" | "&mut" | "*"));
     if !matches!(head, "&" | "&mut" | "*") || above.last().is_some_and(chained) {
         return;
     }
     // The dereferences below the head, outermost first. The depth of the tree bounds the loop.
+    let mut operand = value;
     let mut stars: Vec<Node<'_>> = if head == "*" { vec![n] } else { Vec::new() };
     while let Some(("*", next)) = prefix(unwrapped(operand)) {
         stars.push(unwrapped(operand));
@@ -63,6 +63,7 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, auto: bool,
     }
     let (outer, up) = enclosed(&above, n);
     let stated = typed.expected(outer);
+    let raw = |t: &Ty| matches!(t, Ty::Std("*const" | "*mut", _));
     if auto {
         let Some(stated) = stated.filter(rsc_analysis::Expected::deref_stable) else {
             return;
@@ -76,8 +77,9 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, auto: bool,
         let (Some(first), Some(last)) = (operands.first(), operands.last()) else {
             return;
         };
-        // The compiler never dereferences a raw pointer itself.
-        if operands.iter().any(|t| matches!(t, Ty::Std("*const" | "*mut", _))) {
+        // The compiler never dereferences a raw pointer itself, nor the value of a block for a type with a size.
+        let sized = matches!(&stated.ty, Ty::Ref(_, t) if typed.holds(t, "marker::Sized") != Some(false));
+        if operands.iter().any(raw) || sized && blocklike(unwrapped(operand)) {
             return;
         }
         let sliced = matches!(&stated.ty, Ty::Ref(_, t) if matches!(**t, Ty::Slice(_)));
@@ -105,32 +107,39 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, auto: bool,
         }
         return;
     }
-    if head == "*" || !stars.is_empty() {
+    // A borrow of the place behind a raw pointer stays, because rustc warns about one that it adds itself.
+    let mut operand = value;
+    if head == "*" || prefix(unwrapped(value)).is_some_and(|(o, p)| o == "*" && typed.ty(p).is_none_or(|t| raw(&t))) {
         return;
     }
-    let Some(ty) = typed.ty(operand) else { return };
-    let references = layers(&ty);
+    let Some((count, mutable)) = typed.dereferences(outer) else {
+        return;
+    };
+    let same = |r: Node<'_>| r.range() == outer.range();
     let receiver = match up {
-        [.., call, member] => Some(*call).filter(|c| {
-            let same = |r: Node<'_>| r.range() == outer.range();
-            c.method_receiver().is_some_and(same) && first(*member).is_some_and(same)
-        }),
+        [.., call, _] => Some(*call).filter(|c| c.method_receiver().is_some_and(same)),
         _ => None,
     };
-    // The borrows that the edit removes after this one, and the message.
-    let (message, mut removable) = if let Some(call) = receiver {
-        let kind = method_name(call).and_then(|name| typed.inherent(&ty, name));
-        if !matches!(kind, Some(SelfKind::Shared | SelfKind::Exclusive)) {
-            return;
+    // The compiler borrows a receiver by itself. Another place needs one reference, or two where a new `&mut` of the
+    // same value can move it. A method of a trait can select another method without the borrow.
+    let needed = match receiver {
+        Some(call) => {
+            let Some(ty) = typed.ty(outer) else { return };
+            if method_name(call).and_then(|name| typed.inherent(&ty, name)).is_none() {
+                return;
+            }
+            1
         }
-        (if references == 0 { BORROWED } else { DEREFERENCED }, references)
+        None if mutable && !stated.is_some_and(|e| e.ty.is_ref()) => 3,
+        None => 2,
+    };
+    let Some(mut removable) = count.checked_sub(needed) else {
+        return;
+    };
+    let message = if (count, needed) == (1, 1) {
+        BORROWED
     } else {
-        let rigid = stated
-            .is_some_and(|e| matches!(&e.ty, Ty::Ref(_, target) if !matches!(**target, Ty::Unknown | Ty::Ref(..))));
-        if references == 0 || !rigid {
-            return;
-        }
-        (DEREFERENCED, references - 1)
+        DEREFERENCED
     };
     while let Some(("&" | "&mut", next)) = prefix(operand).filter(|_| removable > 0) {
         operand = next;
@@ -152,6 +161,62 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, auto: bool,
         .replace(MACHINE, text);
 }
 
+// As the pinned `is_block_like`. `?` and `.await` expand to a `match`.
+fn blocklike(n: Node<'_>) -> bool {
+    let holds = |words: &[&str]| words.iter().any(|w| word(n, w));
+    match n.kind() {
+        N::Block => true,
+        N::Postfix => src(n).ends_with('?') || holds(&["await"]),
+        N::Expression => holds(&["if", "match", "loop", "while", "for", "unsafe", "const"]),
+        _ => false,
+    }
+}
+
+/// The pinned `borrow_deref_ref` on the prefix expression `n` of function `f`: `&*x` of a shared reference `x`.
+pub(super) fn reborrow(typed: &Typed<'_>, f: Node<'_>, n: Node<'_>, out: &mut Output) {
+    let Some(("&", target)) = prefix(n) else { return };
+    let Some(("*", value)) = prefix(unwrapped(target)) else {
+        return;
+    };
+    let operand = unwrapped(value);
+    let again = matches!(prefix(operand), Some(("*", _)));
+    if again || !matches!(typed.ty(operand), Some(Ty::Ref(false, _))) {
+        return;
+    }
+    let above = ancestors(f, n);
+    let (outer, up) = enclosed(&above, n);
+    let locals = typed.locals();
+    let root = std::iter::successors(Some(operand), |v| base(*v).map(unwrapped)).last();
+    let local = root
+        .and_then(|r| locals.at(r.range().start))
+        .and_then(|i| locals.get(i));
+    // Without the reborrow, a closure keeps the borrow of a local that it captures, and `&mut` or `ref mut` gives access
+    // to the reference itself.
+    let captured = up.iter().rev().find(|p| closure(**p)).map(|c| c.range().start);
+    let place = operand.kind() == N::Path || base(operand).is_some();
+    let mutable = |at| slice(f, f.range().start..at).trim_end().ends_with("mut");
+    let exclusive = match up.last().and_then(|p| prefix(*p)) {
+        Some(("*", _)) => return,
+        Some(("&mut", _)) => true,
+        _ => up
+            .last()
+            .is_some_and(|p| child(*p, N::Pattern).is_some_and(|p| word(p, "ref"))),
+    };
+    let adjusted = typed.dereferences(n).is_some_and(|(_, mutable)| mutable);
+    if local.is_some_and(|l| captured.is_some_and(|c| l.name.start < c) || adjusted && !mutable(l.name.start))
+        || exclusive && place
+        || typed.coerces(n).is_none()
+    {
+        return;
+    }
+    out.add(
+        "clippy::borrow_deref_ref",
+        "deref on an immutable reference",
+        outer.range(),
+    )
+    .replace(MACHINE, src(value).to_owned());
+}
+
 /// The pinned `deref_addrof` on the prefix expression `n` of function or item `f`: `*&x`, also with `&mut` and with a
 /// raw borrow. A list of elements stays, because `*&[a, b]` reads static memory.
 ///
@@ -159,7 +224,7 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, auto: bool,
 /// it. Where a later field or index takes one, the borrow stays. An unknown type in `unsafe` code gives no finding.
 pub(super) fn deref_addrof(
     f: Node<'_>,
-    typed: Option<&Typed<'_, '_>>,
+    typed: Option<&Typed<'_>>,
     n: Node<'_>,
     exports: Exports<'_>,
     out: &mut Output,
@@ -218,7 +283,7 @@ fn base(n: Node<'_>) -> Option<Node<'_>> {
 }
 
 // Whether a field or an index of the place reads a union. `None` when the type of a base is unknown.
-fn in_union(typed: Option<&Typed<'_, '_>>, place: Node<'_>, exports: Exports<'_>) -> Option<bool> {
+fn in_union(typed: Option<&Typed<'_>>, place: Node<'_>, exports: Exports<'_>) -> Option<bool> {
     let mut known = true;
     for at in std::iter::successors(base(place), |at| base(bare(*at))) {
         let Some((typed, ty)) = typed.and_then(|t| Some((t, t.ty(at)?))) else {
@@ -238,7 +303,7 @@ fn in_union(typed: Option<&Typed<'_, '_>>, place: Node<'_>, exports: Exports<'_>
 
 // The number of fields and indexes after the expression `n` before the place takes an implicit `DerefMut` of a
 // `ManuallyDrop`. The inner `None` stands for no such place, and the outer one for an unknown type or method.
-fn implicit(typed: &Typed<'_, '_>, above: &[Node<'_>], n: Node<'_>, ty: Ty) -> Option<Option<usize>> {
+fn implicit(typed: &Typed<'_>, above: &[Node<'_>], n: Node<'_>, ty: Ty) -> Option<Option<usize>> {
     let (mut at, mut ty, mut found, mut depth) = (n, Some(ty), None, 0);
     let mut parents = above.iter().rev().copied().peekable();
     while let Some(parent) = parents.next() {

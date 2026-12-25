@@ -164,7 +164,7 @@ fn predicate(n: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
 
 // The minor version and the replacement of `c = c.into_iter().filter(p).collect()`, and of its forms with `iter` and
 // `chars`. The collection keeps its type, so `collect` states none.
-fn retained(n: Node<'_>, typed: &Typed<'_, '_>) -> Option<(u32, String)> {
+fn retained(n: Node<'_>, typed: &Typed<'_>) -> Option<(u32, String)> {
     let (left, collected) = op(n, "=").filter(|_| n.kind() == N::Binary)?;
     let outer = method(collected, "collect")
         .filter(|_| first(collected).is_some_and(|callee| child(callee, N::Generics).is_none()))?;
@@ -225,7 +225,7 @@ fn removal(
     test: Node<'_>,
     block: Node<'_>,
     alone: bool,
-    typed: &Typed<'_, '_>,
+    typed: &Typed<'_>,
     exports: Exports<'_>,
     out: &mut Output,
 ) {
@@ -267,7 +267,7 @@ type Checked<'a> = (Node<'a>, &'a str, Node<'a>, Node<'a>, Option<Span>);
 
 // The call that reads the element, the name of the element, the check, the block that runs after it, and the head of
 // a nested `if` that holds the check.
-fn checked<'a>(test: Node<'a>, block: Node<'a>, typed: &Typed<'_, '_>) -> Option<Checked<'a>> {
+fn checked<'a>(test: Node<'a>, block: Node<'a>, typed: &Typed<'_>) -> Option<Checked<'a>> {
     // `let Some(x) = c.last()` with a use of `x` in the check.
     let bound = |n: Node<'a>, check: Node<'a>| {
         let pattern = child(n, N::Pattern).filter(|_| n.kind() == N::Let)?;

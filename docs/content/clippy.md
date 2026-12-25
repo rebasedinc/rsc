@@ -3,7 +3,7 @@
 `rsc-lint` ports Clippy rules to the syntax tree and to the facts of `rsc-resolve` and `rsc-analysis`. It starts no process.
 Until the [release condition](#release-condition) holds, Clippy decides each project result. A native finding cannot fail a project check, claim an expectation or authorize an edit.
 
-[Crate check](#check-a-crate) · [Rule catalog](#discover-rules) · [Policy](#inputs-and-scope) · [Examples](#comparison-cases) · [Macro arguments](#check-a-macro-argument) · [Types](#semantic-inputs) · [Differences](#differences-from-clippy)
+[Crate check](#check-a-crate) · [Rule catalog](#discover-rules) · [Policy](#inputs-and-scope) · [Examples](#comparison-cases) · [Macro arguments](#check-a-macro-argument) · [Proved edits](#proved-edits) · [Types](#semantic-inputs) · [Differences](#differences-from-clippy)
 
 ## Compatibility rule
 
@@ -17,9 +17,11 @@ A missing required fact leaves the comparison incomplete. Count these cases sepa
 [`verified::check_crate`](../../crates/rsc-lint/src/clippy/source/verified/package.rs) checks one crate as the
 driver does in one build without tests. A host calls it once for each crate.
 
-1. Read the module facts with `rsc_resolve::Crate::read`. Supply the edition, the external crates and the host `cfg`.
-2. Supply a `Package` with the minimum Rust minor version, `clippy.toml` settings, external crates and format macros.
-3. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
+1. Read the crate with [`rsc_resolve::expand::Expanded::read`](parser.md#resolve-names-and-trace-macro-expansions). Supply the edition, the external crates and the host `cfg`.
+   `written()` gives the files as the source writes them. `facts()` gives the crate after the expansion of its macros.
+2. Make an `rsc_analysis::Source` from `facts()`. Add the records of the other crates to `Store::standard()`. The [types](#types-of-the-crate) come from both.
+3. Supply a `Package` with the minimum Rust minor version, `clippy.toml` settings, external crates and format macros.
+4. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
 
 The check runs each group, `SourceChecks`, `AttributeChecks` and `types::Limits` on each module file.
 It also gives the rustc lint [`unreachable_pub`](#unreachable-public-items).
@@ -251,109 +253,27 @@ An operand of a format call has it too, as in `format_args!("{}", (n + 0) as u64
 Before proposing an edit, the check expands the revised input and compares the uses, bindings and types again.
 The comparison writes nothing and leaves the project verdict with Clippy.
 
-## First element access
+## Proved edits
 
-Compare `clippy::get_first` on active, authored method calls. The [fixture](../../crates/rsc-lint/tests/fixtures/stock/methods.rs) includes identical calls to different methods.
-The comparison uses the method that Rust selects after it adjusts the receiver. The written receiver type alone cannot identify that method.
-For example, an in-scope trait on `&&[i32]` can take precedence over a slice method.
+The driver marks a proposal as machine applicable even where it changes the behavior. `SourceMatch::proved` is true only where the new code keeps it.
+A proved edit calls only methods of the library. It removes no panic and no comment, and it does not move a destructor.
+Before a host writes a proposal of the driver, compare its rule, ranges and text with a proved finding on the same revision. Review each other proposal.
 
-Subrosa selects the project unit, compiler context and source revision. The [shared analysis](../../crates/rsc-analysis/src/lib.rs) selects Rust methods.
-The private comparison accepts a compiler-validated Rust 2021 or 2024 crate with the standard prelude.
-The host must verify these conditions before comparison. A successful parse alone cannot establish them.
-
-For a single file, use this procedure.
-
-1. Pass the exact unit identity, compiler context identity and tree to `Analysis::new`.
-2. Call `Analysis::methods` with the current inputs. Reuse the analysis across changes to reporting levels.
-3. Pass each syntax node and the resulting `Methods` to `element_access`. An error identifies a call that needs more analysis.
-4. Apply source policy at the start of the call. Keep the full call as the primary range.
-5. Compare `ElementAccess::suggestion` with the complete driver proposal. Subrosa decides whether to write it.
-
-For external modules or a known compiler configuration, use `Analysis::linked` instead of steps 1 and 2.
-
-1. Select each file from the same project revision. Reject missing, repeated and ambiguous sources.
-2. Give each `Module` its parent file index, declaration offset and complete tree. Put parents first. The root index is zero.
-3. Supply a stable answer for each `cfg` attribute on an import. Return `None` for an unknown condition.
-4. Use the file callback for steps 3 to 5. Match the file index before you compare byte ranges.
-5. Check all source digests against the compiler action before a write. Include files that supply only imports.
-
-The analysis follows shared reference parameters, simple type aliases, local structures and concrete implementations in the current module.
-It covers slices, arrays, standard vectors and standard deques with primitive elements.
-It accepts the prelude `Vec`, the paths `std::vec::Vec` and `std::collections::VecDeque`, and direct imports of these types.
-A group can contain these same paths and rename each type. An inline or external module can reexport them with `pub use` or `pub(crate) use`.
-For example, `use crate::api::{left::Item as Vec, right::Item as Buffer};` can select a deque and a vector respectively.
-Use paths from `crate` with up to 32 components, including the root and the imported name.
-The import can precede the declaration of `api`. Each path can follow up to 31 reexports before the standard collection.
-An import can rename a deque to `Vec`. The module binding takes precedence over the prelude.
-An inherent method wins at the same receiver type. A trait on a closer receiver can win first.
-An inactive import binds no name. An active import binds all names in its group.
-An unknown condition on a direct collection import leaves that name and its reexports unresolved. Independent receivers can still qualify.
-`Analysis::new` treats all import conditions as unknown.
-A glob, an unknown group member, a cycle, a macro or another conditional declaration can leave the check incomplete.
-
-A literal zero includes `0x0_usize`. A named constant with value zero stays silent.
-For a slice or vector, compare `s.get(0)` with `s.first()`. For a standard deque, compare it with `s.front()`.
-The rule checks the new name independently. Both vector calls must use the standard vector's `Deref` and select slice methods.
-A local trait can supply `first` on the vector before the call reaches the slice.
-Keep the warning when a comment, local `Deref`, missing selection or different method owner or adjustment prevents an edit.
-
-## Last element and slice iterator access
-
-`clippy::get_last_with_len` reports `s.get(s.len() - 1)`. A different binding in `len()` stays silent.
-On empty input, subtraction can panic before the call. A custom `Deref` can return different results for the two reads.
-Require a nonempty sequence, equivalent receiver evaluations and the standard `last` or `back` method.
-
-`clippy::iter_next_slice` reports `s[n..].iter().next()` for a literal start and no upper bound.
-An index equal to the length produces an empty iterator. A larger index panics before iteration.
-Require a lower bound of at least `n` before replacing the call with `s.get(n)`.
-For a zero start, use `first`. A mutable iterator needs `get_mut` or `first_mut`.
-A return on the empty path proves one element for a fixed slice binding, including an exclusive reference with a lifetime.
-It cannot prove two elements. An in-scope trait prevents this proof for an exclusive reference.
-
-The [controls](../../crates/rsc-lint/tests/clippy.rs) use literal array lengths and a return on the empty path.
-Literal lengths fit a 16-bit `usize`. Longer lengths require target facts.
-A different guard, a shadowed parameter or an unsupported scope supplies no proof.
-Preserve every comment. A warning can survive without a replacement.
-
-For a proved nonzero mutable access, `rejected_shared_borrow` identifies the exact incorrect `get` proposal.
-Subrosa can substitute the verified `get_mut` edit only for this proposal on the same call.
-A matching `get_mut` from a future driver needs no correction. Keep other differences for review.
-
-## String and iterator calls
-
-1. Pass each authored call to `iterator_call` in preorder on the same revision as `element_access`.
-2. Apply policy to each primary range. Visit inner calls even after a match or a suppression.
-3. Compare the message, binding note, replacement range, text and applicability separately.
-4. Call `method_edit` for a source check. Match its selector, primary range, edit range and text independently.
-5. Require the host to confirm the complete group on the same source in every required context.
-
-The [method suite](../../crates/rsc-lint/tests/fixtures/stock/methods.rs) includes the same calls on local methods.
-The [shared analysis](../../crates/rsc-analysis/src/sequence.rs) checks direct parameters in a scope without competing traits.
-It recognizes `&str`, slice and array references, standard vectors and `impl Iterator<Item = T>` with an optional `Clone` bound.
-The element type must be a supported primitive. A shadowed binding, unsupported bound or unsupported chain can need additional analysis.
-
-| Rule under `clippy::` | Positive case | Control or limit |
+| Rule under `clippy::` | Proved edit | Case for a review |
 | --- | --- | --- |
-| `bytes_count_to_len` | `s.bytes().count()` gives `s.len()`. | A local `bytes` method stays silent. |
-| `bytes_nth` | `s.bytes().nth(i)` gives `s.as_bytes().get(i).copied()`. | Index zero keeps the byte rule. |
-| `needless_as_bytes` | `s.as_bytes().len()` gives `s.len()`. | A byte slice alone stays silent. |
-| `sliced_string_as_bytes` | `s[..i].as_bytes()` suggests `&s.as_bytes()[..i]` for review. | Byte indexing can remove a UTF-8 boundary check. A full range stays silent. |
-| `iter_count` | `s.iter_mut().count()` gives `s.len()`. | An intervening `map` can have effects. |
-| `iter_nth` | Replace only `iter().nth` or `iter_mut().nth` with `get` or `get_mut`. | Preserve the original index and its comments. |
-| `iter_nth_zero` | `items.nth(0)` gives `items.next()`. | The collection and byte rules take precedence. |
-| `iter_skip_next` | Replace `.skip(i).next()` with `.nth(i)`. | An immutable parameter needs a binding change. |
-| `iter_skip_zero` | Report the zero in `.skip(0)`. | A named zero stays silent. The proposal to skip one element needs review. |
-| `iterator_step_by_zero` | Report `step_by(0)` and a direct local `const N: usize = 0;` used as the step. | A positive step stays silent. No fix applies. |
-| `filter_next` | `items.filter(p).next()` gives `items.find(p)`. | Show the immutable binding when `find` needs a mutable borrow. |
+| `get_first` | `s.get(0)` gives `s.first()`. | A trait of the crate gives `first` to `&&[T]`, and `s` has this type. |
+| `get_last_with_len` | `s.get(s.len() - 1)` gives `s.last()`. | `s` can be empty. The subtraction can then panic. |
+| `iter_next_slice` | `s[1..].iter().next()` gives `s.get(1)`. | `s` can be empty. The range then panics. |
+| `iter_count`, `bytes_count_to_len`, `needless_as_bytes` | `s.bytes().count()` gives `s.len()`. | An own `Deref` can give another value at each call. |
+| `iter_nth`, `bytes_nth` | `s.iter().nth(i)` gives `s.get(i)`. | `s.bytes().nth(i).unwrap()` gives `s.as_bytes()[i]`, which has another panic message. |
+| `iter_nth_zero`, `iter_skip_next` | `s.iter().skip(i).next()` gives `s.iter().nth(i)`. | The iterator is a binding. It can have an own `nth`, and its destructor then runs later. |
+| `filter_next` | `s.iter().filter(f).next()` gives `s.iter().find(f)`. | `f` is no closure in the call, or it moves its captures. They can then live longer. |
 
-An opaque iterator can override `nth`, even after `clone`. A call to `next` can bypass the override.
-Both `skip` and `filter` take ownership. Calling `nth` or `find` on the original binding can postpone its destructor.
-Keep these proposals for review. The same applies to a named or moving predicate without capture lifetime facts.
-A direct standard slice, byte or character iterator owns no value with a destructor.
-Check the iterator origin before offering a change. For example, `s.chars().nth(0)` on `&str` can use `s.chars().next()`.
-
-Both skip rules report on `skip(0).next()`. Their replacements overlap. Never apply them together.
-A comment inside a replacement withholds that proposal. An independent warning keeps its own level and range.
+The proof takes the length from an array type or from `if s.is_empty() { return None; }` at the start of the function.
+The second form proves one element of a binding that no later code can change.
+For `s[1..].iter_mut().next()`, the driver proposes `s.get(1)`, which does not compile. `SourceMatch::correction` holds the proved text `s.get_mut(1)`.
+Both `iter_skip_next` and `iter_skip_zero` report `skip(0).next()`. Their edits overlap, so apply one of them.
+The [control](../../crates/rsc-lint/tests/clippy.rs) is `proved_edits`.
 
 ## Function signatures
 
@@ -707,77 +627,34 @@ The [reference cases](../../crates/rsc-lint/tests/fixtures/cases.rs) keep the co
 
 ## Semantic inputs
 
-### Stated types
-
-[`rsc_analysis::Declared`](../../crates/rsc-analysis/src/declared.rs) gives the type that the syntax of one function states.
-It reads the type of a parameter or a `let`, the value of a `let`, the bounds of a `for` range, a literal suffix and a cast.
-It also reads the type of a constant, a static, a field of a local struct and the result of a local function.
-It infers nothing. An expression whose type the syntax does not state has none, and a rule that needs that type stays silent.
-The `Numbers` group reads it for `unnecessary_cast` to the same type, as in `n as u64` with `n: u64`.
-`unnecessary_map_or` reports `map_or(false, f)` from Rust 1.70. Its edit names `is_some_and` or `is_ok_and`, so it
-needs the variant: the stated type of a local, a field or a function of the file, or a standard method such as `ok`,
-`get` or `find`, also through `as_ref`. A receiver of another stated type has its own `map_or` and gives no finding.
-`map_or(true, f)` needs an `Option`. A closure such as `|x| x == 3` gives the edit `a == Some(3)`. `question_mark` gives `x.as_ref()?;` for `if x.is_none() { return None; }`
-when the stated `Option` holds a type that is not `Copy`.
-`missing_transmute_annotations` reports the call without the suggested `transmute::<A, B>`. That edit needs the
-source and destination types, which the syntax does not state. The finding is the same as the driver's.
-`redundant_closure` needs the adjustment of each argument, the late-bound lifetimes of the closure input and the
-generic arguments of the callee. The syntax states none of them. So the rule reports `|| vec![]`, and a closure that
-passes its parameters to `Some`, `Ok`, `Err` or a local tuple constructor in an argument of a standard adapter such
-as `map`, outside an item with a type parameter. A function callee, a reference field and a type alias stay silent.
-
 ### Types of the crate
 
-[`rsc_analysis::Typed`](../../crates/rsc-analysis/src/infer.rs) gives the type of an expression from what the crate states.
-It reads the types of parameters, locals, fields, constants and function results in each file of the crate.
-[`rsc_resolve::Crate::named`](../../crates/rsc-resolve/src/lib.rs) names each path through the imports of its module.
-So `String` is the standard type only where no item and no import binds that name.
-The types follow a `let` to its value, a pattern to the value that it takes, and a `for` loop to the items of a standard iterator.
-A closure parameter takes its type from the method of `Iterator`, `Option` or `Result` that calls the closure.
-They know the inherent methods of the types of the crate and a table of standard methods.
-A C type alias of `std::os::raw`, `std::ffi` or `core::ffi` is its primitive type where the type does not depend on the target, such as `c_uint` for `u32`. `c_int` and `c_uint` need a target with 32-bit or 64-bit pointers, and `c_char` and `c_long` stay unknown.
-The value of the last expression of an `unsafe` block or a bare block goes where the value of the block goes.
-
-They give the type that a place states, whether the compiler adjusts a value there, and whether its drop only frees memory.
-They compute a constant expression as the pinned `ConstEvalCtxt` does.
-
+[`rsc_analysis::Typed`](../../crates/rsc-analysis/src/typed.rs) gives the type that rustc gives an expression, or none.
+It infers types and selects traits as the compiler does, on the crate after the expansion of its macros.
+Each answer belongs to a place that a file of the crate writes.
+A rule asks for a type, the method that a call selects, the traits of a type or the adjustments of a value.
 An unknown part of a type stays unknown, and a rule that needs that part stays silent.
-A call of a function of another crate has no result type.
+Code below an attribute macro, such as `#[tokio::main]`, has the types that it has as written. `#[async_trait]` and `#[async_recursion]` box the future of each `async` function.
 
-| Rule | Finding | No finding |
-| --- | --- | --- |
-| `needless_borrow` | `f(&x)` where `x` is a reference and the parameter is a reference to a stated type. The same holds for a field value, a typed `let` and a result. | A generic parameter of the callee, `impl Trait` and `dyn Trait`. `&String` for `&str`, which needs its one dereference. |
-| `needless_borrow` | `(&x).f()` where `f` is an inherent method with `&self` or `&mut self`. | A trait method, because an implementation for `&T` can win. |
-| `explicit_auto_deref` | `*x`, `&*x` and `&**x` where the stated type lets the compiler dereference. | `&*x` on a reference, which is a reborrow. A type that needs inference. |
-| `len_zero` | `x.len()` compared with zero or one in each order, where the type of `x` has `is_empty(self)`. | A type without that method, and the body of an `is_empty` method. |
-| `get_first` | `x.get(0)` where `x` is a slice, an array, a `Vec` or a `VecDeque`, also behind `Deref`. | A map, and a type of the crate with a `get` of its own. |
-| `chunks_exact_to_as_chunks` | `chunks_exact` and `chunks_exact_mut` on a slice with a literal or a constant of the crate, from Rust 1.88. | A size from a variable, and the value of a branch. |
-| `clone_on_copy` | `x.clone()` that selects `Clone::clone` and gives a `Copy` value. The edit dereferences a borrowed receiver. | A receiver behind two references, an inherent `clone`, a borrow of the result and a method that borrows the result. |
-| `needless_range_loop` | `for i in a..b` whose body indexes one sequence with `i` alone, also in a macro group that parses as an expression. | A second sequence, an index with arithmetic, another use of the sequence, and a sequence declared in the loop. |
-| `assign_op_pattern` | `a = a op b`, and `a = b op a` for a commutative operator, where the operands are primitive numbers. | A second use of `a`, a constant context, and the method of the assign operator itself. |
-| `unwrap_or_default` | `unwrap_or(F())` and `unwrap_or_else(F)` on an `Option` or a `Result`, where `F` is `T::default` or a `new` whose type implements `Default`. | A `new` of a type without `Default`, an inherent `default`, and a receiver type with an unknown part. |
-| `unnecessary_lazy_evaluations` | A closure on an `Option`, a `Result` or a `bool` whose value is cheap and cannot panic. | An operator that can overflow, an own `Deref` or `Drop`, and an operand of unknown type. |
-| `unnecessary_literal_unwrap` | A call that takes the value out of `Some`, `None`, `Ok` or `Err`, also through an immutable local. | An own type with a variant of that name. |
-| `unnecessary_to_owned` | An owned copy for a place, a loop, a key or a function of the crate that takes the borrowed value. | A function of another crate, an `async` function and a result with `impl`. |
-| `should_implement_trait` | An exported method with the name and the form of a standard trait method. | Another receiver, result or number of parameters. |
-| `iter_kv_map` | A closure on the entries of a `HashMap` or a `BTreeMap` that reads only the key or only the value. | An own map type. |
-| `useless_transmute` | A transmute from a type to the same type: the type of the argument and the type that the place states, such as the result of the function through an `unsafe` block or a typed `let`, or two equal written type arguments. | A type that holds a reference or a lifetime, and a place without a stated type. |
-| `result_large_err` | A function result `Result<T, E>` where a lower bound of the size of `E` reaches `large-error-threshold`. For an enum of the crate, the bound is the size of its largest variant. | A trait impl, a generic error, a type of another crate, and a closure. |
-| `incompatible_msrv` | A path, a type or an inherent method of `std`, `core` or `alloc` whose `#[stable]` version is newer than the minimum Rust version. A call in a constant context reads `#[rustc_const_stable]`. | A type in a bound or in the trait of an `impl`, a trait method, a file under a `clippy::msrv` attribute of another version, and a name with two definitions of different versions. The type in a path to an associated function, such as `LazyLock` in `LazyLock::new`, is a miss: the table holds no item kind. |
+| Code without a type | Reason |
+| --- | --- |
+| A use of another crate | The store holds no record of that crate. |
+| The output of a macro of another crate | The expansion does not have that macro. |
+| A call with a constant in its path, such as `s.as_chunks::<3>()` | The analysis does not read that constant yet. |
 
-`len_zero` accepts a slice, an array, `str`, a standard collection, a `Box`, `Rc` or `Arc` of one, and a type of the crate with an inherent `is_empty`.
-The value of the last expression of a block, of a branch of `if` and of an arm of `match` goes where the value of that expression goes.
-The stated type of an argument lets the compiler dereference only where the function writes it without a generic parameter.
-A type is `Copy` when it is a primitive type other than `str`, a shared reference, or a tuple, an array, an `Option` or a `Result` of such types.
-A type of the crate is `Copy` when it derives `Copy`, or when its one implementation of `Copy` bounds its parameters by `Copy` only.
-A generic parameter is `Copy` when the function or its implementation bounds it by `Copy`, and `Self` when a supertrait is `Copy`.
+[`Store::standard()`](../../crates/rsc-analysis/src/store/record.rs) holds the definitions of the standard library for `x86_64-unknown-linux-gnu`. Each host gives the same findings.
+[`cargo xtask std-types`](../../xtask/src/compare.rs) writes this record from the pinned compiler. `typed::record` makes the record of another crate from its source.
+`cargo xtask compare-types DIRECTORY...` compares the type of each expression with the pinned compiler. One wrong type fails the command.
+
+A constant expression has the value that the pinned `ConstEvalCtxt` gives it.
 A message prints a type as the driver does: each type by its name and each lifetime as `'_`.
-`needless_range_loop` reads each macro group that parses as an expression, as the driver reads the expansion.
-A use of the loop variable or of the sequence in another macro group leaves the loop unchecked.
-The edit needs the length of an array for a literal end, and the mutability of each place that a method takes.
-The size of a type is a lower bound that holds on each target: the size and the alignment of each known part, the padding up to that alignment, and the tag of an enum or an `Option` whose parts have no niche.
-An unknown part, such as a generic parameter or a type of another crate, counts as empty. `packed` removes the padding, and a pointer to a slice or `str` holds its length.
-[`cargo xtask std-stability`](../../xtask/src/stability.rs) reads the stability attributes from the `rust-src` of the pinned toolchain into [`stability.tsv`](../../crates/rsc-analysis/src/stability.tsv).
+
+`result_large_err` compares a lower bound of the size of the error type with `large-error-threshold`. The bound holds on each target.
+It counts each known part, the padding and the tag of an enum whose parts have no niche. An unknown part, such as a generic parameter, counts as empty.
+
+`incompatible_msrv` reads the `#[stable]` version of each path, type and inherent method of `std`, `core` and `alloc`. A call in a constant context reads `#[rustc_const_stable]`.
+It gives no finding for a trait method, a type in a bound, the trait of an `impl` or the type in `LazyLock::new`. A name whose definitions have different versions gives none either.
+[`cargo xtask std-stability`](../../xtask/src/stability.rs) reads the versions from the `rust-src` of the pinned toolchain into [`stability.tsv`](../../crates/rsc-analysis/src/stability.tsv).
 A re-export keeps the version of its definition, so a definition below the module of the path wins over one elsewhere.
 
 ### Active code
@@ -786,7 +663,7 @@ A re-export keeps the version of its definition, so a definition below the modul
 configuration. It reads the `cfg` and `cfg_attr` attributes of each node of a file, also of a statement or an
 expression, with the `cfg` options of the host. A rule skips code that the configuration removes or cannot decide,
 because the driver checks only active code. A name in a function means a declaration of that configuration.
-A function with undecided code has no types.
+Undecided code has no types.
 
 ### Format macros
 
@@ -832,7 +709,7 @@ A row that names no control has it in the [probe crates](../../crates/rsc-lint/t
 | `manual_is_finite` for `x != f32::INFINITY && x != f32::NEG_INFINITY` | Proposes `!x.is_infinite()`, `x.is_finite() \|\| x.is_nan()` and `x.is_finite()`. | Proposes `!x.is_infinite()`. | The last text of the driver gives another value for NaN. |
 | `manual_filter` for `Some(x) => if even(x) { Some(x) } else { None }` | Proposes `a.filter(e&ven)`. | Proposes `a.filter(\|&x\| even(x))`. | The driver's edit does not parse. |
 | `needless_nonzero_get` for `(n.get()).leading_zeros()` | Removes `.get())`. | Removes `.get()`. | The driver's edit does not parse. |
-| `useless_borrows_in_formatting` for `&format!("a")` | Proposes the text of the macro definition. | Proposes `format!("a")`. | The driver's edit does not compile. |
+| `useless_borrows_in_formatting` for `&format!("a")`, and `unnecessary_lazy_evaluations` for `x.unwrap_or_else(\|\| matches!(b, 1))` | Proposes the text of the macro definition. | Proposes `format!("a")` and `unwrap_or(matches!(b, 1))`. | The driver's edit does not compile. |
 | `useless_borrows_in_formatting` for `println!("{0} {0:p}", &a)` | Reports the borrow. | No finding. | `{:p}` prints the reference. |
 | `uninlined_format_args` for `{0 }` | Proposes `{a}`. | Proposes `{a }`. | The edit changes only the name. |
 | `single_range_in_vec_init` for `[0..200]` | Proposes `collect::<std::vec::Vec<i32>>()`. | Proposes `collect::<std::vec::Vec<_>>()`. | The range gives the type of the items. |
@@ -871,7 +748,7 @@ A `clippy.toml` setting that no rule reads yet, such as `doc-valid-idents`, keep
 A line with `-` in a [probe record](../../crates/rsc-lint/tests/fixtures/probes) shows such a form, unless a row above explains it.
 The check also stays silent or withholds the edit where it needs one of these facts:
 
-- a type that the crate does not state, such as the result of a function of another crate
+- a [type](#types-of-the-crate) of another crate, when the store holds no record of it
 - the expansion of a macro other than a standard format macro
 - the file of an `include!`
 

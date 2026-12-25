@@ -275,7 +275,7 @@ fn closures(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
 
 // The pinned `unnecessary_semicolon` on each block of a function: a semicolon after an `if` or a `match` that gives the
 // unit value.
-fn semicolons(f: Node<'_>, typed: Option<&rsc_analysis::Typed<'_, '_>>, exports: Exports<'_>, out: &mut Output) {
+fn semicolons(f: Node<'_>, typed: Option<&rsc_analysis::Typed<'_>>, exports: Exports<'_>, out: &mut Output) {
     let (Some(body), Some(typed)) = (child(f, N::Block), typed) else {
         return;
     };

@@ -9,7 +9,7 @@ const LATE: &str = "clippy::needless_late_init";
 const STEPS: usize = 16;
 
 /// Check the blocks of one function. `grouped` is the setting `check-grouped-late-init`.
-pub(super) fn check(f: Node<'_>, typed: &Typed<'_, '_>, grouped: bool, out: &mut Output) {
+pub(super) fn check(f: Node<'_>, typed: &Typed<'_>, grouped: bool, out: &mut Output) {
     let Some(body) = child(f, N::Block) else { return };
     if typed.locals().partial() {
         return;
@@ -36,9 +36,9 @@ pub(super) fn check(f: Node<'_>, typed: &Typed<'_, '_>, grouped: bool, out: &mut
     }
 }
 
-struct Lets<'x, 't, 'a> {
+struct Lets<'x, 't> {
     f: Node<'x>,
-    typed: &'x Typed<'t, 'a>,
+    typed: &'x Typed<'t>,
 }
 
 /// An assignment of a local: the local, the value, and the bytes of the assignment with its semicolon.
@@ -63,7 +63,7 @@ struct Group<'x> {
     declarations: Vec<(usize, Node<'x>)>,
 }
 
-impl<'x> Lets<'x, '_, '_> {
+impl<'x> Lets<'x, '_> {
     // `let x = x;` repeats a binding with the same mutability.
     fn redundant(&self, s: Node<'x>, out: &mut Output) {
         let locals = self.typed.locals();

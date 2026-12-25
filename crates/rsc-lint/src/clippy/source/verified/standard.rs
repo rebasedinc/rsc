@@ -140,7 +140,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
     }
     out.0.extend(late.0);
 }
-fn call(n: Node<'_>, parent: Option<Node<'_>>, typed: Option<&Typed<'_, '_>>, out: &mut Output) {
+fn call(n: Node<'_>, parent: Option<Node<'_>>, typed: Option<&Typed<'_>>, out: &mut Output) {
     // Another type can have a method with this name.
     let own = |r| typed.and_then(|t| t.ty(r)).map(|ty| ty.peeled().clone());
     let permissions = Some(Ty::Std("Permissions", Vec::new()));

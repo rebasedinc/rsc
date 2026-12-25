@@ -9,19 +9,28 @@ const FLAGS: &str = "-Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-leve
 -Cllvm-args=-sanitizer-coverage-trace-compares -Cllvm-args=-simplifycfg-branch-fold-threshold=0 \
 --cfg fuzzing -Zsanitizer=address";
 
+/// The first target is the default.
+const TARGETS: [&str; 9] = [
+    "lexer",
+    "parser",
+    "reparse",
+    "formatter",
+    "lint_rules",
+    "lint_config",
+    "lint_catalog",
+    "lint",
+    "record",
+];
+
 pub(super) fn run(options: &[OsString]) -> Result<(), String> {
-    let usage = "Usage: cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_config|lint_catalog|lint] --build | --runs COUNT --seed SEED";
-    let (target, options) = match options.split_first() {
-        Some((t, rest)) if t == "parser" => ("parser", rest),
-        Some((t, rest)) if t == "reparse" => ("reparse", rest),
-        Some((t, rest)) if t == "formatter" => ("formatter", rest),
-        Some((t, rest)) if t == "lint_rules" => ("lint_rules", rest),
-        Some((t, rest)) if t == "lint_config" => ("lint_config", rest),
-        Some((t, rest)) if t == "lint_catalog" => ("lint_catalog", rest),
-        Some((t, rest)) if t == "lint" => ("lint", rest),
-        Some((t, rest)) if t == "lexer" => ("lexer", rest),
-        _ => ("lexer", options),
-    };
+    let usage = format!(
+        "Usage: cargo xtask fuzz [{}] --build | --runs COUNT --seed SEED",
+        TARGETS.join("|")
+    );
+    let named = options
+        .split_first()
+        .and_then(|(first, rest)| Some((*TARGETS.iter().find(|&t| first == t)?, rest)));
+    let (target, options) = named.unwrap_or((TARGETS[0], options));
     let mut runner = command("cargo")?;
     let budget = match options {
         [build] if build == "--build" => None,
@@ -30,11 +39,11 @@ pub(super) fn run(options: &[OsString]) -> Result<(), String> {
                 v.to_str()
                     .and_then(|n| n.parse::<u32>().ok())
                     .filter(|&n| n != 0)
-                    .ok_or(usage)
+                    .ok_or_else(|| usage.clone())
             };
             Some((number(count)?, number(value)?))
         }
-        _ => return Err(usage.into()),
+        _ => return Err(usage),
     };
     runner
         .env("RUSTFLAGS", FLAGS)

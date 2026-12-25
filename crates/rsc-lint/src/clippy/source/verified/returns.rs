@@ -5,12 +5,12 @@ use rsc_analysis::{Ty, Typed};
 
 /// The pinned `needless_return` on the body of a function: the last statement of a block, both branches of an `if` and
 /// each arm of a `match`.
-pub(super) fn function_end(body: Node<'_>, typed: Option<&Typed<'_, '_>>, out: &mut Output) {
+pub(super) fn function_end(body: Node<'_>, typed: Option<&Typed<'_>>, out: &mut Output) {
     End { typed }.block(body, &[], out);
 }
 
 /// The same rule on the body of a closure. A bare `return` that is the whole body becomes an empty block.
-pub(super) fn closure_end(value: Node<'_>, typed: Option<&Typed<'_, '_>>, out: &mut Output) {
+pub(super) fn closure_end(value: Node<'_>, typed: Option<&Typed<'_>>, out: &mut Output) {
     if word(value, "return") && one(value).is_none() {
         out.add("clippy::needless_return", "unneeded `return` statement", value.range())
             .replace(MACHINE, "{}");
@@ -19,11 +19,11 @@ pub(super) fn closure_end(value: Node<'_>, typed: Option<&Typed<'_, '_>>, out: &
     }
 }
 
-struct End<'x, 't, 'a> {
-    typed: Option<&'x Typed<'t, 'a>>,
+struct End<'x, 't> {
+    typed: Option<&'x Typed<'t>>,
 }
 
-impl End<'_, '_, '_> {
+impl End<'_, '_> {
     // The edit removes `return` and each semicolon on the way, with the spaces around it on its line.
     fn block(&self, b: Node<'_>, semis: &[Span], out: &mut Output) {
         let last = b
@@ -131,7 +131,7 @@ pub(super) fn block_like_left(v: Node<'_>) -> bool {
 }
 
 /// The pinned `let_and_return` on each block of a function body: a `let` whose value the block returns at once.
-pub(super) fn bound_values(f: Node<'_>, typed: Option<&Typed<'_, '_>>, exports: Exports<'_>, out: &mut Output) {
+pub(super) fn bound_values(f: Node<'_>, typed: Option<&Typed<'_>>, exports: Exports<'_>, out: &mut Output) {
     let Some(body) = child(f, N::Block) else { return };
     // The compiler converts a returned pointer to a trait object. The analysis has no type for such an object.
     let object = child(f, N::Type).is_some_and(|t| token(t, "dyn").is_some());
@@ -212,14 +212,14 @@ fn adjacent(declaration: Node<'_>, returned: Node<'_>, attributes: &[Node<'_>]) 
 }
 
 // Whether a call in the value can give a type with a lifetime. The pinned rule reads the signature of each call.
-fn may_borrow(value: Node<'_>, typed: Option<&Typed<'_, '_>>) -> bool {
+fn may_borrow(value: Node<'_>, typed: Option<&Typed<'_>>) -> bool {
     value.descendants().any(|n| match n.kind() {
         N::Expression => called(n).is_some(),
         N::Postfix if src(n).ends_with(')') => {
-            let variant = |t: &Typed<'_, '_>| {
+            let variant = |t: &Typed<'_>| {
                 first(n).is_some_and(|f| f.kind() == N::Path && t.variant(f).is_some() && n.method_receiver().is_none())
             };
-            let owned = |t: &Typed<'_, '_>| t.ty(n).is_some_and(|ty| t.borrows(&ty) == Some(false));
+            let owned = |t: &Typed<'_>| t.ty(n).is_some_and(|ty| t.borrows(&ty) == Some(false));
             !typed.is_some_and(|t| variant(t) || owned(t))
         }
         _ => false,

@@ -156,7 +156,7 @@ fn where_bounds<'a>(
                 {
                     let mut hit =
                         SourceMatch::new(SPLIT_BOUNDS, name.clone(), "bound is defined in more than one place");
-                    hit.related = Some((previous, ""));
+                    hit.related = Some((previous, "".into()));
                     emit(hit);
                 }
             }

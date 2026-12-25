@@ -3,150 +3,7 @@
 use super::*;
 use references::prefix;
 
-/// How many locals the question for the type of an expression follows. Each operator can ask two times.
-const HOPS: u32 = 8;
-
-/// The methods of a trait, of a slice and of a string whose result has a type that no argument states.
-const OPEN: [&str; 25] = [
-    "as_mut",
-    "as_ref",
-    "borrow",
-    "borrow_mut",
-    "cloned",
-    "collect",
-    "concat",
-    "copied",
-    "filter_map",
-    "find_map",
-    "flat_map",
-    "fold",
-    "into",
-    "map",
-    "map_while",
-    "parse",
-    "partition",
-    "product",
-    "scan",
-    "sum",
-    "to_array",
-    "try_fold",
-    "try_for_each",
-    "try_into",
-    "unzip",
-];
-
-// Whether a type or a list of generic arguments leaves no part to inference.
-fn spelled(n: Node<'_>) -> bool {
-    n.tokens().all(|(_, r)| slice(n, r) != "_")
-}
-
-impl<'a> Body<'_, '_, 'a> {
-    /// Whether the type of an expression follows from its own parts, as the pinned `expr_type_is_certain` reads it.
-    pub(in super::super) fn stated(&self, n: Node<'a>) -> bool {
-        self.settles(n, false, HOPS)
-    }
-
-    // `argument` tells an argument of a call, where a number needs no suffix.
-    fn settles(&self, n: Node<'a>, argument: bool, hops: u32) -> bool {
-        let n = unwrapped(n);
-        let part = |n| self.settles(n, argument, hops);
-        match n.kind() {
-            N::Literal => argument || self.typed.ty(n).is_some(),
-            N::Prefix => n.child_nodes().last().is_some_and(part),
-            N::Binary => {
-                binary(n).is_some_and(|[a, o, b]| if src(o) == "as" { spelled(b) } else { part(a) || part(b) })
-            }
-            N::Aggregate if src(n).starts_with('(') => n.child_nodes().all(part),
-            N::Aggregate if src(n).starts_with('[') => !word(n, ";") && n.child_nodes().any(part),
-            N::Aggregate => self.typed.ty(n).is_some_and(|ty| certain(&ty)),
-            N::Path => self.named(n, hops),
-            N::Postfix if let Some(call) = Call::any(n) => {
-                let known = || call.args.iter().all(|a| self.settles(*a, true, hops));
-                let own = || self.typed.method(&self.typed.ty(call.receiver)?, call.name);
-                self.settles(call.receiver, false, hops)
-                    && match own() {
-                        // The driver finds an inherent method by the path of its type.
-                        Some(m) if m.inherent => match m.own {
-                            Ty::Local(..) => true,
-                            Ty::Std("Vec" | "String", _) => !OPEN.contains(&call.name) && known(),
-                            Ty::Std(name, _) if name.starts_with(char::is_uppercase) => true,
-                            _ => !OPEN.contains(&call.name) && known(),
-                        },
-                        _ => !OPEN.contains(&call.name) && known(),
-                    }
-            }
-            N::Postfix if src(n).ends_with(')') => self.states(n, hops),
-            // A field and an index.
-            N::Postfix => !src(n).ends_with('?') && !word(n, "await") && first(n).is_some_and(part),
-            _ => false,
-        }
-    }
-
-    // A local has the type that it states, or the type of its value.
-    fn named(&self, path: Node<'a>, hops: u32) -> bool {
-        if src(path) == "self" {
-            return true;
-        }
-        let locals = self.typed.locals();
-        let Some(local) = locals.at(path.range().start).and_then(|i| locals.get(i)) else {
-            let primitive = src(path)
-                .split_once("::")
-                .is_some_and(|(owner, _)| integer_type(owner) || matches!(owner, "f32" | "f64"));
-            return !primitive && self.typed.ty(path).is_some_and(|ty| certain(&ty));
-        };
-        let node = |r: &Option<Span>| r.as_ref().and_then(|r| spanning(self.function, r));
-        node(&local.ty).is_some_and(spelled)
-            || hops > 0 && node(&local.value).is_some_and(|v| self.settles(v, false, hops - 1))
-    }
-
-    // Whether the callee and the arguments of a call state the type of its result.
-    fn states(&self, n: Node<'a>, hops: u32) -> bool {
-        let Some(path) = first(n).filter(|p| p.kind() == N::Path) else {
-            return false;
-        };
-        let mut args = n.child_nodes().skip(1).peekable();
-        let some = args.peek().is_some();
-        let mut known = || args.all(|a| self.settles(a, true, hops));
-        if let Some(generics) = child(path, N::Generics) {
-            return spelled(generics);
-        }
-        if let Some(variant) = self.typed.variant(path) {
-            return variant == "Some" && known();
-        }
-        let name = leaf(path).unwrap_or_default();
-        if let Some((file, start)) = self.typed.function(path) {
-            let Some(item) = self.exports.definition(file, start) else {
-                return false;
-            };
-            // Each parameter of the function needs an argument that states it. None states a constant, or a lifetime
-            // that a bound names.
-            let header = || [N::Generics, N::Where].into_iter().filter_map(|kind| child(item, kind));
-            let bound = |l| {
-                let names = header()
-                    .flat_map(|n| n.tokens())
-                    .filter(|(_, r)| slice(item, r.clone()) == src(l));
-                names.count() > 1
-            };
-            let open = child(item, N::Generics).is_some_and(|g| {
-                let unstated = |p| !params(item).any(|a| token(a, src(p)).is_some());
-                word(g, "const")
-                    || nodes(g, N::TypeParameter).any(unstated)
-                    || nodes(g, N::LifetimeParameter).any(|l| unstated(l) || bound(l))
-            });
-            let owned = self.typed.qualifier(path);
-            return (owned == Ty::Unknown || certain(&owned)) && !open && known();
-        }
-        match self.typed.qualifier(path) {
-            Ty::Local(..) => self.typed.ty(n).is_some_and(|ty| certain(&ty)),
-            Ty::Std("Box" | "Rc" | "Arc" | "Cell" | "RefCell" | "Mutex" | "RwLock", _) => name == "new" && known(),
-            Ty::Std(owner, _) if owner.starts_with(char::is_uppercase) => {
-                !matches!(name, "default" | "from" | "from_str" | "from_iter")
-                    && self.typed.ty(n).is_some_and(|ty| certain(&ty))
-            }
-            _ => some && self.typed.ty(n).is_some() && known(),
-        }
-    }
-
+impl<'a> Body<'_, 'a> {
     /// Whether a function, or a closure without parameters, gives the default value of its type.
     fn empty(&self, f: Node<'a>) -> bool {
         let f = unwrapped(f);
@@ -172,7 +29,7 @@ impl<'a> Body<'_, '_, 'a> {
 }
 
 /// The pinned `unwrap_or_default` and `or_fun_call`: a call in the argument of a method that often does not need it.
-pub(super) fn computed<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn computed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let (method, called) = match call.name {
         "unwrap_or" => ("unwrap_or_default", true),
         "unwrap_or_else" => ("unwrap_or_default", false),
@@ -199,7 +56,7 @@ pub(super) fn computed<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut O
     if let Some(source) = source.filter(|_| second.is_none() && !method.is_empty())
         && body.defaults(call, method)
         && body.empty(source)
-        && body.stated(call.receiver)
+        && body.typed.certain(call.receiver)
     {
         out.add(
             "clippy::unwrap_or_default",
@@ -213,7 +70,7 @@ pub(super) fn computed<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut O
         return;
     };
     let (suffix, taken) = match (owner, call.name) {
-        ("Entry", "or_insert") | ("Option", "get_or_insert") => ("with", ""),
+        ("Entry" | "BTreeEntry", "or_insert") | ("Option", "get_or_insert") => ("with", ""),
         ("Option", "map_or" | "ok_or" | "or" | "unwrap_or") => ("else", ""),
         ("Result", "map_or" | "or" | "unwrap_or") => ("else", "_"),
         ("Option" | "Result", "and") => ("then", "_"),
@@ -237,13 +94,13 @@ pub(super) fn computed<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut O
     .replace(PLACEHOLDERS, format!("{}_{suffix}({text})", call.name));
 }
 
-impl<'a> Body<'_, '_, 'a> {
+impl<'a> Body<'_, 'a> {
     // Whether the type of a receiver has this method, which takes only the receiver. The call does not stand in it.
     fn defaults(&self, call: &Call<'a>, method: &str) -> bool {
         match self.own(call) {
             Some(Ty::Std("Option", _)) => method == "unwrap_or_default",
             Some(Ty::Std("Result", _)) => method == "unwrap_or_default" && self.minor >= 16,
-            Some(Ty::Std("Entry", _)) => method == "or_default",
+            Some(Ty::Std("Entry" | "BTreeEntry", _)) => method == "or_default",
             Some(own @ Ty::Local(..)) => {
                 let found = self.typed.types().associated(&own, method);
                 let one = |(_, item): &(usize, Node<'_>)| {
@@ -268,16 +125,21 @@ impl<'a> Body<'_, '_, 'a> {
         match n.kind() {
             N::Type | N::Pattern | N::Generics | N::Operator => return Some(()),
             N::Expression if closure(n) => return Some(()),
-            N::Expression if ["break", "continue", "return", "yield"].iter().any(|w| word(n, w)) => {
+            // `for`, `while` and `.await` expand to a loop with a `break`.
+            N::Expression | N::Postfix
+                if ["break", "continue", "return", "yield", "for", "while", "await"]
+                    .iter()
+                    .any(|w| word(n, w))
+                    || n.kind() == N::Postfix && src(n).ends_with('?') =>
+            {
                 *lazy = false;
                 return None;
             }
-            N::Expression if let Some(name) = called(n) => *lazy |= !equal::LITERALS.contains(&name) && name != "vec",
-            N::Expression => *lazy |= ["loop", "while", "for"].iter().any(|w| word(n, w)),
-            N::Postfix if src(n).ends_with('?') => {
-                *lazy = false;
-                return None;
+            // `matches!` expands to a `match`, so its parts decide.
+            N::Expression if let Some(name) = called(n) => {
+                *lazy |= !equal::LITERALS.contains(&name) && !matches!(name, "matches" | "vec");
             }
+            N::Expression => *lazy |= word(n, "loop"),
             // A collection gives its element by a function. A slice and an array do not.
             N::Postfix if src(n).ends_with(']') => {
                 let ty = first(n).and_then(|v| self.typed.ty(v));
@@ -324,7 +186,7 @@ impl<'a> Body<'_, '_, 'a> {
 }
 
 /// The pinned `expect_fun_call`: a message for `expect` that a call computes.
-pub(super) fn message<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, argument: Node<'a>, out: &mut Output) {
+pub(super) fn message<'a>(body: &Body<'_, 'a>, call: &Call<'a>, argument: Node<'a>, out: &mut Output) {
     let mut root = unblocked(argument);
     // Each step enters a child, so the depth of the tree bounds the loop.
     loop {

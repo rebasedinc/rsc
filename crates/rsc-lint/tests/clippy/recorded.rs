@@ -2,6 +2,7 @@
 
 use std::{fs, path::Path};
 
+use rsc_analysis::{Source, store::Store};
 use rsc_lint::{
     Level,
     clippy::{
@@ -9,7 +10,7 @@ use rsc_lint::{
         verified::{Package, check_crate},
     },
 };
-use rsc_resolve::{Crate, Input};
+use rsc_resolve::{Input, expand::Expanded};
 use rsc_syntax::Edition;
 
 use crate::probes::{Findings, Probe, Side, read};
@@ -26,9 +27,9 @@ fn findings(probe: &Probe) -> Result<Findings, String> {
         crates: &[],
         cfg: &|key: &str, value: Option<&str>| Some(key == "target_pointer_width" && value == Some("64")),
     };
-    let facts = Crate::read("lib.rs", &input, &mut |path: &str| {
-        (path == "lib.rs").then_some(probe.source.as_bytes())
-    });
+    let load = |path: &str| (path == "lib.rs").then_some(probe.source.as_bytes());
+    let expanded = Expanded::read("probe", "lib.rs", input, load, || false).map_err(|e| format!("{e:?}"))?;
+    let (facts, code) = (expanded.written(), expanded.facts());
     let settings = probe.path.with_file_name("clippy.toml");
     let (config, problems) = ClippyConfig::read(&fs::read(&settings).map_err(|e| e.to_string())?);
     if !problems.is_empty() {
@@ -42,7 +43,9 @@ fn findings(probe: &Probe) -> Result<Findings, String> {
         macros: &[],
     };
     let mut found = Findings::new();
-    for (_, hit) in check_crate(&facts, &package, |_| Level::Allow) {
+    for (_, hit) in check_crate(&facts, &Source::new(&code), Store::standard(), &package, |_| {
+        Level::Allow
+    }) {
         let (_, hit) = hit.map_err(|e| format!("{e:?}"))?;
         let key = probe.finding(hit.range.clone(), hit.rule, &format!("{:?}", hit.message.to_string()));
         let mut edits: Vec<_> = hit

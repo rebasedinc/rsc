@@ -3,11 +3,12 @@
 use rsc_lint::{
     CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
-    analysis::{Analysis, Base, Deref, Input, Owner},
+    analysis::{Source, store::Store},
     clippy::{
-        AttributeChecks, GET_FIRST, SourceChecks, element_access, iterator_call, method_edit,
+        AttributeChecks, SourceChecks,
         verified::{Package, check_crate},
     },
+    resolve::expand::Expanded,
 };
 use rsc_syntax::{Edition, Kind, NodeKind, SyntaxTree, lex, parse};
 
@@ -79,15 +80,6 @@ pub(super) fn input(bytes: &[u8]) {
                 }
             }
         }
-        let input = Input {
-            unit: b"root",
-            context: b"replay",
-            tree: &tree,
-        };
-        let analysis = Analysis::new(input);
-        let selected = analysis
-            .as_ref()
-            .map(|facts| facts.methods(input).expect("same revision"));
         let mut patterns = rsc_lint::clippy::PatternChecks::default();
         let mut source = SourceChecks::default();
         for node in tree.root().descendants() {
@@ -164,60 +156,6 @@ pub(super) fn input(bytes: &[u8]) {
                     }
                 },
             );
-            if let Ok(methods) = selected {
-                if let Ok(Some(edit)) = method_edit(node, methods) {
-                    let primary = edit.primary;
-                    assert!(node.range().start <= primary.start && primary.end <= node.range().end);
-                    assert!(primary.start <= edit.range.start && edit.range.end <= primary.end);
-                    assert!(!edit.range.is_empty() && !edit.replacement.is_empty());
-                }
-                match iterator_call(node, methods) {
-                    Ok(Some(hit)) => {
-                        assert!(node.range().start <= hit.range.start && hit.range.end <= node.range().end);
-                        assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
-                        if let Some((range, _, _)) = hit.suggestion {
-                            assert!(hit.range.start <= range.start && range.end <= hit.range.end);
-                            assert!(!range.is_empty());
-                            assert!(!node.tokens().any(|(kind, r)| {
-                                matches!(
-                                    kind,
-                                    rsc_syntax::Kind::LineComment(_) | rsc_syntax::Kind::BlockComment(_)
-                                ) && range.contains(&r.start)
-                            }));
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(range) => assert!(node.range().start <= range.start && range.end <= node.range().end),
-                }
-                match element_access(node, methods) {
-                    Err(range) => assert_eq!(range, node.range()),
-                    Ok(None) => {}
-                    Ok(Some(hit)) if hit.rule != GET_FIRST => {
-                        if let Some(edit) = hit.suggestion() {
-                            assert!(!node.text().contains(&b'/'));
-                            assert!(edit.ends_with(')'));
-                        }
-                    }
-                    Ok(Some(hit)) => {
-                        let selected = methods.resolve(node).expect("known method");
-                        assert!(matches!(selected.owner, Owner::Slice | Owner::VecDeque));
-                        if let Some(edit) = hit.suggestion() {
-                            let (receiver, name) = edit.rsplit_once('.').expect("method call");
-                            let name = name.strip_suffix("()").expect("no arguments");
-                            assert_eq!(methods.replacement(node, name), Ok(selected));
-                            match selected.receiver.base {
-                                Base::Vec(_) => assert_eq!(selected.adjustments.overloaded, Some(Deref::Vec)),
-                                _ => assert_eq!(selected.adjustments.overloaded, None),
-                            }
-                            let suffix = node
-                                .text()
-                                .strip_prefix(receiver.as_bytes())
-                                .expect("unchanged receiver");
-                            assert!(!suffix.contains(&b'/'));
-                        }
-                    }
-                }
-            }
             if let Some(hit) = rsc_lint::clippy::precedence(node) {
                 let mut end = node.range().start;
                 for (range, edit) in hit.edits() {
@@ -413,23 +351,16 @@ fn crate_check(bytes: &[u8]) {
         crates: &[],
         cfg: &|_: &str, _: Option<&str>| Some(false),
     };
-    let facts = rsc_lint::resolve::Crate::read("lib.rs", &input, &mut |p: &str| (p == "lib.rs").then_some(bytes));
-    if bytes.windows(12).any(|s| s == b"macro_rules!")
-        && let Ok(view) = rsc_lint::resolve::expand::Expanded::read(
-            "fuzz",
-            "lib.rs",
-            input,
-            |p| (p == "lib.rs").then_some(bytes),
-            || false,
-        )
-    {
-        let expanded = view.facts();
-        let (_, tree) = expanded.files().next().expect("root");
-        for token in view.occurrences("lib.rs") {
-            assert!(tree.source().get(token.range.clone()).is_some());
-            assert!(bytes.get(token.span.range.clone()).is_some());
-            assert_eq!(view.origin("lib.rs", token.range.start), Some(token));
-        }
+    let load = |p: &str| (p == "lib.rs").then_some(bytes);
+    let Ok(view) = Expanded::read("fuzz", "lib.rs", input, load, || false) else {
+        return;
+    };
+    let (facts, expanded) = (view.written(), view.facts());
+    let (_, tree) = expanded.files().next().expect("root");
+    for token in view.occurrences("lib.rs") {
+        assert!(tree.source().get(token.range.clone()).is_some());
+        assert!(bytes.get(token.span.range.clone()).is_some());
+        assert_eq!(view.origin("lib.rs", token.range.start), Some(token));
     }
     let config = rsc_lint::clippy::config::ClippyConfig::default();
     let package = Package {
@@ -439,13 +370,18 @@ fn crate_check(bytes: &[u8]) {
         crates: &[],
         macros: &[],
     };
-    for (file, found) in check_crate(&facts, &package, |_| Level::Warn) {
+    for (file, found) in check_crate(&facts, &Source::new(&expanded), Store::standard(), &package, |_| {
+        Level::Warn
+    }) {
         assert_eq!(file, 0);
         let Ok((level, hit)) = found else { continue };
         assert_ne!(level, Level::Allow);
         assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
         assert!(bytes.get(hit.range.clone()).is_some());
-        for (edit, _, _) in hit.edits() {
+        let proved = hit.proved;
+        let edits = hit.edits();
+        assert!(!proved || edits.len() == 1);
+        for (edit, _, _) in edits {
             assert!(bytes.get(edit).is_some());
         }
     }

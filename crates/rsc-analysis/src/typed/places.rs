@@ -1,0 +1,488 @@
+//! What the place of an expression asks of its type, and what the compiler adjusts there.
+
+use super::*;
+
+/// The most locals that one value goes through.
+const DEPTH: usize = 16;
+
+/// The type that a definition states for an expression: the parameter that takes it, the field that a struct
+/// expression sets, the type of its `let`, or the result of the function that returns it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Expected {
+    /// The stated type. A generic parameter that the call decides is `Unknown`.
+    pub ty: Ty,
+    /// The function returns the expression.
+    pub returned: bool,
+    /// The place takes its type by inference from the type around it, as the value of `Some(x)`. The pinned Clippy
+    /// finds no stated type there.
+    pub inferred: bool,
+    /// The definition states a reference to a type that needs no inference.
+    stable: bool,
+}
+
+impl Expected {
+    /// Whether the pinned Clippy treats an automatic dereference to this type as stable.
+    #[must_use]
+    pub fn deref_stable(&self) -> bool {
+        self.stable
+    }
+}
+
+/// Whether a stated type is a reference to a type that needs no inference. `fixed` tells that nothing can replace the
+/// generic parameters.
+fn is_stable(terms: &Terms, stated: T, fixed: bool) -> bool {
+    let mut t = stated;
+    while terms.kind(t) == K::Ref {
+        t = terms.arg(t, 0);
+    }
+    t != stated
+        && match terms.kind(t) {
+            K::Param => fixed,
+            K::Adt => !terms.has(t, if fixed { ERROR } else { ERROR | PARAM }),
+            K::Alias | K::Dyn | K::Error => false,
+            _ => true,
+        }
+}
+
+/// The answer for a value with these parts: `true` when one part says so.
+fn any(mut parts: impl Iterator<Item = Option<bool>>) -> Option<bool> {
+    let mut unknown = false;
+    let found = parts.any(|part| {
+        unknown |= part.is_none();
+        part == Some(true)
+    });
+    (found || !unknown).then_some(found)
+}
+
+impl<'a> Typed<'a> {
+    /// The nodes from the function down to the parent of `expr`.
+    fn above(&self, expr: SyntaxNode<'a>) -> Vec<SyntaxNode<'a>> {
+        let (mut chain, mut at) = (Vec::new(), self.function);
+        while (at.kind(), at.range()) != (expr.kind(), expr.range()) {
+            chain.push(at);
+            let holds = |c: &SyntaxNode<'_>| c.range().start <= expr.range().start && expr.range().end <= c.range().end;
+            let Some(next) = at.child_nodes().find(holds) else {
+                return Vec::new();
+            };
+            at = next;
+        }
+        chain
+    }
+
+    /// The outermost expression that gives the value of `expr` as its own, after the nodes from the function down to
+    /// its parent.
+    #[must_use]
+    pub fn outlet(&self, expr: SyntaxNode<'a>) -> Option<(Vec<SyntaxNode<'a>>, SyntaxNode<'a>)> {
+        let mut chain = self.above(expr);
+        let removed = |s: &SyntaxNode<'_>| self.types.facts.active(self.file, &s.range()) == Some(false);
+        // The value of the last expression of a block, of a branch of `if` and of an arm of `match` goes where the
+        // value of that block, `if` or `match` goes.
+        let (mut at, mut depth) = (expr, chain.len());
+        while let Some(parent) = depth.checked_sub(1).and_then(|i| chain.get(i)).copied() {
+            let around = depth.checked_sub(2).and_then(|i| chain.get(i)).copied();
+            let through = match parent.kind() {
+                N::Statement => {
+                    !text(parent).ends_with(';')
+                        && !has(parent, "let")
+                        && around.filter(|b| b.kind() == N::Block).is_some_and(|b| {
+                            let last = b.child_nodes().filter(|s| !removed(s)).last();
+                            last.is_some_and(|l| l.range() == parent.range())
+                        })
+                }
+                N::Block => at.kind() == N::Statement && around.is_some_and(|a| a.range() != self.function.range()),
+                N::Expression if has(parent, "match") => {
+                    !matches!(at.kind(), N::Pattern | N::Condition)
+                        && parent.child_nodes().next().is_some_and(|s| s.range() != at.range())
+                }
+                N::Expression if has(parent, "if") => at.kind() != N::Condition,
+                // An `unsafe` or `const` block and a bare block give the value of their last expression.
+                N::Expression => {
+                    at.kind() == N::Block && ["unsafe", "const", "{"].iter().any(|w| text(parent).starts_with(w))
+                }
+                _ => false,
+            };
+            if !through {
+                break;
+            }
+            (at, depth) = (parent, depth - 1);
+        }
+        chain.truncate(depth);
+        Some((chain, at))
+    }
+
+    /// The type that a definition states for an expression of the function: the parameter of the function that takes
+    /// it, the field that a struct expression sets, the type of its `let`, or the result of the function for a `return`
+    /// and for the last expression of the body.
+    #[must_use]
+    pub fn expected(&self, expr: SyntaxNode<'_>) -> Option<Expected> {
+        let (chain, at) = self.outlet(self.own(expr)?)?;
+        let parent = *chain.last()?;
+        let same = |n: SyntaxNode<'a>| n.range() == at.range();
+        let stated = |w: &mut World<'a>, declared: T, ty: T, returned| {
+            let stable = is_stable(&w.cx.s.t, declared, returned);
+            Some(Expected {
+                ty: self.types.show(w, ty),
+                returned,
+                inferred: false,
+                stable,
+            })
+        };
+        // Without the arguments that the call decides, a parameter of the definition is unknown.
+        let given = |w: &mut World<'a>, declared: T, args: T, known: usize| {
+            let args = w.cx.s.t.args(args).to_vec();
+            let args: Vec<T> = args
+                .into_iter()
+                .enumerate()
+                .map(|(i, t)| if i < known { t } else { Terms::ERROR })
+                .collect();
+            let args = w.tuple(&args);
+            let ty = w.cx.s.t.subst(declared, args);
+            stated(w, declared, ty, false)
+        };
+        let result = |returned| {
+            let ty = match child(self.function, N::Type) {
+                Some(ty) => self.term(ty).filter(|_| !has(self.function, "async")),
+                None => Some(Terms::UNIT),
+            };
+            let mut w = self.world();
+            let ty = ty.unwrap_or(Terms::ERROR);
+            stated(&mut w, ty, ty, returned)
+        };
+        // A closure and an `async` block have a result of their own.
+        let closed = chain.iter().any(|n| {
+            let first = n.tokens().next().and_then(|(_, r)| n.source().get(r));
+            n.kind() == N::Expression && matches!(first, Some(b"|" | b"move" | b"async"))
+        });
+        match parent.kind() {
+            N::Postfix if text(parent).ends_with(')') => {
+                let index = parent.child_nodes().position(same)?.checked_sub(1)?;
+                let function = parent.child_nodes().next()?;
+                let method = crate::method_name(parent).is_some();
+                if !method && self.variant(function) == Some("Some") {
+                    // `Some(x)` takes the type that the place of `Some(x)` states for its value.
+                    let Ty::Std("Option", args) = self.expected(parent)?.ty else {
+                        return None;
+                    };
+                    let ty = args.into_iter().next()?;
+                    return Some(Expected {
+                        ty,
+                        returned: false,
+                        inferred: true,
+                        stable: false,
+                    });
+                }
+                let (callee, of) = (self.callee(if method { parent } else { function }), self.term(function));
+                let mut w = self.world();
+                let input = 1 + usize::from(method) + index;
+                match callee {
+                    Some((d, args)) => {
+                        let declared = w.cx.declared(d);
+                        let declared = *w.cx.s.t.args(Some(declared).filter(|t| *t != NO)?).get(input)?;
+                        // The receiver decides the parameters of the impl.
+                        let known = if method { w.cx.s.def(d).before as usize } else { 0 };
+                        given(&mut w, declared, args, known)
+                    }
+                    None => {
+                        let sig = w.cx.signature(of?)?;
+                        let ty = *w.cx.s.t.args(sig).get(input)?;
+                        stated(&mut w, ty, ty, false)
+                    }
+                }
+            }
+            N::Aggregate if has(parent, "{") => {
+                // The name and the `:` before the value.
+                let before = parent.children().filter_map(|c| match c {
+                    Element::Token(Token::Whitespace | Token::LineComment(_) | Token::BlockComment(_), _) => None,
+                    Element::Token(kind, r) if r.end <= at.range().start => Some((kind, r)),
+                    _ => None,
+                });
+                let before: Vec<_> = before.collect();
+                let [.., (Token::Ident | Token::RawIdent, name), (Token::Punct(b':'), _)] = before.as_slice() else {
+                    return None;
+                };
+                let name = str::from_utf8(parent.source().get(name.clone())?).ok()?;
+                let path = parent.child_nodes().next().filter(|p| p.kind() == N::Path)?;
+                let (d, args) = self.callee(path)?;
+                let mut w = self.world();
+                let field = w.field_of(d, name.strip_prefix("r#").unwrap_or(name))?;
+                let declared = Some(w.cx.s.def(field).ty).filter(|t| *t != NO)?;
+                given(
+                    &mut w,
+                    declared,
+                    args,
+                    if text(path) == "Self" { usize::MAX } else { 0 },
+                )
+            }
+            N::Statement if has(parent, "let") && parent.child_nodes().last().is_some_and(same) => {
+                let ty = child(parent, N::Type)?;
+                let t = self.term(ty);
+                let open = ty.tokens().any(|(_, r)| ty.source().get(r) == Some(b"_"));
+                let mut w = self.world();
+                let t = t.unwrap_or(Terms::ERROR);
+                let stable = !open && is_stable(&w.cx.s.t, t, true);
+                Some(Expected {
+                    ty: self.types.show(&mut w, t),
+                    returned: false,
+                    inferred: false,
+                    stable,
+                })
+            }
+            // The value of a constant or a static.
+            N::Item => result(false),
+            N::Expression if has(parent, "return") && !closed => result(true),
+            // The last statement of the body of the function.
+            N::Block if at.kind() == N::Statement && chain.len() == 2 => result(true),
+            _ => None,
+        }
+    }
+
+    /// The expression that gives an expression its value: itself, or the value of the local without a stated type that
+    /// it names.
+    #[must_use]
+    pub fn origin(&self, expr: SyntaxNode<'_>) -> Option<SyntaxNode<'a>> {
+        let mut at = self.own(expr)?;
+        for _ in 0..DEPTH {
+            at = match at.kind() {
+                N::Aggregate if text(at).starts_with('(') && !has(at, ",") => at.child_nodes().next()?,
+                N::Path if let Some(local) = self.locals.at(at.range().start).and_then(|i| self.locals.get(i)) => {
+                    let Some(value) = local.value.as_ref().filter(|_| local.ty.is_none()) else {
+                        break;
+                    };
+                    self.node(value, None)?
+                }
+                _ => break,
+            };
+        }
+        Some(at)
+    }
+
+    /// Whether the function of a call can stand for the closure `|x| f(x)` that calls it with one argument: the
+    /// compiler adjusts no argument, and the function is not `unsafe`. `None` when a fact that decides is unknown.
+    #[must_use]
+    pub fn reducible(&self, call: SyntaxNode<'_>) -> Option<bool> {
+        let (file, id) = self.read(&call.range()).filter(|(_, id)| *id != NONE)?;
+        let [function, argument] = *self.types.source.ast(file).kids(id) else {
+            return None;
+        };
+        let types = &self.types.answers.ty[file as usize];
+        let mut w = self.world();
+        let mut of = types[function as usize];
+        while w.cx.s.t.kind(Some(of).filter(|t| *t != NO)?) == K::Ref {
+            of = w.cx.s.t.arg(of, 0);
+        }
+        let sig = w.cx.signature(of)?;
+        let adjusted = self.adjusted(&w, file, argument)?;
+        Some(!adjusted && w.cx.s.t.def(sig) == 0)
+    }
+
+    /// Whether the compiler adjusts a value. The adjustment of `!` does not count.
+    fn adjusted(&self, w: &World<'a>, file: u32, id: Id) -> Option<bool> {
+        let (own, known) = (self.types.answers.ty[file as usize][id as usize], |t| {
+            t != NO && !w.cx.s.t.has(t, ERROR)
+        });
+        match self.types.answers.adjusted.get(&pair(file, id)) {
+            _ if own == Terms::prim(NEVER) => Some(false),
+            Some(to) => (known(own) && known(*to)).then_some(true),
+            None => known(own).then_some(false),
+        }
+    }
+
+    /// The number of references that the compiler removes from a value at its place, and whether it borrows the rest as
+    /// `&mut` again. `None` for a value that it does not adjust, and when an unknown type can decide the number.
+    #[must_use]
+    pub fn dereferences(&self, expr: SyntaxNode<'_>) -> Option<(usize, bool)> {
+        let (file, id) = self.read(&expr.range()).filter(|(_, id)| *id != NONE)?;
+        let (w, answers) = (self.world(), &self.types.answers);
+        let own = answers.ty[file as usize][id as usize];
+        let to = *answers.adjusted.get(&pair(file, id))?;
+        if [NO, Terms::prim(NEVER)].contains(&own) {
+            return None;
+        }
+        let t = &w.cx.s.t;
+        let below = |of: T| (t.kind(of) == K::Ref).then(|| t.arg(of, 0));
+        let layers = |of: T| std::iter::successors(Some(of), |of| below(*of)).collect::<Vec<T>>();
+        let place = if t.kind(to) == K::Ptr {
+            Some(t.arg(to, 0))
+        } else {
+            below(to)
+        }
+        .unwrap_or(to);
+        let mutable = t.kind(to) == K::Ref && t.def(to) == 1;
+        let (layers, rest) = (layers(own), layers(place));
+        let last = layers.len() - 1;
+        let unknown = |of: T| t.kind(of) == K::Error;
+        if unknown(rest[rest.len() - 1]) || unknown(layers[last]) && (mutable || rest.len() > 1) {
+            return None;
+        }
+        Some(match layers.iter().position(|of| *of == place) {
+            Some(count) => (count, mutable),
+            // A value that loses its size keeps its borrow. Another place is behind a `Deref`.
+            None if t.kind(place) == K::Dyn => (last.min(1), mutable),
+            None => (
+                last,
+                mutable && (t.kind(layers[last]), t.kind(place)) == (K::Array, K::Slice),
+            ),
+        })
+    }
+
+    /// Whether the compiler adjusts an expression at its place, or a value in the expression that a generic parameter
+    /// takes, as the pinned `expr_requires_coercion`. Code that moves the expression into a closure loses such an
+    /// adjustment. `None` when a type that decides is unknown.
+    #[must_use]
+    pub fn coerces(&self, expr: SyntaxNode<'_>) -> Option<bool> {
+        let (file, id) = self.read(&expr.range()).filter(|(_, id)| *id != NONE)?;
+        self.coerced(&mut self.world(), file, id)
+    }
+
+    /// The depth of the tree bounds the recursion.
+    fn coerced(&self, w: &mut World<'a>, file: u32, id: Id) -> Option<bool> {
+        let adjusted = self.adjusted(w, file, id);
+        if adjusted != Some(false) {
+            return adjusted;
+        }
+        let ast = w.src.ast(file);
+        let (n, kids, types) = (ast.get(id), ast.kids(id), &self.types.answers.ty[file as usize]);
+        let own = types[id as usize];
+        let all = |w: &mut World<'a>, list: &[Id]| any(list.iter().map(|id| self.coerced(w, file, *id)));
+        // Values that share one type take the type that all of them can have.
+        let joined = |w: &mut World<'a>, list: &[Id], to: T| {
+            any(list.iter().map(|id| match types[*id as usize] {
+                t if t == to || t == Terms::prim(NEVER) => self.coerced(w, file, *id),
+                t => (t != NO && !w.cx.s.t.has(t, ERROR)).then_some(true),
+            }))
+        };
+        // The arguments that a generic parameter takes, in a call whose result has a generic parameter.
+        let taken = |w: &mut World<'a>, call: Id, args: &[Id]| {
+            let Some(&(d, _)) = self.types.answers.callee.get(&pair(file, call)) else {
+                return Some(false);
+            };
+            let sig = w.cx.declared(d);
+            let parts = w.cx.s.t.args(Some(sig).filter(|t| *t != NO)?).to_vec();
+            let generic = |t: &T| w.cx.s.t.has(*t, PARAM);
+            let inputs = parts[1..].iter().skip(usize::from(call == id)).zip(args);
+            let open: Vec<Id> = inputs
+                .filter(|(t, _)| generic(&parts[0]) && generic(t))
+                .map(|(_, x)| *x)
+                .collect();
+            all(w, &open)
+        };
+        match (n.kind, kids) {
+            (A::Paren | A::Tup, _) => all(w, kids),
+            (A::Ret, [value]) if *value != NONE => all(w, kids),
+            (A::Block, [.., last]) if n.flags & ASYNC == 0 => match (ast.get(*last), ast.kids(*last)) {
+                (s, [value]) if matches!(s.kind, A::StExpr | A::StMac) && s.flags & SEMI == 0 => all(w, &[*value]),
+                _ => Some(false),
+            },
+            (A::Array, _) => joined(w, kids, w.cx.s.t.arg(own, 0)),
+            (A::Repeat, [element, _]) => joined(w, &[*element], w.cx.s.t.arg(own, 0)),
+            (A::If, [_, branches @ ..]) => {
+                let branches: Vec<Id> = branches.iter().copied().filter(|b| *b != NONE).collect();
+                joined(w, &branches, own)
+            }
+            (A::Match, [_, arms @ ..]) => {
+                let bodies: Vec<Id> = arms.iter().map(|arm| ast.kid(*arm, 2)).collect();
+                joined(w, &bodies, own)
+            }
+            (A::Call, [function, args @ ..]) => taken(w, *function, args),
+            (A::MethodCall, [_, _, args @ ..]) => taken(w, id, args),
+            // `a..=b` is a call, and each other range is a struct expression.
+            (A::Range, [a, b]) if ast.text(n.a, n.b) == b"..=" && *a != NONE => {
+                if w.cx.s.t.has(own, PARAM) {
+                    all(w, &[*a, *b])
+                } else {
+                    Some(false)
+                }
+            }
+            (A::Range, _) => Some(w.cx.s.t.has(own, PARAM)),
+            (A::Struct, [path, ..]) => {
+                let (d, _) = *self.types.answers.callee.get(&pair(file, *path))?;
+                let fields = w.cx.s.items(d).to_vec();
+                any(fields.into_iter().map(|f| {
+                    let t = w.field_ty(own, f);
+                    if w.cx.s.t.has(t, ERROR) {
+                        None
+                    } else {
+                        Some(w.cx.s.t.has(t, PARAM))
+                    }
+                }))
+            }
+            // Each other standard macro gives a value without a generic parameter.
+            (A::Mac, _) => match w
+                .src
+                .text(file, (n.lo, n.b))
+                .rsplit("::")
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('!')
+            {
+                "vec" if n.flags & PARSED != 0 => {
+                    let elements = if n.flags & REST == 0 { kids } else { &kids[..1] };
+                    joined(w, elements, w.cx.s.t.arg(own, 0))
+                }
+                "dbg" | "try" => None,
+                _ => Some(false),
+            },
+            _ => Some(false),
+        }
+    }
+}
+
+/// A local use in its actual function and syntax context. Indices belong only to this function.
+#[derive(Debug)]
+pub struct LocalUse<'a> {
+    /// The path in the expanded tree.
+    pub path: SyntaxNode<'a>,
+    /// Its immediate enclosing binary operation, if any.
+    pub operation: Option<SyntaxNode<'a>>,
+    /// Whether this operation supplies a value to a cast, return or simple binding.
+    pub value: bool,
+    /// Declaration range in the expanded file.
+    pub binding: Range<usize>,
+    /// Local number in the containing function.
+    pub local: usize,
+    /// The type of the path.
+    pub ty: Option<Ty>,
+    /// The type of the operation.
+    pub result: Option<Ty>,
+}
+
+impl<'a> Types<'a> {
+    /// Find a use of a local in the exact function that owns this expanded range.
+    /// A declaration or unverified binding gives no answer.
+    pub fn local_use(&'a self, file: usize, range: &Range<usize>) -> Option<LocalUse<'a>> {
+        let (_, function) = (self.items.range((file, 0)..=(file, range.start)).rev())
+            .find(|(_, f)| f.range().contains(&range.start) && has(**f, "fn"))?;
+        if self.facts.expansion()?.gaps().iter().any(|g| {
+            let output = g.output.as_ref();
+            output.is_none_or(|(f, r)| *f == file && function.range().contains(&r.start))
+        }) {
+            return None;
+        }
+        let typed = Typed::of(self, file, &function.range())?;
+        let path = typed.node(range, Some(N::Path))?;
+        let local = typed.locals.at(range.start)?;
+        let binding = typed.locals.get(local)?.name.clone();
+        if binding == *range {
+            return None;
+        }
+        let mut above = typed.above(path);
+        let operation = above.pop().filter(|p| p.kind() == N::Binary);
+        let group = |n: &SyntaxNode<'_>| n.kind() == N::Aggregate && text(*n).starts_with('(') && !has(*n, ",");
+        let parent = above.iter().rev().copied().find(|n| !group(n));
+        let value = parent.is_some_and(|n| match n.kind() {
+            N::Statement => !has(n, "let") || child(n, N::Pattern).is_some_and(|p| p.tokens().count() == 1),
+            N::Binary => child(n, N::Operator).is_some_and(|op| text(op) == "as"),
+            _ => false,
+        });
+        let result = operation.and_then(|op| typed.ty(op));
+        Some(LocalUse {
+            path,
+            operation,
+            value,
+            binding,
+            local,
+            ty: typed.ty(path),
+            result,
+        })
+    }
+}

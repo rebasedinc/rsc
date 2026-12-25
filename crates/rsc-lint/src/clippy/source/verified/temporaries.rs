@@ -83,7 +83,7 @@ pub(super) enum Kept {
 }
 
 /// Whether an expression keeps such a value until its end. `None` when a type is unknown.
-pub(super) fn kept(typed: &Typed<'_, '_>, e: Node<'_>, kind: Kept) -> Option<bool> {
+pub(super) fn kept(typed: &Typed<'_>, e: Node<'_>, kind: Kept) -> Option<bool> {
     let mut walk = Walk {
         typed,
         kind,
@@ -98,29 +98,14 @@ pub(super) fn kept(typed: &Typed<'_, '_>, e: Node<'_>, kind: Kept) -> Option<boo
     }
 }
 
-/// Whether a value holds only numbers. The function does not have to state their type.
-pub(super) fn numeric(typed: &Typed<'_, '_>, n: Node<'_>) -> bool {
-    let Some(n) = typed.origin(n) else { return false };
-    // The parser limits the depth of a tree, so the recursion has a bound.
-    typed.digits(n).is_some()
-        || match n.kind() {
-            N::Postfix if src(n).ends_with('?') => first(n).is_some_and(|v| numeric(typed, v)),
-            N::Postfix if n.method_receiver().is_some() => n.method_receiver().is_some_and(|list| typed.literals(list)),
-            N::Postfix if src(n).ends_with(')') => {
-                first(n).is_some_and(|path| typed.variant(path).is_some()) && arg(n).is_some_and(|v| numeric(typed, v))
-            }
-            _ => false,
-        }
-}
-
-struct Walk<'t, 'a, 'x> {
-    typed: &'x Typed<'t, 'a>,
+struct Walk<'t, 'x> {
+    typed: &'x Typed<'t>,
     kind: Kept,
     found: bool,
     known: bool,
 }
 
-impl Walk<'_, '_, '_> {
+impl Walk<'_, '_> {
     fn answer(&mut self, kept: Option<bool>) {
         self.found |= kept == Some(true);
         self.known &= kept.is_some();
@@ -142,8 +127,7 @@ impl Walk<'_, '_, '_> {
                 other => other,
             }
         });
-        let own = known.or_else(|| guard(n).then_some(true));
-        self.answer(own.or_else(|| numeric(self.typed, n).then_some(false)));
+        self.answer(known.or_else(|| guard(n).then_some(true)));
     }
 
     // The parser limits the depth of a tree, so the recursion has a bound. `moved` tells that the value moves to a new

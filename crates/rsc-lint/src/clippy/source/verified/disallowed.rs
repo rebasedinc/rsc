@@ -46,10 +46,10 @@ const TRAITS: &str = "AddAssign Allocator AsFd AsHandle AsRawFd AsRawHandle AsRa
                       RangeBounds RemAssign Shl ShlAssign Shr ShrAssign SliceIndex Step SubAssign Sum Termination \
                       ToSocketAddrs Try UpperExp UpperHex Wake";
 
-struct Uses<'a> {
+struct Uses<'a, 'e> {
     /// Each entry with its kind, its rule and its canonical path.
     entries: Vec<(&'static str, &'static str, String, Disallowed<'a>)>,
-    exports: Exports<'a>,
+    exports: Exports<'e>,
     /// The names of the type parameters of the file. Such a name can hide an item of the prelude.
     parameters: BTreeSet<&'a str>,
     /// The crates whose macros `#[macro_use]` brings into scope.
@@ -123,7 +123,7 @@ fn placeholders(root: Node<'_>, listed: &[&str], out: &mut Output) {
     }
 }
 
-impl Uses<'_> {
+impl Uses<'_, '_> {
     // Whether an entry of this kind ends in this name. The type of a receiver costs more than this test.
     fn lists(&self, kind: &str, name: &str) -> bool {
         let mut entries = self.entries.iter();

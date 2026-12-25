@@ -6,8 +6,6 @@
 pub mod cargo;
 pub mod config;
 mod formatting;
-mod iteration;
-mod methods;
 mod numeric;
 mod patterns;
 mod policy;
@@ -20,10 +18,6 @@ pub use cargo::{
     feature_names, workspace_features,
 };
 pub use formatting::{FormattingMatch, formatting};
-pub use iteration::{IteratorMatch, iterator_call};
-pub use methods::{
-    ElementAccess, GET_FIRST, GET_LAST_WITH_LEN, ITER_NEXT_SLICE, MethodEdit, element_access, get_first, method_edit,
-};
 pub use numeric::{NumericMatch, NumericOptions};
 pub use patterns::{PatternChecks, PatternMatch, REST_PATTERN_ACCESSIBLE_FIELD};
 pub use policy::{AttributeMatch, CrateLevel, CratePolicy, Decision, LevelLimit, RulePolicy, SourcePolicy};
@@ -36,8 +30,10 @@ pub use source::{
 
 use rsc_syntax::{NodeKind as N, SyntaxNode};
 
+// The operands and the operator of a binary expression or of a range with both ends.
 fn binary(node: SyntaxNode<'_>) -> Option<[SyntaxNode<'_>; 3]> {
-    let mut children = node.child_nodes().filter(|n| n.kind() != N::Attribute);
+    let known = matches!(node.kind(), N::Binary | N::Range);
+    let mut children = node.child_nodes().filter(|n| known && n.kind() != N::Attribute);
     let left = children.next()?;
     let op = children.next()?;
     let right = children.next()?;

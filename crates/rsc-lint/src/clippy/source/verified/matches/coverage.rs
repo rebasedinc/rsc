@@ -7,22 +7,17 @@ use rsc_analysis::INTEGERS;
 use rsc_resolve::Named;
 
 /// `match_overlapping_arm`: two arms without guards that take one number.
-pub(super) fn overlap<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, out: &mut Output) {
+pub(super) fn overlap<'a>(body: &Body<'_, 'a>, m: &Match<'a>, out: &mut Output) {
     // The order of the bounds of one number.
     const EXCLUDED: u8 = 0;
     const START: u8 = 1;
     const INCLUDED: u8 = 2;
     let typed = body.typed;
-    let ty = typed.ty(m.scrutinee);
-    let integral = match &ty {
-        Some(ty) => matches!(ty, Ty::Std(name, _) if INTEGERS.contains(name)),
-        None => typed.digits(m.scrutinee).is_some(),
-    };
-    if !integral {
+    let integral = |ty: &Ty| matches!(ty, Ty::Std(name, _) if INTEGERS.contains(name));
+    let Some(ty) = typed.ty(m.scrutinee).filter(integral) else {
         return;
-    }
-    let limits = ty.and_then(|ty| typed.limits(&ty));
-    let limits = limits.map_or((i128::MIN, i128::MAX), |(least, most)| {
+    };
+    let limits = typed.limits(&ty).map_or((i128::MIN, i128::MAX), |(least, most)| {
         (least, i128::try_from(most).unwrap_or(i128::MAX))
     });
     let mut bounds = Vec::new();
@@ -53,7 +48,7 @@ pub(super) fn overlap<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, out: &mut Outp
 }
 
 /// The first number and the last one of a pattern, and whether it takes the last one. `limits` gives the open ends.
-fn numbers<'a>(body: &Body<'_, '_, 'a>, pattern: Node<'a>, limits: (i128, i128)) -> Option<(i128, i128, bool)> {
+fn numbers<'a>(body: &Body<'_, 'a>, pattern: Node<'a>, limits: (i128, i128)) -> Option<(i128, i128, bool)> {
     if !matches!(shape(pattern), Shape::Literal(_) | Shape::Path(_) | Shape::Range) {
         return None;
     }
@@ -86,7 +81,7 @@ fn numbers<'a>(body: &Body<'_, '_, 'a>, pattern: Node<'a>, limits: (i128, i128))
 }
 
 /// `match_str_case_mismatch`: a literal that the method on the case in the scrutinee never gives.
-pub(super) fn cases<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, out: &mut Output) {
+pub(super) fn cases<'a>(body: &Body<'_, 'a>, m: &Match<'a>, out: &mut Output) {
     const METHODS: [&str; 4] = [
         "to_lowercase",
         "to_uppercase",
@@ -140,7 +135,7 @@ pub(super) fn cases<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, out: &mut Output
 }
 
 /// `match_ref_pats`: a `&` before each pattern.
-pub(super) fn references<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, out: &mut Output) {
+pub(super) fn references<'a>(body: &Body<'_, 'a>, m: &Match<'a>, out: &mut Output) {
     let mut parts = Vec::new();
     for pattern in m.arms.iter().filter_map(|a| a.pattern).map(held) {
         match shape(pattern) {
@@ -174,7 +169,7 @@ pub(super) fn references<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, out: &mut O
 }
 
 /// `wildcard_in_or_patterns`: a `_` beside other patterns.
-pub(super) fn alternatives<'a>(body: &Body<'_, '_, 'a>, arms: &[Arm<'a>], out: &mut Output) {
+pub(super) fn alternatives<'a>(body: &Body<'_, 'a>, arms: &[Arm<'a>], out: &mut Output) {
     for pattern in arms.iter().filter_map(|a| a.pattern).map(held) {
         if let Shape::Or(parts) = shape(pattern)
             && parts.len() > 1
@@ -191,7 +186,7 @@ pub(super) fn alternatives<'a>(body: &Body<'_, '_, 'a>, arms: &[Arm<'a>], out: &
 }
 
 /// Whether a pattern shows a type without `#[non_exhaustive]`. A type of another crate can have it.
-fn exhaustive<'a>(body: &Body<'_, '_, 'a>, pattern: Node<'a>) -> bool {
+fn exhaustive<'a>(body: &Body<'_, 'a>, pattern: Node<'a>) -> bool {
     match shape(pattern) {
         Shape::Literal(_) | Shape::Range | Shape::Tuple(_) | Shape::Slice(_) => true,
         Shape::Reference(inner) | Shape::Name(_, _, Some(inner)) => exhaustive(body, inner),
@@ -215,7 +210,7 @@ fn conditional(item: Node<'_>) -> bool {
 }
 
 /// `match_wildcard_for_single_variants` and `wildcard_enum_match_arm`: a `_` or a name for variants of an enum of the crate.
-pub(super) fn variants<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, out: &mut Output) {
+pub(super) fn variants<'a>(body: &Body<'_, 'a>, m: &Match<'a>, out: &mut Output) {
     let typed = body.typed;
     let (mut last, mut others) = (None, false);
     for arm in &m.arms {
@@ -324,7 +319,7 @@ fn flat(pattern: Node<'_>) -> Vec<Node<'_>> {
 }
 
 /// `rest_pat_in_fully_bound_structs`: a `..` beside all fields of a struct of the crate. The driver does not read `Self`.
-pub(super) fn rest<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn rest<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
     let typed = body.typed;
     if let Shape::Struct(path, parts) = shape(n)
         && src(path) != "Self"
@@ -345,7 +340,7 @@ pub(super) fn rest<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
 }
 
 /// `try_err`: `Err(..)?`, which always returns.
-pub(super) fn returned<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn returned<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
     let typed = body.typed;
     let Some(value) = first(n)
         .map(unwrapped)
@@ -382,12 +377,10 @@ pub(super) fn returned<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Outpu
         _ => return,
     };
     let own = typed.ty(error).filter(certain);
-    let number = stated.is_some_and(|ty| matches!(ty, Ty::Std(name, _) if INTEGERS.contains(name)));
     let same = match (&own, stated) {
         (Some(own), Some(stated)) if certain(stated) => own == stated,
         (Some(Ty::Std(own, _)), Some(Ty::Std(stated, _))) if own != stated => false,
         (Some(Ty::Ref(..)), Some(Ty::Std(..) | Ty::Local(..))) => false,
-        (None, Some(_)) if number && typed.digits(error).is_some() => true,
         _ => return,
     };
     let returns = body

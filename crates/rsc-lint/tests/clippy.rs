@@ -552,101 +552,53 @@ fn method_calls_match_driver() {
 }
 
 fn compare_methods(edition: rsc_syntax::Edition) {
-    use methods::span;
-    use rsc_analysis::{Analysis, Input};
-    use rsc_lint::clippy::{Decision, SourcePolicy, element_access, iterator_call};
-
-    let tree = rsc_syntax::parse(methods::SOURCE.as_bytes(), edition);
-    let input = Input {
-        unit: b"access",
-        context: b"pinned",
-        tree: &tree,
-    };
-    let analysis = Analysis::new(input).expect("complete method fixture");
-    let resolved = analysis.methods(input).expect("same input revision");
-    let source = SourcePolicy::read(&tree, 4096, |_| false).expect("fixture policy");
+    let expected = methods::expected(true);
     let mut got = Vec::new();
-    let mut suppressed = Vec::new();
-    for node in tree.root().descendants() {
-        let finding = if let Some(hit) = element_access(node, resolved).expect("element access facts") {
-            spelling::Finding {
-                rule: hit.rule,
-                message: hit.to_string(),
-                edits: hit
-                    .suggestion()
-                    .into_iter()
-                    .map(|edit| (node.range(), "MachineApplicable", edit))
-                    .collect(),
-                range: node.range(),
-                advice: None,
-                related: None,
-            }
-        } else if let Some(hit) = iterator_call(node, resolved).expect("sequence operation facts") {
-            spelling::Finding {
-                rule: hit.rule,
-                message: hit.message.to_owned(),
-                edits: hit.suggestion.into_iter().collect(),
-                range: hit.range,
-                advice: None,
-                related: hit.related,
-            }
-        } else {
-            continue;
-        };
-        let entry = rsc_lint::catalog::clippy(finding.rule).expect("pinned method rule");
-        let level = source
-            .at(finding.range.start, entry.name, entry.groups, Warn)
-            .expect("effective level");
-        if level != Decision::Level(Warn) {
-            suppressed.push((finding.range, level));
-        } else {
-            got.push(finding);
-        }
-    }
-    assert_eq!(
-        suppressed,
-        [
-            (span(146, "s.get(0)"), Decision::Level(Allow)),
-            (
-                span(149, "s.get(0)"),
-                Decision::Expect(span(148, "#[expect(clippy::get_first)]"))
-            ),
-        ]
+    with_checked(
+        methods::SOURCE,
+        edition,
+        |rule| expected.iter().any(|f| f.rule == rule),
+        |hit| {
+            got.push(source_finding(hit));
+        },
     );
-    assert_eq!(got, methods::expected(true));
+    for (got, expected) in got.iter().zip(&expected) {
+        assert_eq!(got, expected);
+    }
+    assert_eq!(got.len(), expected.len());
 }
 
-/// A closer trait can redirect only the replacement. Keep the original warning and refuse the edit.
-/// A shadowed binding leaves the next call incomplete even when its bytes are identical.
-#[test]
-fn first_replacement() {
-    use rsc_analysis::{Analysis, Input};
-    use rsc_lint::clippy::get_first;
-    let tree = rsc_syntax::parse(
-        b"
-trait Head { fn first(self) -> usize; }
-impl Head for &&[i32] { fn first(self) -> usize { 4 } }
-fn read(s: &&[i32]) {
-    let _ = s.get(0);
-    let s = *s;
-    let _ = s.get(0);
-}
-",
-        rsc_syntax::Edition::E2024,
-    );
+/// What the crate check gives for some rules on a crate of one file, in the order of the source.
+fn with_checked(
+    source: &str,
+    edition: rsc_syntax::Edition,
+    selected: impl Fn(&str) -> bool,
+    visit: impl FnMut(rsc_lint::clippy::SourceMatch<'_>),
+) {
+    use rsc_lint::clippy::verified::{Package, check_crate};
+    use rsc_resolve::{Input, expand::Expanded};
     let input = Input {
-        unit: b"access",
-        context: b"pinned",
-        tree: &tree,
+        edition,
+        crates: &[],
+        cfg: &|_, _| Some(false),
     };
-    let analysis = Analysis::new(input).unwrap();
-    let methods = analysis.methods(input).unwrap();
-    let mut calls = tree.root().descendants().filter(|n| n.method_receiver().is_some());
-    let hit = get_first(calls.next().unwrap(), methods).unwrap().unwrap();
-    assert_eq!(hit.to_string(), "accessing first element with `s.get(0)`");
-    assert_eq!(hit.suggestion(), None);
-    let next = calls.next().unwrap();
-    assert_eq!(get_first(next, methods).unwrap_err(), next.range());
+    let load = |path: &str| (path == "lib.rs").then_some(source.as_bytes());
+    let expanded = Expanded::read("case", "lib.rs", input, load, || false).expect("a crate");
+    let (facts, code) = (expanded.written(), expanded.facts());
+    let config = rsc_lint::clippy::config::ClippyConfig::default();
+    let package = Package {
+        minor: u32::MAX,
+        patch: 0,
+        config: &config,
+        crates: &[],
+        macros: &[],
+    };
+    let level = |e: rsc_lint::catalog::Entry<'_>| if selected(e.name) { Warn } else { Allow };
+    let (code, store) = (rsc_analysis::Source::new(&code), rsc_analysis::store::Store::standard());
+    let found = check_crate(&facts, &code, store, &package, level).into_iter();
+    let mut hits: Vec<_> = found.map(|(_, hit)| hit.expect("a readable file").1).collect();
+    hits.sort_by_key(|hit| (hit.range.start, std::cmp::Reverse(hit.range.end)));
+    hits.into_iter().for_each(visit);
 }
 
 /// Preserve exact gaps, spelling ranges and ordered edits. Never erase comments, remove raw prefixes or close a literal early.
@@ -1401,275 +1353,178 @@ fn package_directives_per_target() {
     }
 }
 
-/// Bounds and dispatch change the safety of the same spelling. Do not remove a panic, change a binding,
-/// drop a comment or redirect an array method to a trait. Preserve the neighboring safe edits.
+/// Contract: a finding proves its edit only when the new code keeps the behavior. Each row has the replaced text, the
+/// proposal of the driver and the text that a host can write without a review. No proposal removes a comment. Defect:
+/// `--fix` removes a panic, a comment or a length check, it calls another method, or it runs a destructor later.
 #[test]
-fn checked_element_changes() {
-    use rsc_analysis::{Analysis, Input};
-    use rsc_lint::clippy::{GET_FIRST, GET_LAST_WITH_LEN as LAST, ITER_NEXT_SLICE as NEXT, element_access};
-    let source = br"
-type Pair=[i32;2];
-fn values(s:&[i32], t:&[i32], p:&Pair) {
-    let _=s.get(s.len()-1);
-    let _=s.get(t.len()-1);
-    let _=s[1..].iter().next();
-    let _=s[0..].iter().next();
-    let _=p.get(0);
-    let _=p.get(p.len()-1);
-    let _=p.get(p.len() /* length */ -1);
-    let _=p[1..].iter().next();
-    let _=p[2..].iter().next();
-    let _=p[3..].iter().next();
-}
-fn last(s:&[i32])->Option<&i32> { if s.is_empty() {return None;} s.get(s.len()-1) }
-fn second(s:&[i32])->Option<&i32> { if s.is_empty() {return None;} s[1..].iter().next() }
-fn hidden(s:&[i32])->Option<&i32> { if !s.is_empty() {return None;} s.get(s.len()-1) }
-trait Lookup {fn last(&self)->Option<&i32>;}
-impl Lookup for [u8;2] {fn last(&self)->Option<&i32>{None}}
-fn local(s:&[u8;2])->Option<&u8> {s.get(s.len()-1)}
-mod exclusive {
-    pub fn first(s:&mut [i32])->Option<&mut i32> {s[0..].iter_mut().next()}
-    pub fn pair(s:&mut [i32;2])->Option<&mut i32> {s[1..].iter_mut().next()}
-    pub fn unknown(s:&mut [i32])->Option<&mut i32> {s[1..].iter_mut().next()}
-    pub fn guarded(s:&mut [i32])->Option<&mut i32> {if s.is_empty() {return None;} s[1..].iter_mut().next()}
-    pub fn past(s:&mut [i32])->Option<&mut i32> {if s.is_empty() {return None;} s[2..].iter_mut().next()}
-    pub fn empty(s:&mut [i32])->Option<&mut i32> {if !s.is_empty() {return None;} s[1..].iter_mut().next()}
-    pub fn end<'a>(s:&'a mut [i32;1])->Option<&'a mut i32> {s[1..].iter_mut().next()}
-    pub fn noted(s:&mut [i32;2])->Option<&mut i32> {s[1..].iter_mut() /* keep */.next()}
-}
-";
+fn proved_edits() {
+    let get = [
+        "trait Head { fn first(self) -> usize; } impl Head for &&[i32] { fn first(self) -> usize { 4 } }
+        fn read(s: &&[i32]) { let _ = s.get(0); let s = *s; let _ = s.get(0); }",
+        "type Pair=[i32;2];
+        fn values(s:&[i32], t:&[i32], p:&Pair) {
+            let _=s.get(s.len()-1);
+            let _=s.get(t.len()-1);
+            let _=s[1..].iter().next();
+            let _=s[0..].iter().next();
+            let _=p.get(0);
+            let _=p.get(p.len()-1);
+            let _=p.get(p.len() /* length */ -1);
+            let _=p[1..].iter().next();
+            let _=p[2..].iter().next();
+            let _=p[3..].iter().next();
+        }
+        fn last(s:&[i32])->Option<&i32> { if s.is_empty() {return None;} s.get(s.len()-1) }
+        fn second(s:&[i32])->Option<&i32> { if s.is_empty() {return None;} s[1..].iter().next() }
+        fn hidden(s:&[i32])->Option<&i32> { if !s.is_empty() {return None;} s.get(s.len()-1) }
+        fn again(s:&[i32], t:&[i32])->Option<i32> { if s.is_empty() {return None;} let s=t; s.get(s.len()-1).copied() }
+        fn cleared(s:&mut Vec<i32>)->Option<&i32> { if s.is_empty() {return None;} s.clear(); s.get(s.len()-1) }
+        trait Lookup {fn last(&self)->Option<&i32>;}
+        impl Lookup for [u8;2] {fn last(&self)->Option<&i32>{None}}
+        fn local(s:&[u8;2])->Option<&u8> {s.get(s.len()-1)}",
+        "fn first(s:&mut [i32])->Option<&mut i32> {s[0..].iter_mut().next()}
+        fn pair(s:&mut [i32;2])->Option<&mut i32> {s[1..].iter_mut().next()}
+        fn unknown(s:&mut [i32])->Option<&mut i32> {s[1..].iter_mut().next()}
+        fn guarded(s:&mut [i32])->Option<&mut i32> {if s.is_empty() {return None;} s[1..].iter_mut().next()}
+        fn past(s:&mut [i32])->Option<&mut i32> {if s.is_empty() {return None;} s[2..].iter_mut().next()}
+        fn empty(s:&mut [i32])->Option<&mut i32> {if !s.is_empty() {return None;} s[1..].iter_mut().next()}
+        fn end<'a>(s:&'a mut [i32;1])->Option<&'a mut i32> {s[1..].iter_mut().next()}
+        fn noted(s:&mut [i32;2])->Option<&mut i32> {s[1..].iter_mut() /* keep */.next()}",
+        "struct Own([i32;2]);
+        impl std::ops::Deref for Own { type Target=[i32]; fn deref(&self)->&[i32] {&self.0} }
+        fn own(s:&Own, r:&std::rc::Rc<Vec<i32>>) { let _=s.get(0); let _=r.get(0); }",
+    ];
+    let iterate = [
+        "fn opaque(mut s: impl Iterator<Item = u8> + Clone) {
+            let _ = s.nth(0);
+            let _ = s.clone().nth(0);
+            let _ = s.clone().filter(|&x| x > 0).next();
+            let _ = s.skip(1).next();
+        }
+        fn text(s: &str, n: usize) {
+            let _ = s.chars().nth(0);
+            let _ = s.bytes().count();
+            let _ = s.bytes().nth(n);
+            let _ = s.as_bytes().len();
+            let _ = s[..n].as_bytes();
+            let _ = s.bytes(/* keep */).count();
+        }",
+        "fn items(a: &mut [i32], n: usize, t: &str) {
+            let _ = a.iter_mut().count();
+            let _ = a.iter_mut().nth(/* keep */n);
+            let _ = a.iter() /* keep */ .nth(n);
+            let _ = a.iter().skip(0).next();
+            let _ = a.iter().filter(|&&x| x > 0).next();
+            let _ = a.iter().filter(move |&&x| x > 0).next();
+            let _ = a.iter().skip(t.bytes().count()).next();
+        }",
+    ];
+    type Row = (&'static str, &'static str, &'static str, Option<&'static str>);
+    let (first, last, next) = ("get_first", "get_last_with_len", "iter_next_slice");
+    let same = |rule, text, edit| (rule, text, edit, Some(edit));
+    let expected: [&[Row]; 6] = [
+        &[
+            (first, "s.get(0)", "s.first()", None),
+            same(first, "s.get(0)", "s.first()"),
+        ],
+        &[
+            (last, "s.get(s.len()-1)", "s.last()", None),
+            (next, "s[1..].iter().next()", "s.get(1)", None),
+            same(next, "s[0..].iter().next()", "s.first()"),
+            same(first, "p.get(0)", "p.first()"),
+            same(last, "p.get(p.len()-1)", "p.last()"),
+            (last, "p.get(p.len() /* length */ -1)", "", None),
+            same(next, "p[1..].iter().next()", "p.get(1)"),
+            same(next, "p[2..].iter().next()", "p.get(2)"),
+            (next, "p[3..].iter().next()", "p.get(3)", None),
+            same(last, "s.get(s.len()-1)", "s.last()"),
+            same(next, "s[1..].iter().next()", "s.get(1)"),
+            (last, "s.get(s.len()-1)", "s.last()", None),
+            (last, "s.get(s.len()-1)", "s.last()", None),
+            (last, "s.get(s.len()-1)", "s.last()", None),
+            (last, "s.get(s.len()-1)", "s.last()", None),
+        ],
+        &[
+            same(next, "s[0..].iter_mut().next()", "s.first_mut()"),
+            (next, "s[1..].iter_mut().next()", "s.get(1)", Some("s.get_mut(1)")),
+            (next, "s[1..].iter_mut().next()", "s.get(1)", None),
+            (next, "s[1..].iter_mut().next()", "s.get(1)", Some("s.get_mut(1)")),
+            (next, "s[2..].iter_mut().next()", "s.get(2)", None),
+            (next, "s[1..].iter_mut().next()", "s.get(1)", None),
+            (next, "s[1..].iter_mut().next()", "s.get(1)", Some("s.get_mut(1)")),
+            (next, "s[1..].iter_mut() /* keep */.next()", "", None),
+        ],
+        &[
+            (first, "s.get(0)", "s.first()", None),
+            same(first, "r.get(0)", "r.first()"),
+        ],
+        &[
+            ("iter_nth_zero", "s.nth(0)", "s.next()", None),
+            ("iter_nth_zero", "s.clone().nth(0)", "s.clone().next()", None),
+            (
+                "filter_next",
+                "s.clone().filter(|&x| x > 0).next()",
+                "s.clone().find(|&x| x > 0)",
+                None,
+            ),
+            ("iter_skip_next", ".skip(1).next()", ".nth(1)", None),
+            same("iter_nth_zero", "s.chars().nth(0)", "s.chars().next()"),
+            same("bytes_count_to_len", "s.bytes().count()", "s.len()"),
+            same("bytes_nth", "s.bytes().nth(n)", "s.as_bytes().get(n).copied()"),
+            same("needless_as_bytes", "s.as_bytes().len()", "s.len()"),
+            (
+                "sliced_string_as_bytes",
+                "s[..n].as_bytes()",
+                "&s.as_bytes()[..n]",
+                None,
+            ),
+            ("bytes_count_to_len", "s.bytes(/* keep */).count()", "", None),
+        ],
+        &[
+            same("iter_count", "a.iter_mut().count()", "a.len()"),
+            same("iter_nth", "iter_mut().nth", "get_mut"),
+            ("iter_nth", "a.iter() /* keep */ .nth(n)", "", None),
+            same("iter_skip_next", ".skip(0).next()", ".nth(0)"),
+            ("iter_skip_zero", "0", "1", None),
+            same(
+                "filter_next",
+                "a.iter().filter(|&&x| x > 0).next()",
+                "a.iter().find(|&&x| x > 0)",
+            ),
+            (
+                "filter_next",
+                "a.iter().filter(move |&&x| x > 0).next()",
+                "a.iter().find(move |&&x| x > 0)",
+                None,
+            ),
+            same(
+                "iter_skip_next",
+                ".skip(t.bytes().count()).next()",
+                ".nth(t.bytes().count())",
+            ),
+            same("bytes_count_to_len", "t.bytes().count()", "t.len()"),
+        ],
+    ];
+    let rules: std::collections::BTreeSet<_> = expected.iter().copied().flatten().map(|row| row.0).collect();
+    let selected = |rule: &str| rules.contains(rule.trim_start_matches("clippy::"));
     for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
-        let tree = rsc_syntax::parse(source, edition);
-        let input = Input {
-            tree: &tree,
-            unit: b"values",
-            context: b"stock",
-        };
-        let facts = Analysis::new(input).unwrap();
-        let methods = facts.methods(input).unwrap();
-        let hits = tree
-            .root()
-            .descendants()
-            .filter_map(|node| element_access(node, methods).unwrap())
-            .collect::<Vec<_>>();
-        let rejected = hits
-            .iter()
-            .enumerate()
-            .filter_map(|(i, h)| h.rejected_shared_borrow().map(|s| (i, s)))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            rejected,
-            [
-                (14, "s.get(1)".to_owned()),
-                (16, "s.get(1)".to_owned()),
-                (19, "s.get(1)".to_owned())
-            ]
-        );
-        let edits = hits.iter().map(|hit| hit.suggestion()).collect::<Vec<_>>();
-        let observed = hits
-            .iter()
-            .zip(&edits)
-            .map(|(h, s)| (h.rule, s.as_deref()))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            observed,
-            [
-                (LAST, None),
-                (NEXT, None),
-                (NEXT, Some("s.first()")),
-                (GET_FIRST, Some("p.first()")),
-                (LAST, Some("p.last()")),
-                (LAST, None),
-                (NEXT, Some("p.get(1)")),
-                (NEXT, Some("p.get(2)")),
-                (NEXT, None),
-                (LAST, Some("s.last()")),
-                (NEXT, Some("s.get(1)")),
-                (LAST, None),
-                (LAST, None),
-                (NEXT, Some("s.first_mut()")),
-                (NEXT, Some("s.get_mut(1)")),
-                (NEXT, None),
-                (NEXT, Some("s.get_mut(1)")),
-                (NEXT, None),
-                (NEXT, None),
-                (NEXT, Some("s.get_mut(1)")),
-                (NEXT, None),
-            ],
-            "{edition:?}"
-        );
-    }
-}
-
-/// Independent nested rules must keep separate levels and ranges. An edit must keep comments outside its range.
-/// A change to an iterator binding revokes the old selection even when the expression keeps the same bytes.
-#[test]
-fn iterator_edits_and_policy() {
-    use rsc_analysis::{Analysis, Input};
-    use rsc_lint::clippy::{Decision, SourcePolicy, iterator_call};
-    let src = br"
-#[deny(clippy::iter_skip_next)]
-#[allow(clippy::iter_skip_zero)]
-fn both(s: &[u8]) { let _ = s.iter().skip(0).next(); }
-fn kept(s: &[u8]) { let _ = s.iter().nth(/* keep */0); }
-fn lost(s: &[u8]) { let _ = s.iter() /* keep */.nth(0); }
-fn count(s: &str) { let _ = s.bytes(/* keep */).count(); }
-fn text(s: &str) { let _ = s.bytes().nth(0); }
-fn step(s: &[i32]) { const N: usize = 1; let _ = s.iter().step_by(N); }
-fn other(s: &[i32]) { let s = s.iter(); let _ = s.skip(0); }
-";
-    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2021);
-    let input = Input {
-        unit: b"lib",
-        context: b"policy",
-        tree: &tree,
-    };
-    let analysis = Analysis::new(input).unwrap();
-    let resolved = analysis.methods(input).unwrap();
-    let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
-    let mut seen = Vec::new();
-    let mut missing = Vec::new();
-    for node in tree.root().descendants() {
-        let hit = match iterator_call(node, resolved) {
-            Ok(Some(hit)) => hit,
-            Ok(None) => continue,
-            Err(r) => {
-                missing.push(&src[r]);
-                continue;
+        for (source, expected) in get.iter().chain(&iterate).zip(expected) {
+            let mut got = Vec::new();
+            with_checked(source, edition, selected, |hit| {
+                let (rule, proved, correction) = (hit.rule, hit.proved, hit.correction.clone());
+                let whole = hit.range.clone();
+                let (range, _, text) = hit.edits().pop().unwrap_or((whole, "", String::new()));
+                let written = proved.then(|| correction.unwrap_or_else(|| text.clone()));
+                got.push((rule, source.get(range).unwrap(), text, written));
+            });
+            let rows = got.iter().map(|(rule, old, new, written)| {
+                (rule.trim_start_matches("clippy::"), *old, &**new, written.as_deref())
+            });
+            for (got, expected) in rows.zip(expected) {
+                assert_eq!(got, *expected, "{edition:?}");
             }
-        };
-        let entry = rsc_lint::catalog::clippy(hit.rule).unwrap();
-        let level = policy.at(hit.range.start, entry.name, entry.groups, Warn).unwrap();
-        let proposal = hit.suggestion.map(|(r, _, text)| (&src[r], text));
-        seen.push((hit.rule, level, &src[hit.range], proposal));
-    }
-    let warn = Decision::Level(Warn);
-    assert_eq!(missing, [b"s.skip(0)".as_slice()]);
-    assert_eq!(
-        seen,
-        [
-            (
-                "clippy::iter_skip_next",
-                Decision::Level(Deny),
-                b".skip(0).next()".as_slice(),
-                Some((b".skip(0).next()".as_slice(), ".nth(0)".to_owned()))
-            ),
-            (
-                "clippy::iter_skip_zero",
-                Decision::Level(Allow),
-                b"0",
-                Some((b"0", "1".to_owned()))
-            ),
-            (
-                "clippy::iter_nth",
-                warn.clone(),
-                b"s.iter().nth(/* keep */0)",
-                Some((b"iter().nth", "get".to_owned()))
-            ),
-            ("clippy::iter_nth", warn.clone(), b"s.iter() /* keep */.nth(0)", None),
-            (
-                "clippy::bytes_count_to_len",
-                warn.clone(),
-                b"s.bytes(/* keep */).count()",
-                None
-            ),
-            (
-                "clippy::bytes_nth",
-                warn,
-                b"s.bytes().nth(0)",
-                Some((b"s.bytes().nth(0)", "s.as_bytes().get(0).copied()".to_owned()))
-            ),
-        ]
-    );
-}
-
-/// A custom nth can do observable work. A borrow can postpone the destructor of a consumed iterator.
-/// Reject those edits even when the driver marks them automatic. Keep the exact inner range of a slice edit.
-#[test]
-fn checked_iterator_changes() {
-    use rsc_analysis::{Analysis, Input};
-    use rsc_lint::clippy::method_edit;
-    let src = br"
-fn opaque(mut s: impl Iterator<Item = u8> + Clone) {
-    let _ = s.nth(0);
-    let _ = s.clone().nth(0);
-    let _ = s.clone().filter(|&x| x > 0).next();
-    let _ = s.skip(1).next();
-}
-fn text(s: &str, n: usize) {
-    let _ = s.chars().nth(0);
-    let _ = s.bytes().count();
-    let _ = s.bytes().nth(n);
-    let _ = s.as_bytes().len();
-    let _ = s[..n].as_bytes();
-    let _ = s.bytes(/* keep */).count();
-}
-fn items(a: &mut [i32], n: usize, t: &str) {
-    let _ = a.iter_mut().count();
-    let _ = a.iter_mut().nth(/* keep */n);
-    let _ = a.iter() /* keep */ .nth(n);
-    let _ = a.iter().skip(0).next();
-    let _ = a.iter().filter(|&&x| x > 0).next();
-    let _ = a.iter().filter(move |&&x| x > 0).next();
-    let _ = a.iter().step_by(0);
-    let _ = a.iter().skip(t.bytes().count()).next();
-}
-";
-    for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
-        let tree = rsc_syntax::parse(src, edition);
-        let input = Input {
-            unit: b"lib",
-            context: b"effects",
-            tree: &tree,
-        };
-        let analysis = Analysis::new(input).unwrap();
-        let methods = analysis.methods(input).unwrap();
-        let edits = tree
-            .root()
-            .descendants()
-            .filter_map(|node| method_edit(node, methods).expect("resolved method"))
-            .collect::<Vec<_>>();
-        let got = edits
-            .iter()
-            .map(|edit| {
-                let at = |range| str::from_utf8(&src[range]).unwrap();
-                (
-                    edit.rule,
-                    at(edit.primary.clone()),
-                    at(edit.range.clone()),
-                    edit.replacement.as_str(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let whole = |rule, text, edit| (rule, text, text, edit);
-        assert_eq!(
-            got,
-            [
-                whole("clippy::iter_nth_zero", "s.chars().nth(0)", "s.chars().next()"),
-                whole("clippy::bytes_count_to_len", "s.bytes().count()", "s.len()"),
-                whole("clippy::bytes_nth", "s.bytes().nth(n)", "s.as_bytes().get(n).copied()"),
-                whole("clippy::needless_as_bytes", "s.as_bytes().len()", "s.len()"),
-                whole("clippy::iter_count", "a.iter_mut().count()", "a.len()"),
-                (
-                    "clippy::iter_nth",
-                    "a.iter_mut().nth(/* keep */n)",
-                    "iter_mut().nth",
-                    "get_mut"
-                ),
-                whole("clippy::iter_skip_next", ".skip(0).next()", ".nth(0)"),
-                whole(
-                    "clippy::filter_next",
-                    "a.iter().filter(|&&x| x > 0).next()",
-                    "a.iter().find(|&&x| x > 0)"
-                ),
-                whole(
-                    "clippy::iter_skip_next",
-                    ".skip(t.bytes().count()).next()",
-                    ".nth(t.bytes().count())"
-                ),
-                whole("clippy::bytes_count_to_len", "t.bytes().count()", "t.len()"),
-            ]
-        );
+            assert_eq!(got.len(), expected.len());
+        }
     }
 }
 

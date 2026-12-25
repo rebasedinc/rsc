@@ -1,8 +1,7 @@
 //! The pinned rule `unused_io_amount`: a `read` or a `write` whose number of bytes the code drops.
 
 use super::*;
-use rsc_analysis::{Ty, Typed, Types};
-use rsc_resolve::Named;
+use rsc_analysis::Typed;
 use std::collections::BTreeSet;
 
 /// The methods of a result that the pinned rule goes through.
@@ -36,11 +35,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
             continue;
         };
         let Some(typed) = exports.typed(f) else { continue };
-        let calls = Calls {
-            root,
-            types,
-            typed: &typed,
-        };
+        let calls = Calls { typed: &typed };
         for block in body
             .descendants_pruned(|k| k == N::Item)
             .filter(|n| n.kind() == N::Block)
@@ -63,10 +58,8 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
     }
 }
 
-struct Calls<'a, 'n> {
-    root: Node<'n>,
-    types: &'a Types<'a>,
-    typed: &'a Typed<'a, 'a>,
+struct Calls<'a, 't> {
+    typed: &'a Typed<'t>,
 }
 
 impl Calls<'_, '_> {
@@ -138,68 +131,11 @@ impl Calls<'_, '_> {
             e = unwrapped(first(e)?);
         }
         let method = method_name(e)?;
-        let (reads, message) = match method {
-            "read" | "read_vectored" => (true, "read amount is not handled"),
-            "write" | "write_vectored" => (false, "written amount is not handled"),
+        let (path, message) = match method {
+            "read" | "read_vectored" => ("io::Read", "read amount is not handled"),
+            "write" | "write_vectored" => ("io::Write", "written amount is not handled"),
             _ => return None,
         };
-        let receiver = e.method_receiver()?;
-        let traits = self.typed.traits(receiver);
-        let known = if traits.is_empty() {
-            self.implemented(receiver, method, reads)
-        } else {
-            traits.iter().any(|t| self.bounded(t, reads))
-        };
-        known.then_some(message)
-    }
-
-    // Whether a trait gives the method of `std::io`, or the one of an extension trait of `futures` or `tokio` that the
-    // file imports.
-    fn bounded(&self, path: &str, reads: bool) -> bool {
-        let (module, name) = path.rsplit_once("::").unwrap_or(("std::io", path));
-        if module == "std::io" {
-            return if reads {
-                matches!(name, "Read" | "BufRead")
-            } else {
-                name == "Write"
-            };
-        }
-        let extension = match name {
-            "AsyncRead" | "AsyncBufRead" | "AsyncReadExt" if reads => "AsyncReadExt",
-            "AsyncWrite" | "AsyncWriteExt" if !reads => "AsyncWriteExt",
-            _ => return false,
-        };
-        let from: &[&str] = match path.split("::").next() {
-            Some("tokio") => &["tokio"],
-            Some("futures" | "futures_util" | "futures_io") => &["futures", "futures_util"],
-            _ => return false,
-        };
-        nodes(self.root, N::Item).filter(|i| word(*i, "use")).any(|i| {
-            let mut names = i.tokens().filter(|(k, _)| *k == Kind::Ident).map(|(_, r)| slice(i, r));
-            names.next().is_some_and(|n| from.contains(&n)) && (word(i, "*") || names.any(|n| n == extension))
-        })
-    }
-
-    // Whether a type implements the trait of `std::io` that the scope names, without a method of its own.
-    fn implemented(&self, receiver: Node<'_>, method: &str, reads: bool) -> bool {
-        let name = if reads { "Read" } else { "Write" };
-        let scoped = match self.typed.named(receiver.range().start, &[name], false) {
-            Some(Named::Foreign(path)) => path.strip_prefix("std::io::") == Some(name),
-            Some(Named::Glob(true)) => true,
-            _ => false,
-        };
-        let Some(ty) = self.typed.ty(receiver).filter(|_| scoped) else {
-            return false;
-        };
-        let byte = |t: &Ty| matches!(t, Ty::Std("u8", _));
-        match ty.peeled() {
-            Ty::Std("File", _) => true,
-            Ty::Slice(element) => byte(element),
-            Ty::Std("Vec", arguments) => !reads && arguments.first().is_some_and(byte),
-            own @ Ty::Local(..) => {
-                self.types.associated(own, method).is_empty() && self.types.implements(own, &format!("io::{name}"))
-            }
-            _ => false,
-        }
+        self.typed.selects(e, &format!("{path}::{method}")).then_some(message)
     }
 }

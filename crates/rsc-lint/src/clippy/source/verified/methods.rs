@@ -126,7 +126,7 @@ fn names(n: Node<'_>, name: &str) -> bool {
     identifier(n) && symbol(src(n)) == name
 }
 
-impl<'a> Body<'_, '_, 'a> {
+impl<'a> Body<'_, 'a> {
     fn check(&self, call: &Call<'a>, out: &mut Output) {
         if call.plain() {
             self.chain(call, out);
@@ -243,7 +243,7 @@ impl<'a> Body<'_, '_, 'a> {
             ("lock", []) => values::locked(self, call, out),
             ("min" | "max", [other]) => values::limited(self, call, *other, out),
             ("seek", [to]) => values::sought(self, call, *to, out),
-            ("try_into", []) => values::converted(self, call, out),
+            ("try_into", []) => values::converted(self, call.node, None, out),
             ("wake", []) => {
                 if let Some(clone) = after(&["clone"]) {
                     values::woken(self, call, clone, out);
@@ -486,16 +486,20 @@ impl<'a> Body<'_, '_, 'a> {
                 options::zip_none(self, n, [*a, *b], None, out);
             }
             ("clone", [value]) => {
-                if let Some(own) = self.typed.clones(path) {
-                    clones::function(self, n, &own, *value, out);
+                if let Some([own]) = self.typed.selected(path, "clone::Clone::clone").as_deref() {
+                    clones::function(self, n, own, *value, out);
                 }
             }
             (name, [value]) if matches!(owner(), Ty::Std("CStr", _)) => {
                 strings::constructed(self, n, name, *value, out);
             }
             ("from_utf8", [bytes]) if self.foreign(path, "str::from_utf8") => strings::decoded(self, n, *bytes, out),
-            ("swap", [a, b]) if self.foreign(path, "mem::swap") => values::swapped(self, n, [*a, *b], out),
-            ("try_from" | "try_into", [value]) => values::convert(self, n, path, *value, out),
+            ("swap", [a, b]) => {
+                if let Some([own]) = self.typed.selected(path, "mem::swap").as_deref() {
+                    values::swapped(self, n, own, [*a, *b], out);
+                }
+            }
+            ("try_from" | "try_into", [_]) => values::converted(self, n, Some(path), out),
             ("new_unchecked", [value]) if matches!(owner(), Ty::Std("NonZero", _)) => {
                 values::nonzero(self, n, path, *value, out);
             }
@@ -523,6 +527,21 @@ impl<'a> Body<'_, '_, 'a> {
     fn own(&self, call: &Call<'a>) -> Option<Ty> {
         let ty = self.typed.ty(call.receiver)?;
         self.typed.method(&ty, call.name).map(|m| m.own)
+    }
+
+    /// Whether the library alone has the method `name` of a value.
+    fn trusted(&self, n: Node<'a>, name: &str) -> bool {
+        let found = self.typed.ty(n).and_then(|ty| self.typed.method(&ty, name));
+        found.is_some_and(|m| m.library)
+    }
+
+    /// Whether a value is an iterator that a collection just lent, as `x.iter()`. It owns no item and calls no function
+    /// of another crate.
+    fn lent(&self, n: Node<'a>) -> bool {
+        let owned = |c: &Call<'a>| self.typed.receives(&self.typed.ty(c.receiver)?, c.name);
+        Call::any(n).is_some_and(|c| {
+            c.args.is_empty() && self.trusted(c.receiver, c.name) && owned(&c) != Some(rsc_analysis::SelfKind::Value)
+        })
     }
 
     /// The call from the name of the method, with the parentheses after it.
@@ -556,7 +575,7 @@ impl<'a> Body<'_, '_, 'a> {
     }
 }
 
-pub(super) fn run(root: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, minor: u32, out: &mut Output) {
+pub(super) fn run<'a>(root: Node<'a>, exports: Exports<'a>, config: &ClippyConfig, minor: u32, out: &mut Output) {
     for (function, body) in bodies(root) {
         let calls: Vec<_> = body
             .descendants_pruned(|k| k == N::Item)

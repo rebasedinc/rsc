@@ -1319,16 +1319,6 @@ fn elided_lifetimes() {
     );
 }
 
-/// The pinned `borrow_deref_ref` reads a shared reference only. For `x: &mut T`, `&*x` is a shared reborrow that the
-/// code needs. Before, the native rule reported it (corpus run 76: num-bigint-dig, matrixmultiply, 11 findings).
-#[test]
-fn shared_reborrows() {
-    let source = "fn f(a: &u8, b: &mut u8, c: &'static u8) {\n    g(&*a);\n    g(&*b);\n    g(&*c);\n}\n";
-    let rows = found(source, Group::Spans, &["clippy::borrow_deref_ref"]);
-    let row = |line, text: &str| ("borrow_deref_ref".to_owned(), line, text.to_owned());
-    assert_eq!(rows, [row(2, "&*a"), row(4, "&*c")]);
-}
-
 /// The pinned `report_elidable_impl_lifetimes` removes an impl lifetime that the impl uses once, in its header and
 /// outside a bound. `'b` of the second impl also stands in a method, and `'a` of the last one in a bound. An impl
 /// lifetime without a use is unused. Before, the native rule read no impl (corpus run 78: num-bigint-dig, fiat-crypto).

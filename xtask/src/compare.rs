@@ -6,7 +6,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{BufRead, BufReader, Read},
-    path::Path,
+    path::{Path, PathBuf},
     process::{self, Stdio},
 };
 
@@ -78,31 +78,83 @@ pub(super) fn run(paths: &[OsString]) -> Result<(), String> {
     step("compare with the pinned compiler", &mut cargo)
 }
 
+/// The types of the standard library that the rules read. One target gives the same findings on each host.
+const STANDARD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../crates/rsc-analysis/src/std.types");
+const TARGET: &str = "x86_64-unknown-linux-gnu";
+
+/// The type oracle and the directory of one run. The end of the run deletes the directory.
+struct Oracle {
+    target: PathBuf,
+    program: PathBuf,
+    run: PathBuf,
+}
+
+impl Oracle {
+    fn build() -> Result<Self, String> {
+        let target = Path::new(crate::ROOT).join("target/type-oracle");
+        let mut build = command("cargo")?;
+        build
+            .args("build --release --locked --manifest-path tools/type-oracle/Cargo.toml --target-dir".split(' '))
+            .arg(&target);
+        step("build the type oracle", &mut build)?;
+        // The name differs in each run, so Cargo checks each crate again.
+        let run = target.join(process::id().to_string());
+        fs::create_dir(&run).map_err(|e| format!("{}: {e}", run.display()))?;
+        let program = target
+            .join("release/type-oracle")
+            .with_extension(env::consts::EXE_EXTENSION);
+        Ok(Self { target, program, run })
+    }
+
+    /// The record of the standard library for the host or for another target.
+    fn library(&self, options: &[&str]) -> Result<Vec<u8>, String> {
+        let mut library = command(self.program.to_str().ok_or("the path of the type oracle is no text")?)?;
+        library
+            .args("rustc --crate-type lib --edition 2024 --emit metadata tools/type-oracle/src/library.rs".split(' '))
+            .arg("--out-dir")
+            .arg(&self.run)
+            .args(options)
+            .env("TYPE_ORACLE", &self.run);
+        step("record the types of the standard library", &mut library)?;
+        let record = self.run.join("library.types");
+        fs::read(&record).map_err(|e| format!("{}: {e}", record.display()))
+    }
+}
+
+impl Drop for Oracle {
+    fn drop(&mut self) {
+        // A directory that stays costs only space.
+        _ = fs::remove_dir_all(&self.run);
+    }
+}
+
+/// Write the types of the standard library that the rules read.
+pub(super) fn standard() -> Result<(), String> {
+    let record = Oracle::build()?.library(&["--target", TARGET])?;
+    fs::write(STANDARD, record).map_err(|e| format!("{STANDARD}: {e}"))
+}
+
 /// Compare the types that rsc-analysis states with rustc on each crate of these Cargo workspaces.
 pub(super) fn types(workspaces: &[OsString]) -> Result<(), String> {
-    let target = Path::new(crate::ROOT).join("target/type-oracle");
-    let mut build = command("cargo")?;
-    build
-        .args("build --release --locked --manifest-path tools/type-oracle/Cargo.toml --target-dir".split(' '))
-        .arg(&target);
-    step("build the type oracle", &mut build)?;
-    let oracle = target
-        .join("release/type-oracle")
-        .with_extension(env::consts::EXE_EXTENSION);
-    // The name differs in each run, so Cargo checks each crate again.
-    let rows = target.join(format!("{}.tsv", process::id()));
+    let oracle = Oracle::build()?;
+    let record = oracle.library(&[])?;
+    if cfg!(all(target_arch = "x86_64", target_os = "linux"))
+        && fs::read(STANDARD).map_err(|e| format!("{STANDARD}: {e}"))? != record
+    {
+        return Err("std.types is old: run `cargo xtask std-types`".into());
+    }
     for workspace in workspaces {
         let mut check = command("cargo")?;
         check
             .current_dir(workspace)
             .args(["check", "--workspace", "--target-dir"])
-            .arg(&target)
-            .env("RUSTC_WORKSPACE_WRAPPER", &oracle)
-            .env("TYPE_ORACLE", &rows);
+            .arg(&oracle.target)
+            .env("RUSTC_WRAPPER", &oracle.program)
+            .env("TYPE_ORACLE", &oracle.run);
         step(&format!("compare the types of {}", workspace.display()), &mut check)?;
     }
+    let rows = oracle.run.join("rows.tsv");
     let text = fs::read_to_string(&rows).map_err(|e| format!("{}: {e}", rows.display()))?;
-    fs::remove_file(&rows).map_err(|e| format!("{}: {e}", rows.display()))?;
     let mut total = [0_u64; 4];
     for row in text.lines() {
         for (sum, count) in total.iter_mut().zip(row.split('\t').skip(1)) {
@@ -302,14 +354,7 @@ fn fixtures() -> [Fixture; 39] {
         },
         Fixture {
             name: "methods",
-            tests: &[
-                "method_calls_match_driver",
-                "stock_controls",
-                "first_replacement",
-                "checked_element_changes",
-                "checked_iterator_changes",
-                "iterator_edits_and_policy",
-            ],
+            tests: &["method_calls_match_driver", "stock_controls", "proved_edits"],
             expected: methods::expected,
             input: Input::Source {
                 path: "crates/rsc-lint/tests/fixtures/stock/methods.rs",

@@ -489,7 +489,7 @@ fn ranges(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
 
 // The type of a side of a range that has values to collect: an integer type or `char`. An integer of unknown width has
 // an empty name.
-fn step(side: Node<'_>, typed: Option<&rsc_analysis::Typed<'_, '_>>) -> Option<String> {
+fn step(side: Node<'_>, typed: Option<&rsc_analysis::Typed<'_>>) -> Option<String> {
     let known = |t: &str| {
         INTEGERS
             .iter()

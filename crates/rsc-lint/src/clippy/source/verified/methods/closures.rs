@@ -20,7 +20,7 @@ fn leading(root: Node<'_>, range: Span) -> Span {
 }
 
 /// The pinned `map_with_unused_argument_over_ranges`: a `map` over a range whose closure ignores each number.
-pub(super) fn counted<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn counted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let (range, Some(closure)) = (unwrapped(call.receiver), Closure::of(f)) else {
         return;
     };
@@ -76,7 +76,7 @@ pub(super) fn counted<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>,
 }
 
 /// The pinned `map_err_ignore`: a closure that ignores the error that it replaces.
-pub(super) fn ignored<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn ignored<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let closure = Closure::of(f).filter(|c| matches!(c.parameters[..], [p] if src(p) == "_") && !word(c.node, "move"));
     if let (Some(closure), Some(Ty::Std("Result", _))) = (closure, body.own(call)) {
         let start = closure.node.range().start;
@@ -89,7 +89,7 @@ pub(super) fn ignored<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>,
 }
 
 /// The pinned `format_collect`: a `String` for each item of an iterator.
-pub(super) fn formatted<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn formatted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let mut value = Closure::of(f).map(|c| unwrapped(c.body));
     // Each step enters a child, so the depth of the tree bounds the loop.
     while let Some(block) = value.filter(|v| v.kind() == N::Block) {
@@ -105,7 +105,7 @@ pub(super) fn formatted<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a
 }
 
 /// The pinned `manual_inspect`: a `map` whose closure reads its parameter and gives it back.
-pub(super) fn inspected<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn inspected<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let typed = body.typed;
     let own = matches!(body.own(call), Some(Ty::Std("Option" | "Result", _)));
     let Some(closure) = Closure::of(f).filter(|c| c.body.kind() == N::Block) else {
@@ -118,24 +118,17 @@ pub(super) fn inspected<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a
     let start = pattern.range().start;
     let statements = closure.body.range().start..value.range().start;
     let Some(index) = typed.locals().at(start) else { return };
-    if !(own && body.minor >= 76 || call.name == "map" && body.iterates(call.receiver, "map"))
+    if !(own && body.minor >= 76 || body.iterates(call))
         || word(*pattern, "mut")
         || !names(value, name)
         || one(closure.body).is_some()
     {
         return;
     }
-    // An unsuffixed number states no type, but each number is `Copy` and has no interior mutability.
-    let made = body.constructed(call.receiver).and_then(|made| made.value);
-    let list = Call::any(call.receiver).filter(|c| c.name == "into_iter");
-    let number = made.is_some_and(|v| typed.digits(v).is_some())
-        || list.is_some_and(|c| typed.literals(c.receiver))
-        || body.copies_items(call.receiver);
-    let ty = typed.ty(value);
-    let reference = matches!(ty, Some(Ty::Ref(..)));
-    if ty.is_none() && !number || matches!(ty, Some(Ty::Ref(true, _))) {
+    let Some(ty) = typed.ty(value).filter(|ty| !matches!(ty, Ty::Ref(true, _))) else {
         return;
-    }
+    };
+    let reference = ty.is_ref();
     let code = || {
         closure
             .body
@@ -166,9 +159,8 @@ pub(super) fn inspected<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a
             N::Postfix if base && text.ends_with(')') => return,
             N::Postfix if base && !text.ends_with(']') => match usage(typed, closure.body, &at) {
                 Use::Shared => {}
-                Use::Unknown if !number => return,
-                Use::Exclusive => return,
-                Use::Value | Use::Unknown => copied = true,
+                Use::Unknown | Use::Exclusive => return,
+                Use::Value => copied = true,
             },
             N::Expression if word(parent, "return") && !inner.any(super::closure) => {
                 if reference {
@@ -192,9 +184,7 @@ pub(super) fn inspected<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a
             _ => valued = true,
         }
     }
-    let kept =
-        |ty: &Ty| (!copied && !valued || typed.copy(ty)) && (!valued || reference || typed.interior(ty) == Some(false));
-    if !number && !ty.as_ref().is_some_and(kept) {
+    if (copied || valued) && !typed.copy(&ty) || valued && !reference && typed.interior(&ty) != Some(false) {
         return;
     }
     if valued {

@@ -10,7 +10,7 @@ fn counted(ty: &Ty) -> bool {
 }
 
 /// The pinned `clone_on_ref_ptr` and `clone_on_copy`.
-pub(super) fn method<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn method<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let Some(ty) = body.typed.ty(call.receiver) else { return };
     if let Ty::Std(name, args) = ty.peeled()
         && counted(ty.peeled())
@@ -41,7 +41,7 @@ pub(super) fn method<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Out
 }
 
 /// The pinned `clone_on_copy` for a path to `Clone::clone` and its argument.
-pub(super) fn function<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, own: &Ty, argument: Node<'a>, out: &mut Output) {
+pub(super) fn function<'a>(body: &Body<'_, 'a>, n: Node<'a>, own: &Ty, argument: Node<'a>, out: &mut Output) {
     let Some(copied) = body.typed.ty(argument).and_then(|ty| match ty {
         Ty::Ref(_, value) if value.is_ref() => Some((*value, 1)),
         ty => body.typed.copied_clone(&ty),
@@ -63,7 +63,7 @@ pub(super) fn function<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, own: &Ty, argum
 // A `clone` that gives a `Copy` value. The driver skips a call under `&` or in a macro that borrows it, the value of a
 // `let ref` and the receiver of a method that borrows it. The edit is the value with a `*` for each dereference, in
 // parentheses before a field, an index, `?` or a method.
-fn copy<'a>(body: &Body<'_, '_, 'a>, [call, source]: [Node<'a>; 2], (ty, derefs): (Ty, usize), out: &mut Output) {
+fn copy<'a>(body: &Body<'_, 'a>, [call, source]: [Node<'a>; 2], (ty, derefs): (Ty, usize), out: &mut Output) {
     let Some(shown) = body.typed.display(&ty) else { return };
     if argument(call, body.around(call)) == Some(true) {
         return;
@@ -109,12 +109,13 @@ enum Way {
     Path,
 }
 
-impl<'a> Body<'_, '_, 'a> {
+impl<'a> Body<'_, 'a> {
     // The way in which a function copies its argument, with the type that its path states and the pattern of a closure.
     fn way(&self, f: Node<'a>) -> Option<(Way, Ty, Option<Node<'a>>)> {
         let f = unwrapped(f);
+        let cloned = |path| self.typed.selected(path, "clone::Clone::clone")?.into_iter().next();
         let Some(closure) = Closure::of(f) else {
-            return Some((Way::Path, self.typed.clones(f)?, None));
+            return Some((Way::Path, cloned(f)?, None));
         };
         let [pattern] = closure.parameters[..] else { return None };
         let x = named(referent(pattern)).filter(|_| !word(referent(pattern), "mut"))?;
@@ -129,8 +130,7 @@ impl<'a> Body<'_, '_, 'a> {
             let argument = arg(value).filter(|v| names(*v, x) && value.child_nodes().count() == 2)?;
             (
                 Way::Path,
-                self.typed
-                    .clones(first(value).filter(|p| p.range().end < argument.range().start)?)?,
+                cloned(first(value).filter(|p| p.range().end < argument.range().start)?)?,
             )
         };
         Some((way, ty, Some(pattern)))
@@ -138,11 +138,11 @@ impl<'a> Body<'_, '_, 'a> {
 }
 
 /// The pinned `map_clone`: a `map` that only copies its items.
-pub(super) fn mapped<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn mapped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let own = body.typed.ty(call.receiver);
     let wrapper = matches!(own, Some(Ty::Std("Option" | "Result", _)));
     let taken = Call::any(call.receiver).is_some_and(|c| c.name == "as_ref");
-    if !(body.iterates(call.receiver, "map") || wrapper && !taken) {
+    if !(body.iterates(call) || wrapper && !taken) {
         return;
     }
     let Some((way, stated, pattern)) = body.way(f) else {
@@ -211,7 +211,7 @@ pub(super) fn mapped<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, 
 }
 
 /// The pinned `useless_asref`: `as_ref` or `as_mut` that gives the type of its receiver again.
-pub(super) fn viewed<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn viewed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let Some(ty) = body.typed.ty(call.receiver) else { return };
     let whole = body.span(call.node);
     let source = src(call.receiver);
@@ -264,7 +264,7 @@ pub(super) fn viewed<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Out
 }
 
 /// The pinned `suspicious_to_owned` and `implicit_clone`.
-pub(super) fn owned<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn owned<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let Some(ty) = body.typed.ty(call.receiver) else { return };
     let own = ty.peeled();
     if call.name == "to_owned" && body.typed.ty(call.node).is_some_and(|t| matches!(t, Ty::Std("Cow", _))) {
@@ -325,7 +325,7 @@ pub(super) fn owned<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Outp
 }
 
 /// The pinned `inefficient_to_string`: `to_string` on two references to a string, before Rust 1.82.
-pub(super) fn string<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn string<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let Some(ty) = body.typed.ty(call.receiver) else { return };
     let shown = match ty.peeled() {
         Ty::Std("str", _) => "str",
@@ -347,11 +347,11 @@ pub(super) fn string<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Out
 }
 
 /// The pinned `cloned_instead_of_copied` and `option_as_ref_cloned`.
-pub(super) fn cloned<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, before: Option<&Call<'a>>, out: &mut Output) {
+pub(super) fn cloned<'a>(body: &Body<'_, 'a>, call: &Call<'a>, before: Option<&Call<'a>>, out: &mut Output) {
     let own = body.typed.ty(call.receiver);
     let (item, since) = match own.as_ref() {
         Some(Ty::Std("Option", args)) => (args.first(), 35),
-        Some(ty) if body.iterates(call.receiver, "cloned") => (ty.peeled().items(), 36),
+        Some(ty) if body.iterates(call) => (ty.peeled().items(), 36),
         _ => (None, 0),
     };
     if let Some(Ty::Ref(_, value)) = item
@@ -381,7 +381,7 @@ pub(super) fn cloned<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, before: Optio
 }
 
 /// The pinned `iter_cloned_collect`: `x.iter().cloned().collect()` on a slice to a `Vec`.
-pub(super) fn collected<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, copy: &Call<'a>, out: &mut Output) {
+pub(super) fn collected<'a>(body: &Body<'_, 'a>, call: &Call<'a>, copy: &Call<'a>, out: &mut Output) {
     let slice = Call::any(copy.receiver).and_then(|iter| body.slice(iter.node));
     // The crate can collect items of its own types to a `Vec` of another type.
     if let (Some(Ty::Std("Vec", args)), Some(slice)) = (body.value(call.node), slice)

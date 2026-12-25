@@ -20,7 +20,7 @@ enum Values<'a> {
 
 impl<'a> Values<'a> {
     // The parser limits the depth of a tree, so the recursion has a bound.
-    fn of(body: &Body<'_, '_, 'a>, pattern: Node<'a>) -> Self {
+    fn of(body: &Body<'_, 'a>, pattern: Node<'a>) -> Self {
         let all = |parts: &[Node<'a>]| parts.iter().map(|p| Self::of(body, *p)).collect::<Vec<_>>();
         let parts = |name, parts: &[Node<'a>]| match parts.iter().position(|p| open(*p)) {
             Some(at) => Self::Parts(name, all(&parts[..at]), Some(all(&parts[at + 1..]))),
@@ -51,7 +51,7 @@ impl<'a> Values<'a> {
     }
 
     // The pinned rule reads no negative number and no constant.
-    fn literal(body: &Body<'_, '_, 'a>, p: Node<'a>) -> Option<Self> {
+    fn literal(body: &Body<'_, 'a>, p: Node<'a>) -> Option<Self> {
         let number = |n: Node<'a>| {
             let number = || body.typed.value(n).or_else(|| character(n).map(u128::from));
             (n.kind() == N::Literal).then(number).flatten()
@@ -118,7 +118,7 @@ fn open(pattern: Node<'_>) -> bool {
     }
 }
 
-pub(super) fn check<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, on: On<'_>, out: &mut Output) {
+pub(super) fn check<'a>(body: &Body<'_, 'a>, m: &Match<'a>, on: On<'_>, out: &mut Output) {
     if !on(RULE, m.node) && !m.arms.iter().any(|a| a.marked) {
         return;
     }
@@ -191,7 +191,7 @@ pub(super) fn check<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, on: On<'_>, out:
 
 /// Whether two expressions of two arms do the same. Each name that a pattern binds must have the same type in both, and
 /// the expression must use it.
-fn equal<'a>(body: &Body<'_, '_, 'a>, (left, a): (Node<'a>, Node<'a>), (right, b): (Node<'a>, Node<'a>)) -> bool {
+fn equal<'a>(body: &Body<'_, 'a>, (left, a): (Node<'a>, Node<'a>), (right, b): (Node<'a>, Node<'a>)) -> bool {
     let locals = body.typed.locals();
     let names = |p: Node<'a>| {
         bound(p)

@@ -49,7 +49,12 @@ pub struct SourceMatch<'a> {
     /// The driver level and text of a note or help message.
     pub advice: Option<(&'static str, Cow<'static, str>)>,
     /// A related range. A second primary range has an empty label.
-    pub related: Option<(Range<usize>, &'static str)>,
+    pub related: Option<(Range<usize>, Cow<'static, str>)>,
+    /// Whether the edit is known to keep the behavior: it calls only methods of the library, and it removes no panic and
+    /// no comment. Only the rules on elements and iterators prove it.
+    pub proved: bool,
+    /// The proved text of an edit whose driver proposal does not compile.
+    pub correction: Option<String>,
     change: Change<'a>,
 }
 
@@ -81,6 +86,8 @@ impl<'a> SourceMatch<'a> {
             note: None,
             advice: None,
             related: None,
+            proved: false,
+            correction: None,
             change: Change::None,
         }
     }

@@ -1,4 +1,5 @@
 use super::*;
+use rsc_analysis::Ty;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports<'_>) {
     // The associated constants such as `u32::MAX` are stable since Rust 1.43.
@@ -17,6 +18,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports
             legacy(n, &mut uses, &mut imported, out);
         }
     }
+    let mut types = Inferred::new(exports);
     for f in functions(root) {
         for s in nodes(f, N::Statement) {
             if let Some((p, v)) = binding(s)
@@ -57,12 +59,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports
                     && integer(z) == Some(0)
                     && place(a)
                     && let Some(div) = nodes(b, N::Binary).find(|d| op(*d, "/").is_some_and(|(_, r)| src(r) == src(a)))
-                    && matches!(
-                        exports.declared(root, f).ty(a),
-                        Some(rsc_analysis::Type::Stated(
-                            "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
-                        ))
-                    )
+                    && matches!(types.of(f).and_then(|t| t.ty(a)), Some(Ty::Std(name, _)) if name.starts_with('u'))
                 {
                     out.add("clippy::manual_checked_ops", "manual checked division", c.range())
                         .also(div.range());

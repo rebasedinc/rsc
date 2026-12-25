@@ -87,14 +87,17 @@ fn in_tests(root: Node<'_>, at: usize) -> bool {
         .any(|n| matches!(n.kind(), N::File | N::Item | N::Statement | N::Block) && n.range().contains(&at) && test(n))
 }
 
-/// Check each module file of a crate in a build without tests. `level` gives the level of a rule before source
-/// attributes: from the `[lints]` table of Cargo, the command line or the default of the pinned driver.
+/// Check each module file of a crate in a build without tests, with its types. `level` gives the level of a rule before
+/// source attributes: from the `[lints]` table of Cargo, the command line or the default of the pinned driver.
 /// Apply the attributes of the crate root, of each `mod` item above a file and of the file. Drop each finding in code
 /// that the host `cfg` removes or in a `#[test]` function. Each result holds the index of its file in `facts`.
+/// `code` is the same crate with the output of its macros, and `store` holds the records of the other crates.
 /// A file with a syntax error or an unreadable policy gives its error and no finding. Syntax that only needs a nightly
 /// feature is no error: the compiler checks the feature, as for the driver.
 pub fn check_crate<'f>(
     facts: &'f rsc_resolve::Crate<'_>,
+    code: &rsc_analysis::Source<'_>,
+    store: rsc_analysis::store::Store,
     package: &Package<'_>,
     level: impl Fn(Entry<'static>) -> Level,
 ) -> Vec<(usize, Found<'f>)> {
@@ -147,6 +150,14 @@ pub fn check_crate<'f>(
             _ => None,
         }
     };
+    let read = |file| {
+        READ.into_iter()
+            .filter_map(clippy)
+            .map(move |e| (e, inherit(file, e)))
+            .collect()
+    };
+    let above: Vec<Vec<_>> = (0..policies.len()).map(read).collect();
+    let types = rsc_analysis::Types::new(facts, code, store);
     let limits = types::Limits {
         avoid_breaking_exported_api: config
             .boolean("avoid-breaking-exported-api")
@@ -155,7 +166,6 @@ pub fn check_crate<'f>(
         complexity: setting(config, "type-complexity-threshold", 250),
         vec_box: setting(config, "vec-box-size-threshold", 4096),
     };
-    let types = rsc_analysis::Types::new(facts);
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     // A file has the version of its `mod` item, which stands in an earlier file.
@@ -182,13 +192,12 @@ pub fn check_crate<'f>(
         // version at its place.
         let minors = scopes.minors();
         let counts = |minor: u32, hit: &SourceMatch<'_>| scopes.at(hit.range.start).0 == minor;
-        let above: Vec<_> = READ
-            .into_iter()
-            .filter_map(clippy)
-            .map(|e| (e, inherit(file, e)))
-            .collect();
+        let levels = Levels {
+            above: &above[file],
+            policy,
+        };
         let exports = Exports {
-            levels: Some(Levels { above: &above, policy }),
+            levels: Some(levels),
             ..Exports::new(facts, file).with_types(&types)
         };
         // A rule can be on in part of the file when the file names it or one of its groups.

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rsc_analysis::Locals;
+use rsc_analysis::{Locals, Ty, Typed};
 use rsc_syntax::{Base, Literal};
 
 use super::*;
@@ -120,10 +120,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, groupe
                         .also(old.range());
                     }
                 }
-                if let Some((a, b)) = op(value, "==")
-                    && unit(root, a)
-                    && unit(root, b)
-                {
+                if op(value, "==").is_some_and(|(a, _)| typed.is_some_and(|t| unit(t, a))) {
                     out.add(
                         "clippy::unit_cmp",
                         "==-comparison of unit values detected. This will always be true",
@@ -131,7 +128,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, groupe
                     );
                 }
             } else if src(s).ends_with(';') {
-                discarded(root, s, head, out);
+                discarded(root, s, head, typed, out);
             }
         }
         for v in unused {
@@ -156,8 +153,8 @@ fn call<'a>(root: Node<'a>, n: Node<'_>) -> Option<Node<'a>> {
     let callee = src(first(n)?);
     items(root).find(|i| word(*i, "fn") && name(*i) == Some(callee))
 }
-fn unit(root: Node<'_>, n: Node<'_>) -> bool {
-    call(root, n).is_some_and(|f| child(f, N::Type).is_none_or(|t| src(t) == "()"))
+fn unit(typed: &Typed<'_>, n: Node<'_>) -> bool {
+    typed.ty(n) == Some(Ty::Tuple(Vec::new()))
 }
 
 // The bindings in scope, innermost last: the name, the binding and the offset of its name.
@@ -365,7 +362,7 @@ fn itself(mut v: Node<'_>, name: &str) -> bool {
     }
 }
 
-fn discarded(root: Node<'_>, s: Node<'_>, n: Node<'_>, out: &mut Output) {
+fn discarded(root: Node<'_>, s: Node<'_>, n: Node<'_>, typed: Option<&Typed<'_>>, out: &mut Output) {
     // The compiler rejects a decimal number with an unknown suffix.
     let decimal = matches!(n.single_token(), Some(Kind::Literal(Literal::Integer(Base::Decimal))));
     let invalid = decimal && numbers::unsuffixed(n) && src(n).contains(|c: char| c.is_ascii_alphabetic());
@@ -379,12 +376,26 @@ fn discarded(root: Node<'_>, s: Node<'_>, n: Node<'_>, out: &mut Output) {
         out.add("clippy::unnecessary_operation", "unnecessary operation", s.range())
             .replace(MACHINE, format!("{}; {};", src(a), src(b)));
     }
-    if n.kind() == N::Postfix
-        && let (Some(v), Some(f)) = (arg(n), first(n))
-        && unit(root, v)
-    {
-        out.add("clippy::unit_arg", "passing a unit value to a function", n.range())
-            .replace(MACHINE, format!("{};\n{}{}(())", src(v), indent(n), src(f)));
+    // A call that takes the value of another call.
+    let passed = |v: &Node<'_>| v.kind() == N::Postfix && src(*v).ends_with(')') && typed.is_some_and(|t| unit(t, *v));
+    let mut units = n
+        .child_nodes()
+        .skip(1)
+        .filter(|_| n.kind() == N::Postfix && src(n).ends_with(')'))
+        .filter(passed);
+    if let (Some(v), None) = (units.next(), units.next()) {
+        let stated = typed.is_some_and(|t| t.certain(v));
+        let (own, whole) = (v.range(), n.range());
+        let edit = format!(
+            "{}{};\n{}{}(){}",
+            if stated { "" } else { "let _: () = " },
+            src(v),
+            indent(n),
+            slice(n, whole.start..own.start),
+            slice(n, own.end..whole.end)
+        );
+        out.add("clippy::unit_arg", "passing a unit value to a function", whole)
+            .replace(MACHINE, edit);
     }
     if let Some((a, b)) = op(n, "&&") {
         out.add(

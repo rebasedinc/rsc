@@ -73,7 +73,7 @@ impl<'a> Match<'a> {
 
     /// The body of an arm as the block of an `if`, as the pinned `expr_block` writes it. `empty` tells that a body that
     /// gives a value gives `()`.
-    fn block(&self, body: &Body<'_, '_, 'a>, n: Node<'a>, empty: bool) -> String {
+    fn block(&self, body: &Body<'_, 'a>, n: Node<'a>, empty: bool) -> String {
         // The label of a block or a loop stands before its node.
         let (span, label) = looped(body.function, n);
         let text = slice(n, span);
@@ -96,7 +96,7 @@ impl<'a> Match<'a> {
 }
 
 /// Whether an expression is a jump or a call that never gives a value.
-fn never<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>) -> bool {
+fn never<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> bool {
     const FUNCTIONS: [&str; 5] = [
         "hint::unreachable_unchecked",
         "panic::panic_any",
@@ -129,14 +129,14 @@ fn unit(n: Node<'_>) -> bool {
 }
 
 /// The type of the struct of the crate that a path names.
-fn structure<'a>(body: &Body<'_, '_, 'a>, path: Node<'a>) -> Option<Ty> {
+fn structure<'a>(body: &Body<'_, 'a>, path: Node<'a>) -> Option<Ty> {
     let (own, variant) = body.typed.constructor(path)?;
     let (_, item) = body.typed.types().declaration(&own)?;
     (variant.is_none() && word(item, "struct")).then_some(own)
 }
 
 /// Whether a pattern certainly matches each value.
-fn irrefutable<'a>(body: &Body<'_, '_, 'a>, pattern: Node<'a>) -> bool {
+fn irrefutable<'a>(body: &Body<'_, 'a>, pattern: Node<'a>) -> bool {
     let all = |parts: Vec<Node<'a>>| parts.into_iter().all(|p| irrefutable(body, p));
     match shape(pattern) {
         Shape::Wild | Shape::Rest => true,
@@ -155,7 +155,7 @@ fn irrefutable<'a>(body: &Body<'_, '_, 'a>, pattern: Node<'a>) -> bool {
 }
 
 /// Whether the arm catches each value that no other arm takes: a name, `_` or `None`, without a guard.
-fn catches<'a>(body: &Body<'_, '_, 'a>, arm: &Arm<'a>) -> bool {
+fn catches<'a>(body: &Body<'_, 'a>, arm: &Arm<'a>) -> bool {
     arm.guard.is_none()
         && arm.pattern.is_some_and(|p| match shape(p) {
             Shape::Wild | Shape::Name(..) => true,
@@ -170,7 +170,7 @@ fn nestable(minor: u32, pattern: Node<'_>) -> bool {
 }
 
 /// The expression that gives the value which a part of the pattern takes from the constructors of the value.
-fn given<'a>(body: &Body<'_, '_, 'a>, pattern: Node<'a>, part: Node<'a>, value: Node<'a>) -> Option<Node<'a>> {
+fn given<'a>(body: &Body<'_, 'a>, pattern: Node<'a>, part: Node<'a>, value: Node<'a>) -> Option<Node<'a>> {
     let (mut p, mut value) = (held(pattern), body.typed.origin(value)?);
     // Each step enters a child, so the depth of the tree bounds the loop.
     while p.range() != part.range() {
@@ -211,7 +211,7 @@ fn behind(pattern: Node<'_>) -> (Node<'_>, usize) {
 }
 
 /// Each name of a local in an expression, with the number of its declaration there, or else with its index.
-fn uses<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>) -> Vec<(Span, Result<usize, usize>)> {
+fn uses<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> Vec<(Span, Result<usize, usize>)> {
     let locals = body.typed.locals();
     let mut own = Vec::new();
     let mut declaration = |index| {
@@ -344,9 +344,9 @@ fn commented(n: Node<'_>) -> bool {
         .any(|c| c.children().filter_map(comment).next().is_some())
 }
 
-pub(super) fn run(
-    root: Node<'_>,
-    exports: Exports<'_>,
+pub(super) fn run<'a>(
+    root: Node<'a>,
+    exports: Exports<'a>,
     config: &ClippyConfig,
     minor: u32,
     enabled: &dyn Fn(&'static str) -> bool,
@@ -390,7 +390,7 @@ pub(super) fn run(
 
 fn check<'a>(
     function: Node<'a>,
-    body: Option<&Body<'_, '_, 'a>>,
+    body: Option<&Body<'_, 'a>>,
     n: Node<'a>,
     (minor, on): (u32, On<'_>),
     out: &mut Output,
@@ -465,7 +465,7 @@ fn check<'a>(
 }
 
 /// The rules on all arms of a `match`.
-fn all<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, on: On<'_>, out: &mut Output) {
+fn all<'a>(body: &Body<'_, 'a>, m: &Match<'a>, on: On<'_>, out: &mut Output) {
     if let [a, b] = m.arms.as_slice() {
         let side = |a: &Arm<'a>| {
             let value = if a.body.kind() == N::Block {

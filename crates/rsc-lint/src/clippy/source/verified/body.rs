@@ -6,12 +6,12 @@ use rsc_analysis::{Ty, Typed};
 use rsc_resolve::Named;
 
 /// The function, the constant or the static around an expression.
-pub(super) struct Body<'f, 't, 'a> {
+pub(super) struct Body<'f, 'a> {
     /// The file.
     pub(super) root: Node<'a>,
     pub(super) function: Node<'a>,
-    pub(super) typed: &'f Typed<'t, 'a>,
-    pub(super) exports: Exports<'f>,
+    pub(super) typed: &'f Typed<'a>,
+    pub(super) exports: Exports<'a>,
     pub(super) config: &'f ClippyConfig,
     /// The minor version of the minimum supported Rust 1.x release.
     pub(super) minor: u32,
@@ -25,7 +25,7 @@ pub(super) struct Constructed<'a> {
     pub(super) stated: bool,
 }
 
-impl<'a> Body<'_, '_, 'a> {
+impl<'a> Body<'_, 'a> {
     /// The nodes around an expression, the innermost first, without parentheses.
     pub(super) fn around(&self, n: Node<'a>) -> impl Iterator<Item = Node<'a>> + use<'a> {
         let above = ancestors(self.function, n).into_iter().rev();
@@ -168,9 +168,9 @@ impl<'a> Body<'_, '_, 'a> {
     /// The variant of `Option` or `Result` that an expression constructs.
     pub(super) fn constructed(&self, n: Node<'a>) -> Option<Constructed<'a>> {
         let n = unwrapped(n);
-        let path = if n.kind() == N::Path { n } else { first(n)? };
-        let variant = self.typed.variant(path)?;
         let value = arg(n).filter(|_| n.kind() == N::Postfix && src(n).ends_with(')') && n.child_nodes().count() == 2);
+        let path = if value.is_some() { first(n)? } else { n };
+        let variant = self.typed.variant(path).filter(|_| path.kind() == N::Path)?;
         if value.is_some() == (variant == "None") {
             return None;
         }

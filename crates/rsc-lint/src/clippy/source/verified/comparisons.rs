@@ -61,7 +61,7 @@ fn nothing(n: Node<'_>) -> bool {
 }
 
 // The pinned `peel_ref_operators`: the expression without `&`, and without `*` on a reference. A method call adds them.
-pub(super) fn dereferenced<'a>(typed: &Typed<'_, '_>, n: Node<'a>) -> Node<'a> {
+pub(super) fn dereferenced<'a>(typed: &Typed<'_>, n: Node<'a>) -> Node<'a> {
     let mut n = n;
     while let Some((operator, value)) = prefix(bare(n))
         && (operator.starts_with('&') || operator == "*" && typed.ty(value).is_some_and(|ty| ty.is_ref()))
@@ -73,7 +73,7 @@ pub(super) fn dereferenced<'a>(typed: &Typed<'_, '_>, n: Node<'a>) -> Node<'a> {
 
 // The pinned `len_zero` and the operators of `comparison_to_empty`. The body of an `is_empty` method can compare its
 // length.
-fn lengths(f: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'_, '_>, out: &mut Output) {
+fn lengths(f: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'_>, out: &mut Output) {
     // For each operator: whether the value stands on the left, the negation, and the number.
     let forms: &[(bool, &str, u64)] = match src(o) {
         "==" => &[(true, "", 0), (false, "", 0)],
@@ -114,14 +114,7 @@ fn lengths(f: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'_,
 
 // Report `value`, which code compares with `""` or `[]`, when its type has `is_empty`. `not` is the operator before the
 // call, and `None` when no call gives the result.
-fn empty(
-    typed: &Typed<'_, '_>,
-    span: Span,
-    value: Node<'_>,
-    message: &'static str,
-    not: Option<&str>,
-    out: &mut Output,
-) {
+fn empty(typed: &Typed<'_>, span: Span, value: Node<'_>, message: &'static str, not: Option<&str>, out: &mut Output) {
     if typed.ty(value).is_some_and(|t| typed.has_is_empty(&t)) {
         let hit = out.add(EMPTY, message, span);
         if let Some(not) = not {
@@ -141,7 +134,7 @@ pub(super) fn truth(n: Node<'_>) -> Option<bool> {
 }
 
 // The pinned `bool_comparison`. Another type can compare with `true` through `PartialEq<bool>`.
-fn truths(item: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'_, '_>, out: &mut Output) {
+fn truths(item: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'_>, out: &mut Output) {
     let constants = (truth(a), truth(b));
     let boolean = |v| typed.ty(v).is_some_and(|ty| matches!(ty, Ty::Std("bool", _)));
     let known = |v, constant: Option<bool>| constant.is_some() || boolean(v);
@@ -206,7 +199,7 @@ fn truths(item: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'
 }
 
 // The pinned `partialeq_to_none`: an `Option` or a reference to one against the literal `None`.
-fn absent(item: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'_, '_>, out: &mut Output) {
+fn absent(item: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'_>, out: &mut Output) {
     let query = match src(o) {
         "==" => "is_none()",
         "!=" => "is_some()",

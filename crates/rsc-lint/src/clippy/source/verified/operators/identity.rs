@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn check<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn check<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
     let ([a, b], typed) = ([o.left, o.right], body.typed);
     // `Default::default()` takes its type from the place of the operation.
     let elided = |n: Node<'a>| {
@@ -15,14 +15,13 @@ pub(super) fn check<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut Ou
             _ => false,
         })
     };
-    let ty = match [a, b].map(|n| typed.number(n)) {
-        [Some(_), Some(_)] => numbers(body, [a, b]).map(|[ty, _]| ty),
-        [Some(ty), None] if elided(b) && typed.expected(o.node).is_some() => Some(ty),
-        [None, Some(ty)] if elided(a) && typed.expected(o.node).is_some() => Some(ty),
-        _ => None,
+    let Some([ty, _]) = numbers(body, [a, b]).filter(|types| types.iter().all(|t| integral(t))) else {
+        return;
     };
-    let Some(ty) = ty.filter(|t| integral(t)) else { return };
-    let value = |n| typed.evaluated(n, closed(ty)).filter(|_| typed.fixed(n));
+    if (elided(a) || elided(b)) && typed.expected(o.node).is_none() {
+        return;
+    }
+    let value = |n| typed.evaluated(n).filter(|_| typed.fixed(n));
     let is = |n, number: &Value| value(n).is_some_and(|v| v.peeled() == *number);
     let [zero, one] = [0, 1].map(Value::Integer);
     let ones = match typed.limits(&Ty::Std(ty, Vec::new())) {
@@ -74,7 +73,7 @@ pub(super) fn peeled(n: Node<'_>) -> Node<'_> {
 
 /// Whether the kept operand needs parentheses in the place of the operation. A block, an `if`, a `match` or a loop at the
 /// start of a statement would end the statement.
-fn grouped<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, kept: Node<'a>) -> bool {
+fn grouped<'a>(body: &Body<'_, 'a>, n: Node<'a>, kept: Node<'a>) -> bool {
     let statement = |p: Node<'a>| p.kind() == N::Statement && !word(p, "let");
     let mut at = unwrapped(kept);
     if at.kind() == N::Binary {

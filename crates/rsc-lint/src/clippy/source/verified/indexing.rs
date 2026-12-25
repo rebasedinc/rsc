@@ -14,7 +14,7 @@ enum Index {
 }
 
 /// Compare the index expression `n` of the function with these types.
-pub(super) fn check(n: Node<'_>, typed: &Typed<'_, '_>, exports: Exports<'_>, out: &mut Output) {
+pub(super) fn check(n: Node<'_>, typed: &Typed<'_>, exports: Exports<'_>, out: &mut Output) {
     let (Some(value), Some(at)) = (first(n), n.child_nodes().last()) else {
         return;
     };
@@ -61,7 +61,7 @@ pub(super) fn check(n: Node<'_>, typed: &Typed<'_, '_>, exports: Exports<'_>, ou
     out.add("clippy::indexing_slicing", "indexing may panic", n.range());
 }
 
-fn slicing(n: Node<'_>, range: Node<'_>, own: &Ty, typed: &Typed<'_, '_>, out: &mut Output) {
+fn slicing(n: Node<'_>, range: Node<'_>, own: &Ty, typed: &Typed<'_>, out: &mut Output) {
     let parts: Vec<_> = range.child_nodes().collect();
     let Some(sign) = parts.iter().position(|p| p.kind() == N::Operator) else {
         return;
@@ -91,7 +91,7 @@ fn slicing(n: Node<'_>, range: Node<'_>, own: &Ty, typed: &Typed<'_, '_>, out: &
     out.add("clippy::indexing_slicing", "slicing may panic", n.range());
 }
 
-fn index(n: Node<'_>, typed: &Typed<'_, '_>) -> Index {
+fn index(n: Node<'_>, typed: &Typed<'_>) -> Index {
     if let Some(value) = typed.value(n) {
         return Index::Known(value);
     }

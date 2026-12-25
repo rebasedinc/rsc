@@ -1,0 +1,1031 @@
+//! One store for each definition and each type. The record of other crates, the source of the crate and the solver
+//! share it.
+//!
+//! A term is a type, a constant or a clause: a head, raw numbers, then terms. Equal terms have one place, so a
+//! comparison is one integer comparison. No lifetime is stored, because type inference does not read it.
+//!
+//! A record holds the definitions of another crate, and [`Store::read`] reads it. The rows of the standard library are
+//! shared, so a copy of its store costs nothing.
+
+mod record;
+
+use std::{
+    collections::HashMap,
+    hash::{BuildHasherDefault, Hasher},
+    ops::{Index, IndexMut},
+    sync::Arc,
+};
+
+pub use record::BadRecord;
+
+/// A term: the place of its head in the words.
+pub type T = u32;
+/// A definition: its row.
+pub type D = u32;
+/// A name.
+pub type S = u32;
+/// No term, no definition, no name.
+pub const NO: u32 = u32::MAX;
+
+/// The number of a row. A table never holds [`NO`] rows, because the fuel of a body and the source bound it.
+pub(crate) fn row(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(NO)
+}
+
+/// A hash for keys of one or two numbers.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Fx(u64);
+
+impl Fx {
+    fn add(&mut self, w: u64) {
+        self.0 = (self.0.rotate_left(5) ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn of(words: &[u32]) -> u64 {
+        let mut hash = Self::default();
+        words.iter().for_each(|w| hash.add(u64::from(*w)));
+        hash.finish()
+    }
+}
+
+impl Hasher for Fx {
+    fn write(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks(8) {
+            self.add(c.iter().fold(0, |n, b| n << 8 | u64::from(*b)));
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.add(u64::from(n));
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.add(n as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0 >> 32
+    }
+}
+
+pub(crate) type Map<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
+
+/// Two numbers as one key.
+pub(crate) fn pair(a: u32, b: u32) -> u64 {
+    u64::from(a) << 32 | u64::from(b)
+}
+
+/// Rows that several stores share, then the rows of this store.
+#[derive(Clone, Debug)]
+struct Rows<R> {
+    shared: Arc<[R]>,
+    own: Vec<R>,
+}
+
+impl<R: Copy> Rows<R> {
+    fn new(shared: Vec<R>) -> Self {
+        Self {
+            shared: shared.into(),
+            own: Vec::new(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.shared.len() + self.own.len()
+    }
+
+    /// Some rows that one call of `extend` added.
+    fn slice(&self, at: usize, len: usize) -> &[R] {
+        match at.checked_sub(self.shared.len()) {
+            Some(at) => &self.own[at..at + len],
+            None => &self.shared[at..at + len],
+        }
+    }
+
+    fn extend(&mut self, rows: &[R]) -> u32 {
+        let at = row(self.len());
+        self.own.extend_from_slice(rows);
+        at
+    }
+
+    fn all(&self) -> impl Iterator<Item = R> + Clone {
+        self.shared.iter().chain(&self.own).copied()
+    }
+}
+
+impl<R> Index<usize> for Rows<R> {
+    type Output = R;
+
+    fn index(&self, i: usize) -> &R {
+        match i.checked_sub(self.shared.len()) {
+            Some(i) => &self.own[i],
+            None => &self.shared[i],
+        }
+    }
+}
+
+/// A store changes only its own rows.
+impl<R> IndexMut<usize> for Rows<R> {
+    fn index_mut(&mut self, i: usize) -> &mut R {
+        &mut self.own[i - self.shared.len()]
+    }
+}
+
+/// A hash table that holds places only. The owner holds the values.
+#[derive(Clone, Debug, Default)]
+struct Table {
+    shared: Arc<[u32]>,
+    own: Vec<u32>,
+    count: usize,
+}
+
+impl Table {
+    /// The shared table of these places.
+    fn new(places: &[u32], hash: impl Fn(u32) -> u64) -> Self {
+        let mut slots = vec![NO; (places.len() * 2).next_power_of_two()];
+        for &at in places {
+            if let Err(free) = Self::probe(&slots, hash(at), |_| false) {
+                slots[free] = at;
+            }
+        }
+        Self {
+            shared: slots.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The place with this hash that `same` accepts, or the free slot. At least half of the slots are free.
+    fn probe(slots: &[u32], hash: u64, same: impl Fn(u32) -> bool) -> Result<u32, usize> {
+        let mask = slots.len().wrapping_sub(1);
+        let mut i = (hash >> 32) as usize & mask;
+        loop {
+            match slots.get(i) {
+                None | Some(&NO) => return Err(i),
+                Some(&at) if same(at) => return Ok(at),
+                _ => i = (i + 1) & mask,
+            }
+        }
+    }
+
+    fn find(&self, hash: u64, same: impl Fn(u32) -> bool) -> Option<u32> {
+        let own = || Self::probe(&self.own, hash, &same);
+        Self::probe(&self.shared, hash, &same).or_else(|_| own()).ok()
+    }
+
+    /// Add a place that is not in the table. `hash` gives the hash of each place.
+    fn add(&mut self, at: u32, hash: impl Fn(u32) -> u64) {
+        if self.count * 2 >= self.own.len() {
+            let old = std::mem::take(&mut self.own);
+            self.own = vec![NO; (old.len() * 2).max(1 << 10)];
+            self.count = 0;
+            old.into_iter()
+                .filter(|at| *at != NO)
+                .for_each(|at| self.set(at, hash(at)));
+        }
+        self.set(at, hash(at));
+    }
+
+    fn set(&mut self, at: u32, hash: u64) {
+        if let Err(free) = Self::probe(&self.own, hash, |_| false) {
+            self.own[free] = at;
+            self.count += 1;
+        }
+    }
+}
+
+/// The kind of a term. The comment gives the raw numbers, then the terms.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum K {
+    /// The number of a primitive type in [`PRIMS`].
+    Prim,
+    /// The index and the name of a generic parameter.
+    Param,
+    /// The number of an inference variable.
+    Var,
+    /// A struct, an enum or a union: the definition. The arguments.
+    Adt,
+    /// 1 for `mut`. The type.
+    Ref,
+    /// 1 for `mut`. The type.
+    Ptr,
+    /// The element.
+    Slice,
+    /// The element, the length.
+    Array,
+    /// The parts.
+    Tuple,
+    /// The function, or the constructor of a struct or a variant. The arguments.
+    FnDef,
+    /// 1 for `unsafe`. The output, the inputs.
+    FnPtr,
+    /// The first byte of a closure or an `async` block, and its number.
+    Closure,
+    /// The clauses with the self type `This`.
+    Dyn,
+    /// An associated type or constant, or an opaque type. The arguments.
+    Alias,
+    /// The self type in the clauses of a `dyn` type.
+    This,
+    /// Four words of a constant, the lowest one first.
+    Val,
+    /// Not known. Each answer that needs it stays unknown.
+    Error,
+    /// The clause `self: Trait<args>`. The trait. The self type, the arguments.
+    Is,
+    /// The clause `<self as Trait<args>>::Item == value`. The item. The value, the self type, the arguments.
+    Gives,
+}
+
+impl K {
+    /// The flag of a term of this kind and of each term that holds it.
+    fn flag(self) -> u32 {
+        match self {
+            Self::Var => VAR,
+            Self::Param => PARAM,
+            Self::Alias => ALIAS,
+            Self::This => THIS,
+            Self::Error => ERROR,
+            Self::Closure => CLOSURE,
+            _ => 0,
+        }
+    }
+}
+
+/// Each kind with the number of its raw numbers and the least number of its terms.
+const KINDS: [(K, u8, u8); 19] = [
+    (K::Prim, 1, 0),
+    (K::Param, 2, 0),
+    (K::Var, 1, 0),
+    (K::Adt, 1, 0),
+    (K::Ref, 1, 1),
+    (K::Ptr, 1, 1),
+    (K::Slice, 0, 1),
+    (K::Array, 0, 2),
+    (K::Tuple, 0, 0),
+    (K::FnDef, 1, 0),
+    (K::FnPtr, 1, 1),
+    (K::Closure, 2, 0),
+    (K::Dyn, 0, 1),
+    (K::Alias, 1, 0),
+    (K::This, 0, 0),
+    (K::Val, 4, 0),
+    (K::Error, 0, 0),
+    (K::Is, 1, 1),
+    (K::Gives, 1, 2),
+];
+
+// A term holds an inference variable, a parameter, an alias, `This`, an unknown part or a closure. The bits stand in its
+// head.
+pub(crate) const VAR: u32 = 1 << 5;
+pub(crate) const PARAM: u32 = 1 << 6;
+pub(crate) const ALIAS: u32 = 1 << 7;
+pub(crate) const THIS: u32 = 1 << 8;
+pub(crate) const ERROR: u32 = 1 << 9;
+pub(crate) const CLOSURE: u32 = 1 << 10;
+const FLAGS: u32 = VAR | PARAM | ALIAS | THIS | ERROR | CLOSURE;
+/// The size of a term starts at this bit of its head.
+const SIZE: u32 = 11;
+
+/// The primitive types in the order of their numbers.
+pub const PRIMS: [&str; 20] = [
+    "bool", "char", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f16",
+    "f32", "f64", "f128", "!", "str",
+];
+pub(crate) const BOOL: u32 = 0;
+pub(crate) const CHAR: u32 = 1;
+pub(crate) const I8: u32 = 2;
+pub(crate) const I32: u32 = 4;
+pub(crate) const ISIZE: u32 = 7;
+pub(crate) const U8: u32 = 8;
+pub(crate) const U32: u32 = 10;
+pub(crate) const USIZE: u32 = 13;
+pub(crate) const F16: u32 = 14;
+pub(crate) const F64: u32 = 16;
+pub(crate) const F128: u32 = 17;
+pub(crate) const NEVER: u32 = 18;
+pub(crate) const STR: u32 = 19;
+
+/// The number of a primitive type with this name.
+pub(crate) fn primitive(name: &str) -> Option<u32> {
+    PRIMS.iter().position(|p| *p == name).map(row)
+}
+
+/// The terms. The first ones are the primitive types, in their order, then `ERROR`, `UNIT` and `THIS`, so their places
+/// are known.
+#[derive(Clone, Debug)]
+pub struct Terms {
+    words: Rows<u32>,
+    table: Table,
+    stack: Vec<u32>,
+}
+
+impl Terms {
+    /// The unknown type.
+    pub const ERROR: T = Self::prim(STR + 1);
+    /// The type `()`.
+    pub const UNIT: T = Self::ERROR + 1;
+    /// The self type in the clauses of a `dyn` type.
+    pub const THIS: T = Self::UNIT + 1;
+
+    /// The terms without their table.
+    fn new(words: Vec<u32>) -> Self {
+        Self {
+            words: Rows::new(words),
+            table: Table::default(),
+            stack: Vec::new(),
+        }
+    }
+
+    /// Build the table, and add the terms that each store has.
+    fn index(&mut self) {
+        let (mut places, mut at) = (Vec::new(), 0);
+        while at < self.words.len() {
+            places.push(row(at));
+            at += 1 + (self.words[at] >> SIZE) as usize;
+        }
+        self.table = Table::new(&places, |at| self.hash(at));
+        for p in 0..row(PRIMS.len()) {
+            self.make(K::Prim, &[p], &[]);
+        }
+        for kind in [K::Error, K::Tuple, K::This] {
+            self.make(kind, &[], &[]);
+        }
+    }
+
+    /// A primitive type.
+    #[must_use]
+    pub const fn prim(p: u32) -> T {
+        p * 2
+    }
+
+    fn hash(&self, t: T) -> u64 {
+        Fx::of(self.words.slice(t as usize, 1 + self.len(t)))
+    }
+
+    /// The raw numbers and the terms.
+    fn parts(&self, t: T) -> &[u32] {
+        self.words.slice(t as usize + 1, self.len(t))
+    }
+
+    /// The number of raw numbers and terms.
+    pub(crate) fn len(&self, t: T) -> usize {
+        (self.words[t as usize] >> SIZE) as usize
+    }
+
+    /// The number of words of all terms.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.words.len()
+    }
+
+    fn shape(&self, t: T) -> (K, u8, u8) {
+        KINDS[(self.words[t as usize] & 31) as usize]
+    }
+
+    /// The kind of a term.
+    #[must_use]
+    pub fn kind(&self, t: T) -> K {
+        self.shape(t).0
+    }
+
+    pub(crate) fn has(&self, t: T, flags: u32) -> bool {
+        self.words[t as usize] & flags != 0
+    }
+
+    /// The number of raw numbers.
+    pub(crate) fn raw(&self, t: T) -> usize {
+        self.shape(t).1.into()
+    }
+
+    /// The raw number or the term with this index.
+    pub(crate) fn word(&self, t: T, i: usize) -> u32 {
+        self.words[t as usize + 1 + i]
+    }
+
+    /// The first raw number: a definition for most kinds.
+    #[must_use]
+    pub fn def(&self, t: T) -> u32 {
+        self.word(t, 0)
+    }
+
+    /// The terms of a term.
+    #[must_use]
+    pub fn args(&self, t: T) -> &[T] {
+        &self.parts(t)[self.raw(t)..]
+    }
+
+    /// The term with this index. A term that is not there is not known.
+    #[must_use]
+    pub fn arg(&self, t: T, i: usize) -> T {
+        self.args(t).get(i).copied().unwrap_or(Self::ERROR)
+    }
+
+    /// The number of a primitive type.
+    pub(crate) fn number(&self, t: T) -> Option<u32> {
+        (self.kind(t) == K::Prim).then(|| self.def(t))
+    }
+
+    /// The first word of a new term on the stack.
+    pub(crate) fn begin(&self) -> usize {
+        self.stack.len()
+    }
+
+    pub(crate) fn push(&mut self, w: u32) {
+        self.stack.push(w);
+    }
+
+    /// The term of the words from `base`, which leave the stack.
+    pub(crate) fn finish(&mut self, base: usize, kind: K) -> T {
+        let parts = &self.stack[base..];
+        let terms = parts[KINDS[kind as usize].1.into()..].iter();
+        let flags = terms.fold(kind.flag(), |f, t| f | self.words[*t as usize] & FLAGS);
+        let head = kind as u32 | flags | row(parts.len()) << SIZE;
+        let mut hash = Fx::default();
+        hash.add(u64::from(head));
+        parts.iter().for_each(|w| hash.add(u64::from(*w)));
+        // An equal head gives an equal size.
+        let same = |at: u32| {
+            let at = at as usize;
+            self.words[at] == head && self.words.slice(at + 1, parts.len()) == parts
+        };
+        let at = self.table.find(hash.finish(), same).unwrap_or_else(|| {
+            let at = self.words.extend(&[head]);
+            self.words.extend(parts);
+            let words = &self.words;
+            let hash = |at: u32| Fx::of(words.slice(at as usize, 1 + (words[at as usize] >> SIZE) as usize));
+            self.table.add(at, hash);
+            at
+        });
+        self.stack.truncate(base);
+        at
+    }
+
+    /// The term with this kind, these raw numbers and these terms.
+    pub fn make(&mut self, kind: K, raw: &[u32], args: &[T]) -> T {
+        let base = self.begin();
+        self.stack.extend_from_slice(raw);
+        self.stack.extend_from_slice(args);
+        self.finish(base, kind)
+    }
+
+    /// A constant.
+    pub fn value(&mut self, n: u128) -> T {
+        let words = n.to_le_bytes();
+        let words = words.as_chunks().0.iter().map(|w| u32::from_le_bytes(*w));
+        let base = self.begin();
+        self.stack.extend(words);
+        self.finish(base, K::Val)
+    }
+
+    /// The number of a constant.
+    pub(crate) fn number_of(&self, t: T) -> Option<u128> {
+        let words = self.parts(t).iter().rev();
+        (self.kind(t) == K::Val).then(|| words.fold(0, |n, w| n << 32 | u128::from(*w)))
+    }
+
+    pub(crate) fn reference(&mut self, mutable: bool, t: T) -> T {
+        self.make(K::Ref, &[mutable.into()], &[t])
+    }
+
+    /// Replace each parameter by the argument of `by` at its index.
+    pub(crate) fn subst(&mut self, t: T, by: T) -> T {
+        if !self.has(t, PARAM) {
+            return t;
+        }
+        if self.kind(t) == K::Param {
+            return self.arg(by, self.def(t) as usize);
+        }
+        self.each(t, |terms, w| terms.subst(w, by))
+    }
+
+    /// Replace `This` by `by`.
+    pub(crate) fn this_is(&mut self, t: T, by: T) -> T {
+        match self.kind(t) {
+            K::This => by,
+            K::Dyn => t,
+            _ if !self.has(t, THIS) => t,
+            _ => self.each(t, |terms, w| terms.this_is(w, by)),
+        }
+    }
+
+    /// The term with each of its terms replaced.
+    fn each(&mut self, t: T, mut f: impl FnMut(&mut Self, T) -> T) -> T {
+        let (base, raw, kind) = (self.begin(), self.raw(t), self.kind(t));
+        for i in 0..self.len(t) {
+            let w = self.word(t, i);
+            let w = if i < raw { w } else { f(self, w) };
+            self.push(w);
+        }
+        self.finish(base, kind)
+    }
+}
+
+/// The names. Equal names have one number.
+#[derive(Clone, Debug)]
+pub struct Names {
+    text: Rows<u8>,
+    spans: Rows<[u32; 2]>,
+    table: Table,
+}
+
+impl Names {
+    /// The names without their table.
+    fn new(text: Vec<u8>, spans: Vec<[u32; 2]>) -> Self {
+        Self {
+            text: Rows::new(text),
+            spans: Rows::new(spans),
+            table: Table::default(),
+        }
+    }
+
+    fn index(&mut self) {
+        let places: Vec<u32> = (0..row(self.spans.len())).collect();
+        self.table = Table::new(&places, |s| Self::hash(self.bytes(s)));
+    }
+
+    fn hash(text: &[u8]) -> u64 {
+        let mut h = Fx::default();
+        h.write(text);
+        h.finish()
+    }
+
+    fn bytes(&self, s: S) -> &[u8] {
+        let [lo, hi] = self.spans[s as usize];
+        self.text.slice(lo as usize, (hi - lo) as usize)
+    }
+
+    pub(crate) fn text(&self, s: S) -> &str {
+        std::str::from_utf8(self.bytes(s)).unwrap_or("")
+    }
+
+    pub(crate) fn find(&self, text: &str) -> Option<S> {
+        let text = text.as_bytes();
+        self.table.find(Self::hash(text), |s| self.bytes(s) == text)
+    }
+
+    /// The number of a name.
+    pub fn add(&mut self, text: &str) -> S {
+        self.find(text).unwrap_or_else(|| {
+            let lo = self.text.extend(text.as_bytes());
+            let s = self.spans.extend(&[[lo, row(self.text.len())]]);
+            let (all, spans) = (&self.text, &self.spans);
+            self.table.add(s, |s| {
+                let [lo, hi] = spans[s as usize];
+                Self::hash(all.slice(lo as usize, (hi - lo) as usize))
+            });
+            s
+        })
+    }
+}
+
+/// The kind of a definition. The comment gives the meaning of its fields.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Kind {
+    /// A module or a crate. The items are pairs of a name and a definition.
+    Mod,
+    /// The items are the fields.
+    Struct,
+    /// The items are the fields.
+    Union,
+    /// The items are the variants.
+    Enum,
+    /// The items are the fields.
+    Variant,
+    /// A field of a struct, a union or a variant.
+    Field,
+    /// The bounds are the supertraits. The items are the associated items.
+    Trait,
+    /// An alias or an associated type. The bounds are those of the associated type.
+    Type,
+    /// The type is a [`K::FnPtr`].
+    Fn,
+    /// A constant, also of a trait or an impl.
+    Const,
+    /// A static.
+    Static,
+    /// The type is the self type, `of` the trait clause. The items are the associated items.
+    Impl,
+    /// The bounds of an `impl Trait`.
+    Opaque,
+    /// A definition that no type needs.
+    Other,
+    /// Only in a record: the definition of another one. The name is the one of that record, and `before` is the row.
+    Extern,
+}
+
+const DEF_KINDS: [Kind; 15] = [
+    Kind::Mod,
+    Kind::Struct,
+    Kind::Union,
+    Kind::Enum,
+    Kind::Variant,
+    Kind::Field,
+    Kind::Trait,
+    Kind::Type,
+    Kind::Fn,
+    Kind::Const,
+    Kind::Static,
+    Kind::Impl,
+    Kind::Opaque,
+    Kind::Other,
+    Kind::Extern,
+];
+
+/// The function takes `self`.
+pub const METHOD: u32 = 1;
+/// The fields have no names, or there are none and no braces.
+pub const TUPLE: u32 = 1 << 1;
+/// A struct or a variant without fields and without braces.
+pub const UNIT: u32 = 1 << 2;
+/// `impl !Trait`.
+pub const NEGATIVE: u32 = 1 << 3;
+/// An auto trait.
+pub const AUTO: u32 = 1 << 4;
+/// Each crate can name the definition.
+pub const PUBLIC: u32 = 1 << 5;
+/// The trait gives a value.
+pub const DEFAULT: u32 = 1 << 6;
+/// A definition of the crate itself.
+pub const LOCAL: u32 = 1 << 7;
+/// The definition needs an unstable feature.
+pub const UNSTABLE: u32 = 1 << 8;
+/// `#[rustc_skip_during_method_dispatch(array)]`.
+pub const SKIP_ARRAY: u32 = 1 << 9;
+/// `#[rustc_skip_during_method_dispatch(boxed_slice)]`.
+pub const SKIP_BOXED: u32 = 1 << 10;
+/// An impl has an unknown trait.
+pub(crate) const DARK: u32 = 1 << 11;
+/// An item of an `extern` block.
+pub(crate) const FOREIGN: u32 = 1 << 12;
+/// A macro that is not known can give the type or the trait more impls.
+pub(crate) const OPEN: u32 = 1 << 13;
+/// Two bits from here on hold the number of lifetime parameters, where 3 stands for each larger number.
+pub const LIFETIME: u32 = 1 << 14;
+/// `#[rustc_insignificant_dtor]`: only the arguments of the type can make its drop count.
+pub const FREES: u32 = 1 << 16;
+
+/// Some words of the lists of a store: the first one and their number.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct L(u32, u32);
+
+/// One definition.
+#[derive(Clone, Copy, Debug)]
+pub struct Def {
+    /// The kind, which gives the meaning of the other fields.
+    pub kind: Kind,
+    /// Its properties, such as [`METHOD`].
+    pub flags: u32,
+    /// Its name, or [`NO`].
+    pub name: S,
+    /// The definition that holds it, or [`NO`]. Its row is smaller.
+    pub parent: D,
+    /// The trait clause of an impl, or the trait item of an item of an impl.
+    pub of: u32,
+    /// Its type, or [`NO`].
+    pub ty: T,
+    /// The first byte of the name of a definition of the crate.
+    pub place: u32,
+    /// The number of generic parameters of the parents.
+    pub before: u32,
+    /// For each parameter: its name, 1 for a constant or 2 for an `impl Trait`, and its default.
+    pub generics: L,
+    /// The where clauses.
+    pub clauses: L,
+    /// The clauses that hold for each value of the definition.
+    pub bounds: L,
+    /// The definitions that it holds.
+    pub items: L,
+}
+
+impl Def {
+    /// A definition without facts.
+    #[must_use]
+    pub fn new(kind: Kind, name: S, parent: D) -> Self {
+        let l = L(0, 0);
+        Self {
+            kind,
+            flags: 0,
+            name,
+            parent,
+            of: NO,
+            ty: NO,
+            place: NO,
+            before: 0,
+            generics: l,
+            clauses: l,
+            bounds: l,
+            items: l,
+        }
+    }
+}
+
+/// The derived tables. A record does not hold them.
+#[derive(Clone, Debug, Default)]
+struct Tables {
+    /// The first impl of a trait for a key of the self type. The key `NO` has the blanket impls.
+    impls: Map<u64, D>,
+    /// The first item of the inherent impls, by the key of the self type and the name.
+    inherent: Map<u64, D>,
+    /// The first item of the traits, by name.
+    of_traits: Map<S, D>,
+    /// The type and the value that a name of a module, an enum or a trait gives.
+    children: Map<u64, [D; 2]>,
+}
+
+/// The definitions, their types and their names.
+#[derive(Clone, Debug)]
+pub struct Store {
+    /// The terms.
+    pub t: Terms,
+    /// The names.
+    pub names: Names,
+    defs: Rows<Def>,
+    lists: Rows<u32>,
+    /// The definitions that the compiler knows by name, then the root of each crate.
+    known: Map<S, D>,
+    /// The name of each record and its first definition. [`NO`] stands for a record that failed. The crate itself has no
+    /// name.
+    records: Vec<(S, D)>,
+    shared: Arc<Tables>,
+    own: Tables,
+    /// The next definition with the same key in `impls`, `inherent` or `of_traits`. Each one has at most one key.
+    next: Rows<D>,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self::new(Terms::new(Vec::new()), Names::new(Vec::new(), Vec::new())).indexed()
+    }
+}
+
+impl Store {
+    /// A store without definitions and without tables.
+    fn new(t: Terms, names: Names) -> Self {
+        Self {
+            t,
+            names,
+            defs: Rows::new(Vec::new()),
+            lists: Rows::new(Vec::new()),
+            known: Map::default(),
+            records: Vec::new(),
+            shared: Arc::default(),
+            own: Tables::default(),
+            next: Rows::new(Vec::new()),
+        }
+    }
+
+    /// The store with its tables, which its copies share.
+    fn indexed(mut self) -> Self {
+        self.t.index();
+        self.names.index();
+        self.index();
+        self.shared = std::mem::take(&mut self.own).into();
+        self.next = Rows::new(std::mem::take(&mut self.next.own));
+        self
+    }
+
+    /// The words of a list.
+    #[must_use]
+    pub fn list(&self, l: L) -> &[u32] {
+        if l.1 == 0 {
+            return &[];
+        }
+        self.lists.slice(l.0 as usize, l.1 as usize)
+    }
+
+    /// A new list.
+    pub fn add_list(&mut self, words: &[u32]) -> L {
+        L(self.lists.extend(words), row(words.len()))
+    }
+
+    /// Change the default of a generic parameter of a definition.
+    pub(crate) fn set_default(&mut self, d: D, i: usize, default: T) {
+        let l = self.def(d).generics;
+        self.lists[l.0 as usize + i * 3 + 2] = default;
+    }
+
+    /// Add a definition.
+    pub fn define(&mut self, def: Def) -> D {
+        self.defs.extend(&[def])
+    }
+
+    /// The number of definitions.
+    pub fn count(&self) -> u32 {
+        row(self.defs.len())
+    }
+
+    /// A definition.
+    #[must_use]
+    pub fn def(&self, d: D) -> &Def {
+        &self.defs[d as usize]
+    }
+
+    /// A definition of this store, to change its facts.
+    pub fn change(&mut self, d: D) -> &mut Def {
+        &mut self.defs[d as usize]
+    }
+
+    pub(crate) fn kind(&self, d: D) -> Kind {
+        self.def(d).kind
+    }
+
+    pub(crate) fn flag(&self, d: D, flag: u32) -> bool {
+        self.def(d).flags & flag != 0
+    }
+
+    pub(crate) fn text(&self, d: D) -> &str {
+        match self.def(d).name {
+            NO => "",
+            s => self.names.text(s),
+        }
+    }
+
+    /// The items of a definition.
+    pub(crate) fn items(&self, d: D) -> &[D] {
+        self.list(self.def(d).items)
+    }
+
+    /// The number of generic parameters, with those of the parents.
+    pub(crate) fn arity(&self, d: D) -> usize {
+        let def = self.def(d);
+        (def.before + def.generics.1 / 3) as usize
+    }
+
+    /// The number of lifetime parameters that rustc counts, where 3 stands for each larger number.
+    pub(crate) fn lifetimes(&self, d: D) -> u32 {
+        (self.def(d).flags / LIFETIME) & 3
+    }
+
+    /// Give a definition the name that [`Store::known`] finds: the name of a lang item, or `crate` and the name of a
+    /// crate for its root.
+    pub fn know(&mut self, name: &str, d: D) {
+        let name = self.names.add(name);
+        self.known.entry(name).or_insert(d);
+    }
+
+    /// The definitions of the crate itself start here.
+    pub(crate) fn start(&mut self) -> D {
+        let first = self.count();
+        self.records.push((NO, first));
+        first
+    }
+
+    /// The first definition of the crate of a definition, and the first one that this crate cannot name, because it does
+    /// not know the crates that use it.
+    pub(crate) fn krate(&self, d: D) -> (D, D) {
+        let (own, later) = self
+            .records
+            .iter()
+            .map(|r| r.1)
+            .partition::<Vec<D>, _>(|first| *first <= d);
+        (
+            own.into_iter().max().unwrap_or(0),
+            later.into_iter().min().unwrap_or(NO),
+        )
+    }
+
+    /// The definition that the compiler knows by this name, or [`NO`].
+    #[must_use]
+    pub fn known(&self, name: &str) -> D {
+        self.names
+            .find(name)
+            .and_then(|s| self.known.get(&s))
+            .copied()
+            .unwrap_or(NO)
+    }
+
+    /// The definition at a path from the root of a crate. With `value`, a function or a constant wins over a type.
+    pub(crate) fn path(&self, path: &str, value: bool) -> D {
+        let mut parts = path.split("::");
+        let mut at = parts.next().map_or(NO, |root| self.known(&format!("crate {root}")));
+        let mut parts = parts.peekable();
+        while let Some(part) = parts.next() {
+            at = self.child(at, part, value && parts.peek().is_none());
+        }
+        at
+    }
+
+    pub(crate) fn child(&self, at: D, name: &str, value: bool) -> D {
+        let found = self.names.find(name).and_then(|s| self.children(at, s));
+        let [ty, val] = found.unwrap_or([NO; 2]);
+        if value && val != NO || ty == NO { val } else { ty }
+    }
+
+    // The derived tables.
+
+    /// The type and the value that a name of a module, an enum or a trait gives.
+    pub(crate) fn children(&self, at: D, name: S) -> Option<[D; 2]> {
+        let key = pair(at, name);
+        self.own
+            .children
+            .get(&key)
+            .or_else(|| self.shared.children.get(&key))
+            .copied()
+    }
+
+    /// The definitions behind the first one with a key.
+    fn chain(&self, own: Option<&D>, shared: Option<&D>) -> impl Iterator<Item = D> {
+        let known = |d: D| Some(d).filter(|d| *d != NO);
+        std::iter::successors(own.or(shared).copied(), move |d| known(self.next[*d as usize]))
+    }
+
+    /// The impls of a trait for a key of the self type.
+    pub(crate) fn impls(&self, of: D, key: u32) -> impl Iterator<Item = D> {
+        let key = pair(of, key);
+        self.chain(self.own.impls.get(&key), self.shared.impls.get(&key))
+    }
+
+    /// The items with this name of the inherent impls for a key of the self type.
+    pub(crate) fn inherent(&self, key: u32, name: S) -> impl Iterator<Item = D> {
+        let key = pair(key, name);
+        self.chain(self.own.inherent.get(&key), self.shared.inherent.get(&key))
+    }
+
+    /// The items with this name of the traits.
+    pub(crate) fn of_traits(&self, name: S) -> impl Iterator<Item = D> {
+        self.chain(self.own.of_traits.get(&name), self.shared.of_traits.get(&name))
+    }
+
+    /// The key of the head of a type: equal keys can match. `NO` can match each type.
+    pub(crate) fn key(&self, t: T) -> u32 {
+        let of = self.t.kind(t);
+        match of {
+            K::Prim => self.t.def(t),
+            K::Ref => 100 + self.t.def(t),
+            K::Ptr => 102 + self.t.def(t),
+            K::Slice => 104,
+            K::Array => 105,
+            K::FnDef => 106,
+            K::FnPtr => 107,
+            K::Closure => 108,
+            K::This => 109,
+            K::Tuple => 110 + row(self.t.len(t)).min(800),
+            K::Adt => 1000 + self.t.def(t),
+            K::Dyn => 1 << 31 | self.t.def(self.t.arg(t, 0)),
+            _ => NO,
+        }
+    }
+
+    /// The names that a trait or an enum gives.
+    pub(crate) fn name_items(&mut self, d: D) {
+        for i in 0..self.items(d).len() {
+            let item = self.items(d)[i];
+            let key = pair(d, self.def(item).name);
+            self.own.children.insert(key, [item; 2]);
+        }
+    }
+
+    /// Add the definitions since the last call to the derived tables.
+    pub(crate) fn index(&mut self) {
+        let first = self.next.len();
+        self.next.own.resize(self.defs.len() - self.next.shared.len(), NO);
+        for i in first..self.defs.len() {
+            let (d, def) = (row(i), self.defs[i]);
+            match def.kind {
+                Kind::Impl if def.of != NO => {
+                    let key = pair(self.t.def(def.of), self.key(def.ty));
+                    let old = self.own.impls.insert(key, d);
+                    self.next[i] = old.or_else(|| self.shared.impls.get(&key).copied()).unwrap_or(NO);
+                }
+                Kind::Impl if def.ty != NO && def.flags & DARK == 0 => {
+                    let of = self.key(def.ty);
+                    for item in self.list(def.items).to_vec() {
+                        let key = pair(of, self.def(item).name);
+                        let old = self.own.inherent.insert(key, item);
+                        self.next[item as usize] =
+                            old.or_else(|| self.shared.inherent.get(&key).copied()).unwrap_or(NO);
+                    }
+                }
+                Kind::Trait => {
+                    self.name_items(d);
+                    for item in self.list(def.items).to_vec() {
+                        let name = self.def(item).name;
+                        let old = self.own.of_traits.insert(name, item);
+                        self.next[item as usize] =
+                            old.or_else(|| self.shared.of_traits.get(&name).copied()).unwrap_or(NO);
+                    }
+                }
+                Kind::Enum => self.name_items(d),
+                Kind::Mod => {
+                    for pair_ in self.list(def.items).to_vec().as_chunks().0 {
+                        let [name, item] = *pair_;
+                        let of = *self.def(item);
+                        let slot = self.own.children.entry(pair(d, name)).or_insert([NO; 2]);
+                        match of.kind {
+                            Kind::Fn | Kind::Const | Kind::Static => slot[1] = item,
+                            Kind::Struct | Kind::Variant if of.flags & (TUPLE | UNIT) != 0 => *slot = [item; 2],
+                            _ => slot[0] = item,
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}

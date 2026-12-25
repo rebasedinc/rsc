@@ -1,0 +1,1047 @@
+//! The types of one crate by their places in the source, and what the rules ask about them.
+
+use std::{
+    cell::{Cell, Ref, RefCell, RefMut},
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
+
+use rsc_resolve::{Crate, Named};
+use rsc_syntax::{
+    Element, Kind as Token, NodeKind as N, SyntaxNode,
+    ast::{ASYNC, Id, K as A, NONE, PARSED, REST, SEMI, TRY},
+};
+
+pub use crate::lower::Source;
+use crate::{LocalKind, Locals, body::*, lower::*, solve::*, store::*};
+
+mod certain;
+mod consts;
+mod drops;
+mod places;
+mod syntax;
+mod ty;
+
+pub use consts::{Value, unescape};
+pub use drops::Size;
+pub use places::{Expected, LocalUse};
+use syntax::*;
+pub use syntax::{bounds, operation};
+pub use ty::{INTEGERS, Selection, SelfKind, Ty};
+
+/// The record of a crate for the crates that use it, from its source. `store` holds the crates that it uses.
+///
+/// # Errors
+/// A type has too many levels.
+pub fn record(name: &str, source: &Source<'_>, store: Store) -> Result<Vec<u8>, BadRecord> {
+    World::new(store, source).record(name)
+}
+
+impl World<'_> {
+    /// Whether types implement a trait here: the self type, then the arguments of the trait. A trait without its
+    /// argument, as `Add`, takes the self type. None when an unknown part can decide.
+    fn holds(&mut self, of: D, mut args: Vec<T>) -> Option<bool> {
+        if of == NO {
+            return None;
+        }
+        args.resize(self.cx.s.arity(of), *args.first()?);
+        let goal = self.cx.is(of, &args);
+        // The solver takes each closure as `Copy` and `Clone`.
+        let copies = of == self.cx.k.copy || of == self.cx.k.clone || self.cx.s.flag(of, AUTO);
+        let guess = ERROR | if copies { CLOSURE } else { 0 };
+        match self.cx.can(goal) {
+            Ans::No => Some(false),
+            Ans::Yes if !self.cx.s.t.has(goal, guess) => Some(true),
+            _ => None,
+        }
+    }
+}
+
+/// The types of one crate. rustc gives the same type, or the crate has none here.
+#[derive(Debug)]
+pub struct Types<'a> {
+    facts: &'a Crate<'a>,
+    source: &'a Source<'a>,
+    world: RefCell<World<'a>>,
+    /// The definition whose where clauses are in use.
+    entered: Cell<D>,
+    answers: Answers,
+    /// The node of each expression and type that the source writes: its file and its index in the tree that the engine
+    /// reads. Copies of a macro argument with different types have none.
+    nodes: Map<(u32, u32, u32), (u32, Id)>,
+    /// The type of each name that a pattern binds or that a format string reads, by its file and its first byte.
+    names: Map<(u32, u32), T>,
+    /// The number of the source of each file of `facts`.
+    numbers: Vec<u32>,
+    /// Each item by the index of its file and its start.
+    items: BTreeMap<(usize, usize), SyntaxNode<'a>>,
+    /// The definition of each item and variant, by the number of its file and its first byte.
+    defs: Map<(u32, u32), D>,
+    /// The key in `items` of each definition.
+    places: Map<D, (usize, usize)>,
+    /// The definitions of the standard types and variants that the rules name.
+    standard: Map<D, &'static str>,
+    /// The names of the macros that the crate defines.
+    macros: BTreeSet<&'a str>,
+}
+
+impl<'a> Types<'a> {
+    /// The types of a crate over the store of the other crates. The rules read `facts`. The engine reads `source`: the
+    /// same crate, or the crate after the expansion of its macros.
+    #[must_use]
+    pub fn new(facts: &'a Crate<'a>, source: &'a Source<'a>, store: Store) -> Self {
+        let mut world = World::new(store, source);
+        let mut answers = infer(&mut world);
+        world.cx.clear();
+        world.enter(NO);
+        // The places in expanded code are the ones of the rules when they read that code.
+        let expanded = facts.expansion().is_some();
+        let place = |file, lo, hi| {
+            if expanded {
+                Some((file, lo, hi))
+            } else {
+                source.written(file, lo, hi)
+            }
+        };
+        let mut nodes = Map::default();
+        for (file, ast) in (0..).zip(&source.files) {
+            for (id, n) in (0..).zip(&ast.nodes) {
+                let ty = answers.ty[file as usize][id as usize];
+                // The rules also ask for the block in `unsafe { .. }`.
+                let inner = n.kind == A::Block && n.a > n.lo && n.flags & (ASYNC | TRY) == 0;
+                for lo in [Some(n.lo), inner.then_some(n.a)].into_iter().flatten() {
+                    let Some(place) = place(file, lo, n.hi).filter(|_| ty != NO) else {
+                        continue;
+                    };
+                    let node = nodes.entry(place).or_insert((file, id));
+                    let &mut (f, i) = node;
+                    // `x.0.0` has one token for both fields, so the outer node replaces the inner one.
+                    if f == file && ast.kids(id).contains(&i) {
+                        *node = (file, id);
+                    } else if i != NONE && answers.ty[f as usize][i as usize] != ty {
+                        *node = (NO, NONE);
+                    } else if i != NONE && answers.adjusted.get(&pair(f, i)) != answers.adjusted.get(&pair(file, id)) {
+                        // Each copy of a macro argument has its own adjustment.
+                        answers.adjusted.insert(pair(f, i), Terms::ERROR);
+                    }
+                }
+            }
+        }
+        let mut names = Map::default();
+        for (&(file, at), &ty) in &answers.names {
+            if let Some((file, at, _)) = place(file, at, at + 1) {
+                let old = *names.entry((file, at)).or_insert(ty);
+                if old != ty {
+                    names.insert((file, at), Terms::ERROR);
+                }
+            }
+        }
+        let mut defs = Map::default();
+        for site in world
+            .sites
+            .iter()
+            .filter(|s| s.id != NONE && world.cx.s.kind(s.d) != Kind::Field)
+        {
+            let lo = source.ast(site.file).lo(site.id);
+            if let Some((file, lo, _)) = place(site.file, lo, lo + 1) {
+                defs.entry((file, lo)).and_modify(|d| *d = NO).or_insert(site.d);
+            }
+        }
+        let numbers = (0..).zip(facts.files()).map(
+            |(i, (path, _))| {
+                if expanded { i } else { source.number(path).unwrap_or(NO) }
+            },
+        );
+        let mut types = Self {
+            standard: Self::standard(&world.cx.s),
+            numbers: numbers.collect(),
+            facts,
+            source,
+            world: RefCell::new(world),
+            entered: Cell::new(NO),
+            answers,
+            nodes,
+            names,
+            items: BTreeMap::new(),
+            defs,
+            places: Map::default(),
+            macros: BTreeSet::new(),
+        };
+        for (file, (_, tree)) in facts.files().enumerate() {
+            for item in tree.root().descendants().filter(|n| n.kind() == N::Item) {
+                let start = item.range().start;
+                types.items.insert((file, start), item);
+                types.macros.extend(macro_name(item));
+                let d = types.definition(file, start);
+                if d != NO {
+                    types.places.entry(d).or_insert((file, start));
+                }
+            }
+        }
+        types
+    }
+
+    /// The solver with the where clauses of a definition.
+    fn world(&self, d: D) -> RefMut<'_, World<'a>> {
+        let mut w = self.world.borrow_mut();
+        w.cx.clear();
+        if self.entered.replace(d) != d {
+            w.enter(d);
+        }
+        w
+    }
+
+    /// The type of the expression or the name at a range of a source file, and the type that the compiler makes of it at
+    /// its place, for example when it borrows a receiver. The path is the one of the loader.
+    #[must_use]
+    pub fn at(&self, path: &str, lo: u32, hi: u32) -> Option<[T; 2]> {
+        let file = self.source.number(path)?;
+        let Some(&(file, id)) = self.nodes.get(&(file, lo, hi)) else {
+            return self.names.get(&(file, lo)).map(|t| [*t; 2]);
+        };
+        let t = self.answers.ty.get(file as usize)?[id as usize];
+        let adjusted = self.answers.adjusted.get(&pair(file, id));
+        Some([t, adjusted.copied().unwrap_or(t)])
+    }
+
+    /// The definitions and the types of the crate.
+    pub fn store(&self) -> Ref<'_, Store> {
+        Ref::map(self.world.borrow(), |world| &world.cx.s)
+    }
+
+    /// The source that the rules read.
+    #[must_use]
+    pub fn facts(&self) -> &'a Crate<'a> {
+        self.facts
+    }
+
+    /// The node of the engine at a range of a file of [`Self::facts`].
+    fn find(&self, file: usize, range: &Range<usize>) -> Option<(u32, Id)> {
+        self.nodes
+            .get(&(*self.numbers.get(file)?, row(range.start), row(range.end)))
+            .copied()
+    }
+
+    /// The definition that a path or a method call selects, with its arguments as a tuple.
+    fn callee(&self, file: usize, range: &Range<usize>) -> Option<(D, T)> {
+        let (file, id) = self.find(file, range)?;
+        self.answers.callee.get(&pair(file, id)).copied()
+    }
+
+    /// The definition of the item or the variant at a byte of a file of [`Self::facts`].
+    fn definition(&self, file: usize, start: usize) -> D {
+        let number = self.numbers.get(file).copied().unwrap_or(NO);
+        self.defs.get(&(number, row(start))).copied().unwrap_or(NO)
+    }
+
+    /// The written item of a definition, with the index of its file.
+    fn item(&self, d: D) -> Option<(usize, SyntaxNode<'a>)> {
+        let key = self.places.get(&d)?;
+        Some((key.0, *self.items.get(key)?))
+    }
+
+    /// The written item of a definition of this kind that is no item of a trait. An impl can have another one.
+    fn own_item(&self, d: D, kind: Kind) -> Option<(usize, SyntaxNode<'a>)> {
+        let s = self.store();
+        let up = s.def(d).parent;
+        self.item(d)
+            .filter(|_| s.kind(d) == kind && (up == NO || s.kind(up) != Kind::Trait))
+    }
+
+    /// The written items of these definitions, in the order of the source.
+    fn written(&self, all: impl Iterator<Item = D>) -> Vec<(usize, SyntaxNode<'a>)> {
+        let mut keys: Vec<_> = all.filter_map(|d| self.places.get(&d)).collect();
+        keys.sort_unstable();
+        keys.into_iter()
+            .filter_map(|key| Some((key.0, *self.items.get(key)?)))
+            .collect()
+    }
+
+    /// Whether the crate defines a `macro_rules!` macro with this name.
+    #[must_use]
+    pub fn defines_macro(&self, name: &str) -> bool {
+        self.macros.contains(name)
+    }
+
+    /// The item of a type of the crate, with the index of its file.
+    #[must_use]
+    pub fn declaration(&self, ty: &Ty) -> Option<(usize, SyntaxNode<'a>)> {
+        let Ty::Local(file, start, _) = ty else { return None };
+        Some((*file, *self.items.get(&(*file, *start))?))
+    }
+
+    /// The impls of a trait of the standard library for the head of a type.
+    fn impls(&self, ty: &Ty, path: &str) -> Vec<D> {
+        let mut w = self.world(NO);
+        let (of, t) = (w.cx.s.path(&format!("std::{path}"), false), self.term(&mut w, ty, NO));
+        let s = &w.cx.s;
+        match s.key(t) {
+            NO => Vec::new(),
+            key => s.impls(of, key).filter(|d| !s.flag(*d, NEGATIVE)).collect(),
+        }
+    }
+
+    /// Whether an impl of a trait of the standard library names a type, also one of a derive. The trait stands after the
+    /// name of its crate, as in `default::Default`.
+    #[must_use]
+    pub fn implements(&self, ty: &Ty, path: &str) -> bool {
+        !self.impls(ty, path).is_empty()
+    }
+
+    /// Each impl of a trait of the standard library for a type that the crate writes, with the index of its file.
+    #[must_use]
+    pub fn implementations(&self, ty: &Ty, path: &str) -> Vec<(usize, SyntaxNode<'a>)> {
+        self.written(self.impls(ty, path).into_iter())
+    }
+
+    /// The range of a trait of the standard library in the `derive` lists of a type of the crate.
+    #[must_use]
+    pub fn derived(&self, ty: &Ty, path: &str) -> Option<Range<usize>> {
+        let (file, item) = self.declaration(ty)?;
+        let (_, name) = path.rsplit_once("::")?;
+        let mut lists = item
+            .child_nodes()
+            .filter(|a| a.kind() == N::Attribute && text(*a).starts_with("#[derive("));
+        lists.find_map(|a| {
+            let list = child(a, N::TokenTree)?;
+            let word = |r: &Range<usize>| list.source().get(r.clone()).and_then(|w| str::from_utf8(w).ok());
+            let tokens: Vec<_> = list
+                .tokens()
+                .filter(|(kind, _)| !matches!(kind, Token::Whitespace))
+                .collect();
+            // Each entry is a path between the parentheses and the commas.
+            tokens.split(|(kind, _)| *kind == Token::Punct(b',')).find_map(|entry| {
+                let names: Vec<_> = entry
+                    .iter()
+                    .filter(|(kind, _)| *kind == Token::Ident)
+                    .map(|(_, r)| r)
+                    .collect();
+                let whole: Vec<_> = names.iter().filter_map(|r| word(r)).collect();
+                let is = match whole.as_slice() {
+                    // Only an import can give another macro this name. A trait of the crate cannot.
+                    [only] if *only == name => !matches!(
+                        self.facts.named(file, item.range().start, &whole, false),
+                        Some(Named::Foreign(found)) if !library(&found, path)
+                    ),
+                    _ => library(&whole.join("::"), path),
+                };
+                is.then_some(names.first()?.start..names.last()?.end)
+            })
+        })
+    }
+
+    /// Whether an impl of the crate has this trait of the standard library.
+    #[must_use]
+    pub fn of_trait(&self, file: usize, implementation: SyntaxNode<'_>, path: &str) -> bool {
+        let d = self.definition(file, implementation.range().start);
+        let s = self.store();
+        d != NO && s.def(d).of != NO && s.t.def(s.def(d).of) == s.path(&format!("std::{path}"), false)
+    }
+
+    /// The type of an impl and the argument of its trait, which is the type itself when the trait has none.
+    #[must_use]
+    pub fn header(&self, file: usize, implementation: SyntaxNode<'_>) -> Option<(Ty, Ty)> {
+        let d = self.definition(file, implementation.range().start);
+        let mut w = self.world(d);
+        let def = *w.cx.s.def(Some(d).filter(|d| *d != NO)?);
+        let args = w.cx.s.t.args(Some(def.of).filter(|of| *of != NO)?);
+        let argument = args.get(1).copied().unwrap_or(def.ty);
+        Some((self.show(&mut w, def.ty), self.show(&mut w, argument)))
+    }
+
+    /// The type of the crate whose impl starts at byte `start` of file `file`.
+    #[must_use]
+    pub fn implementor(&self, file: usize, start: usize) -> Option<Ty> {
+        let d = Some(self.definition(file, start)).filter(|d| *d != NO)?;
+        let mut w = self.world(d);
+        let own = Some(w.cx.s.def(d).ty).filter(|t| *t != NO)?;
+        Some(self.show(&mut w, own)).filter(|ty| matches!(ty, Ty::Local(..)))
+    }
+
+    /// Each function with this name in the inherent impls that the crate writes for a type, with the index of its file.
+    #[must_use]
+    pub fn associated(&self, ty: &Ty, name: &str) -> Vec<(usize, SyntaxNode<'a>)> {
+        let mut w = self.world(NO);
+        let t = self.term(&mut w, ty, NO);
+        let s = &w.cx.s;
+        let Some(name) = s.names.find(name).filter(|_| s.key(t) != NO) else {
+            return Vec::new();
+        };
+        self.written(s.inherent(s.key(t), name).filter(|d| s.kind(*d) == Kind::Fn))
+    }
+
+    /// The type of each field of a struct or a union of the crate, in the order of the source. Each variant of an enum
+    /// gives one unknown type.
+    #[must_use]
+    pub fn fields(&self, ty: &Ty) -> Vec<Ty> {
+        let mut w = self.world(NO);
+        let t = self.term(&mut w, ty, NO);
+        if !matches!(ty, Ty::Local(..)) || w.cx.s.t.kind(t) != K::Adt {
+            return Vec::new();
+        }
+        let all = w.cx.s.items(w.cx.s.t.def(t)).to_vec();
+        let field = |d: D| {
+            let t = if w.cx.s.kind(d) == Kind::Variant {
+                Terms::ERROR
+            } else {
+                w.field_ty(t, d)
+            };
+            self.show(&mut w, t)
+        };
+        all.into_iter().map(field).collect()
+    }
+}
+
+/// The types of the expressions of one function.
+#[derive(Debug)]
+pub struct Typed<'a> {
+    types: &'a Types<'a>,
+    function: SyntaxNode<'a>,
+    /// The impl or the trait that holds the function directly.
+    owner: Option<SyntaxNode<'a>>,
+    file: usize,
+    /// The place of the function for the solver.
+    at: At,
+    locals: Locals,
+    /// The items in the body. Their code has other locals and another `self`, so it has no types here.
+    inner: Vec<Range<usize>>,
+    /// Each block of the body that holds items, the innermost last, with the start of one of those items. The block is
+    /// a scope of its own for names.
+    blocks: Vec<(Range<usize>, usize)>,
+}
+
+impl<'a> Typed<'a> {
+    /// The types of the function, the constant or the static at `range` in the file with index `file`. An item without
+    /// module facts, without a body or with a partial walk of its locals has none.
+    #[must_use]
+    pub fn of(types: &'a Types<'a>, file: usize, range: &Range<usize>) -> Option<Self> {
+        let function = *types.items.get(&(file, range.start))?;
+        let locals = Locals::in_crate(function, types.facts, file);
+        let body = if has(function, "fn") {
+            child(function, N::Block)?
+        } else {
+            initial(function)?
+        };
+        if locals.partial() {
+            return None;
+        }
+        let inner: Vec<_> = body
+            .descendants()
+            .filter(|n| n.kind() == N::Item)
+            .map(|n| n.range())
+            .collect();
+        let mut blocks = Vec::new();
+        for block in body.descendants().filter(|n| n.kind() == N::Block) {
+            // A definition of a macro adds no name of a type or a value.
+            let held = block
+                .child_nodes()
+                .filter(|c| c.kind() == N::Item && macro_name(*c).is_none());
+            let mut held = held.peekable();
+            let nested = |i: &Range<usize>| i.start < block.range().start && block.range().end <= i.end;
+            if held.peek().is_some() && !inner.iter().any(nested) {
+                // The module facts hold the scope of the block under each of its items, but a macro call has none.
+                let keyed = held.find(|i| types.facts.item(file, *i).is_some())?;
+                blocks.push((block.range(), keyed.range().start));
+            }
+        }
+        // The item around the function is its impl or its trait, when it holds the function directly.
+        let mut before = types
+            .items
+            .range((file, 0)..(file, range.start))
+            .rev()
+            .map(|(_, item)| *item);
+        let owner = before.find(|item| range.end <= item.range().end).filter(|item| {
+            (has(*item, "impl") || has(*item, "trait")) && item.child_nodes().any(|m| m.range() == *range)
+        });
+        let w = types.world.borrow();
+        let site = w.site(types.definition(file, range.start))?;
+        let (ast, mut at) = (
+            w.src.ast(site.file),
+            At {
+                file: site.file,
+                start: site.start,
+                d: site.d,
+            },
+        );
+        let body = ast.item_of(site.id).body;
+        at.start = w
+            .src
+            .scope(at, if body == NONE { &[] } else { ast.kids(body) })
+            .unwrap_or(at.start);
+        Some(Self {
+            types,
+            function,
+            owner,
+            file,
+            at,
+            locals,
+            inner,
+            blocks,
+        })
+    }
+
+    /// The definitions of the crate that hold the function.
+    #[must_use]
+    pub fn types(&self) -> &'a Types<'a> {
+        self.types
+    }
+
+    /// The locals of the function.
+    #[must_use]
+    pub fn locals(&self) -> &Locals {
+        &self.locals
+    }
+
+    fn world(&self) -> RefMut<'a, World<'a>> {
+        self.types.world(self.at.d)
+    }
+
+    fn show(&self, t: T) -> Ty {
+        self.types.show(&mut self.world(), t)
+    }
+
+    /// The start of the definition whose scope names a path at this offset: an item of the innermost block with items
+    /// around the offset, else the function.
+    fn key(&self, at: usize) -> usize {
+        let block = self.blocks.iter().rev().find(|(block, _)| block.contains(&at));
+        block.map_or_else(|| self.function.range().start, |(_, item)| *item)
+    }
+
+    /// The first node of the function that spans `range` exactly, with this kind when one is given.
+    fn node(&self, range: &Range<usize>, kind: Option<N>) -> Option<SyntaxNode<'a>> {
+        let mut at = self.function;
+        // Each step enters a child, so the depth of the tree bounds the loop.
+        loop {
+            if at.range() == *range && kind.is_none_or(|k| at.kind() == k) {
+                return Some(at);
+            }
+            at = at
+                .child_nodes()
+                .find(|c| c.range().start <= range.start && range.end <= c.range().end)?;
+        }
+    }
+
+    fn is_inner(&self, range: &Range<usize>) -> bool {
+        self.inner.iter().any(|i| i.start <= range.start && range.end <= i.end)
+    }
+
+    /// The node of the function with the range and the kind of `node`, outside each item of the body.
+    fn own(&self, node: SyntaxNode<'_>) -> Option<SyntaxNode<'a>> {
+        self.node(&node.range(), Some(node.kind()))
+            .filter(|n| !self.is_inner(&n.range()))
+    }
+
+    /// The node of the engine at a range of the function, outside each item of the body.
+    fn read(&self, range: &Range<usize>) -> Option<(u32, Id)> {
+        self.types.find(self.file, range).filter(|_| !self.is_inner(range))
+    }
+
+    /// The type of an expression, of a type or of a name that a pattern binds.
+    fn term(&self, node: SyntaxNode<'_>) -> Option<T> {
+        match self.read(&node.range()) {
+            Some((_, NONE)) => None,
+            Some((file, id)) => Some(self.types.answers.ty[file as usize][id as usize]),
+            None => self
+                .bound(node.range().start)
+                .filter(|_| node.kind() == N::Path && !self.is_inner(&node.range())),
+        }
+    }
+
+    /// The type of the name that a pattern binds at a byte.
+    fn bound(&self, at: usize) -> Option<T> {
+        self.types.names.get(&(self.types.numbers[self.file], row(at))).copied()
+    }
+
+    /// The type of an expression of the function, or the type that a type in its body names. `None` when a part of the
+    /// type at its top is unknown.
+    #[must_use]
+    pub fn ty(&self, expr: SyntaxNode<'_>) -> Option<Ty> {
+        Some(self.show(self.term(expr)?)).filter(|t| *t != Ty::Unknown)
+    }
+
+    /// The result type that the function states, or the unit type.
+    #[must_use]
+    pub fn result(&self) -> Ty {
+        match child(self.function, N::Type) {
+            Some(ty) => self.ty(ty).unwrap_or(Ty::Unknown),
+            None => Ty::Tuple(Vec::new()),
+        }
+    }
+
+    /// The type of the value that a function or a closure gives.
+    #[must_use]
+    pub fn output(&self, function: SyntaxNode<'_>) -> Ty {
+        let Some(t) = self.term(function) else {
+            return Ty::Unknown;
+        };
+        let mut w = self.world();
+        let sig = w.cx.signature(t);
+        let output = sig.map_or(Terms::ERROR, |sig| w.cx.s.t.arg(sig, 0));
+        self.types.show(&mut w, output)
+    }
+
+    /// The definition that a path or a method call selects, with its arguments as a tuple.
+    fn callee(&self, node: SyntaxNode<'_>) -> Option<(D, T)> {
+        self.types
+            .callee(self.file, &node.range())
+            .filter(|_| !self.is_inner(&node.range()))
+    }
+
+    // Traits.
+
+    fn solves(&self, of: impl FnOnce(&World<'a>) -> D, types: &[&Ty]) -> Option<bool> {
+        let mut w = self.world();
+        let args = types.iter().map(|t| self.types.term(&mut w, t, self.at.d)).collect();
+        let of = of(&w);
+        w.holds(of, args)
+    }
+
+    fn implemented(&self, path: &str, types: &[&Ty]) -> Option<bool> {
+        self.solves(|w| w.cx.s.path(&format!("std::{path}"), false), types)
+    }
+
+    /// Whether a type implements a trait of the standard library here, such as `io::Read`. `None` when an unknown part
+    /// can decide.
+    #[must_use]
+    pub fn holds(&self, ty: &Ty, path: &str) -> Option<bool> {
+        self.implemented(path, &[ty])
+    }
+
+    /// Whether a value of this type is known to be `Copy`.
+    #[must_use]
+    pub fn copy(&self, ty: &Ty) -> bool {
+        self.solves(|w| w.cx.k.copy, &[ty]) == Some(true)
+    }
+
+    /// Whether a value of this type is known to be `Clone`.
+    #[must_use]
+    pub fn cloneable(&self, ty: &Ty) -> bool {
+        self.holds(ty, "clone::Clone") == Some(true)
+    }
+
+    /// Whether `From` gives a value of type `to` for a value of another type `from`.
+    #[must_use]
+    pub fn converts(&self, from: &Ty, to: &Ty) -> bool {
+        from != to && self.implemented("convert::From", &[to, from]) == Some(true)
+    }
+
+    /// Whether a type implements an operator trait of the library, such as `ops::Add` or `cmp::PartialEq`, for an
+    /// operand of the type `other`. `None` when the types do not show it.
+    #[must_use]
+    pub fn operates(&self, own: &Ty, path: &str, other: &Ty) -> Option<bool> {
+        self.implemented(path, &[own, other])
+    }
+
+    // Methods.
+
+    /// The method that `name` selects on a receiver of type `receiver`.
+    #[must_use]
+    pub fn method(&self, receiver: &Ty, name: &str) -> Option<Selection> {
+        self.select(receiver, name).map(|(_, _, found)| found)
+    }
+
+    /// The method, how many times the call goes to the target of `Deref` before it borrows the receiver, and what the
+    /// rules read.
+    fn select(&self, receiver: &Ty, name: &str) -> Option<(D, usize, Selection)> {
+        let mut w = self.world();
+        let of = self.types.term(&mut w, receiver, self.at.d);
+        let (name, traits) = (w.cx.s.names.find(name)?, w.in_scope(self.at));
+        let pick = w.method(self.at, of, name, &traits)?;
+        let def = *w.cx.s.def(pick.item);
+        let up = *w.cx.s.def(def.parent);
+        // The arguments of the holder, then new variables for the ones of the method.
+        let fresh = w.cx.fresh(pick.item);
+        let own = w.cx.s.t.args(fresh).get(pick.args.len()..)?.to_vec();
+        let args = w.tuple(&[pick.args, own].concat());
+        let sig = w.cx.s.t.subst(def.ty, args);
+        let sig = w.cx.normal(sig);
+        let [output, this, ..] = *w.cx.s.t.args(sig) else {
+            return None;
+        };
+        w.cx.unify(this, pick.this);
+        w.cx.require(pick.item, args);
+        w.cx.run(0);
+        let result = w.cx.settle(output);
+        let terms = &w.cx.s.t;
+        let first = terms.arg(def.ty, 1);
+        let holder = if up.kind == Kind::Impl {
+            up.ty
+        } else {
+            w.cx.own_args(def.parent)[0]
+        };
+        let terms = &w.cx.s.t;
+        let kind = match terms.kind(first) {
+            _ if first == holder => SelfKind::Value,
+            K::Ref if terms.arg(first, 0) == holder && terms.def(first) == 1 => SelfKind::Exclusive,
+            K::Ref if terms.arg(first, 0) == holder => SelfKind::Shared,
+            _ => return None,
+        };
+        let steps = pick.steps;
+        let at = steps.len() - 1;
+        let derefs = at + usize::from(pick.this == steps[at]);
+        // The container of a slice, a string or a path has their methods here.
+        let shown = |w: &mut World<'a>, i: usize| self.types.show(w, steps[i]).peeled().clone();
+        let mut own = shown(&mut w, at);
+        if at > 0 && matches!(own, Ty::Slice(_) | Ty::Std("str" | "Path" | "OsStr" | "CStr", _)) {
+            let container = shown(&mut w, at - 1);
+            if matches!(
+                container,
+                Ty::Array(..) | Ty::Std("Vec" | "String" | "PathBuf" | "OsString" | "CString", _)
+            ) {
+                own = container;
+            }
+        }
+        let inherent = up.kind == Kind::Impl && up.of == NO;
+        let terms = &w.cx.s.t;
+        let library = inherent
+            && steps.iter().all(|t| match terms.kind(*t) {
+                K::Adt => self.types.standard.contains_key(&terms.def(*t)),
+                kind => matches!(kind, K::Ref | K::Slice | K::Array | K::Prim),
+            });
+        let result = self.types.show(&mut w, result);
+        Some((
+            pick.item,
+            derefs,
+            Selection {
+                own,
+                kind,
+                inherent,
+                library,
+                result,
+            },
+        ))
+    }
+
+    /// How the inherent method `name` takes a receiver of type `receiver`. A trait method gives none.
+    #[must_use]
+    pub fn inherent(&self, receiver: &Ty, name: &str) -> Option<SelfKind> {
+        self.method(receiver, name).filter(|m| m.inherent).map(|m| m.kind)
+    }
+
+    /// How a method takes its receiver, also a method of a trait.
+    #[must_use]
+    pub fn receives(&self, receiver: &Ty, name: &str) -> Option<SelfKind> {
+        self.method(receiver, name).map(|m| m.kind)
+    }
+
+    /// The method that gives the first element, where `get(0)` on this type selects the `get` of a slice or of a
+    /// `VecDeque`: `first` or `front`.
+    #[must_use]
+    pub fn first_element(&self, ty: &Ty) -> Option<&'static str> {
+        let (item, ..) = self.select(ty, "get")?;
+        let s = self.types.store();
+        let own = s.def(s.def(item).parent).ty;
+        match s.t.kind(Some(own).filter(|t| *t != NO)?) {
+            K::Slice => Some("first"),
+            K::Adt if self.types.standard.get(&s.t.def(own)) == Some(&"VecDeque") => Some("front"),
+            _ => None,
+        }
+    }
+
+    /// The `Copy` type that `clone` gives on a receiver of this type, with the number of dereferences that the receiver
+    /// takes before its borrow, when the call selects `Clone::clone`. Behind two references, the call clones the inner
+    /// reference, so there is none.
+    #[must_use]
+    pub fn copied_clone(&self, receiver: &Ty) -> Option<(Ty, usize)> {
+        let (item, derefs, found) = self.select(receiver, "clone")?;
+        let of_clone = self.types.store().def(item).parent == self.types.store().path("std::clone::Clone", false);
+        (of_clone && !found.result.is_ref() && self.copy(&found.result)).then_some((found.result, derefs))
+    }
+
+    /// The type that `*value` gives for a value of this type, or `Unknown`.
+    #[must_use]
+    pub fn deref(&self, ty: &Ty) -> Ty {
+        let mut w = self.world();
+        let t = self.types.term(&mut w, ty, self.at.d);
+        let target = w.cx.deref(t, false).unwrap_or(Terms::ERROR);
+        self.types.show(&mut w, target)
+    }
+
+    /// Whether a type has the `is_empty` method that the pinned `len_zero` needs: a slice, an array, a `str`, or a type
+    /// with a stable inherent `is_empty(self)`, also behind `Deref`.
+    #[must_use]
+    pub fn has_is_empty(&self, ty: &Ty) -> bool {
+        let mut w = self.world();
+        let Some(name) = w.cx.s.names.find("is_empty") else {
+            return false;
+        };
+        let mut step = Some(self.types.term(&mut w, ty.peeled(), self.at.d));
+        // A type can be its own target.
+        for _ in 0..32 {
+            let Some(t) = step else { return false };
+            let s = &w.cx.s;
+            let plain = |d: D| {
+                let own = Some(s.def(d)).filter(|def| def.kind == Kind::Fn && def.ty != NO);
+                own.is_some_and(|def| s.t.args(def.ty).len() == 2 && def.flags & UNSTABLE == 0)
+            };
+            match s.t.kind(t) {
+                K::Slice | K::Array => return true,
+                K::Prim => return s.t.def(t) == STR,
+                K::Adt if s.inherent(s.key(t), name).any(plain) => return true,
+                K::Adt => {}
+                K::Dyn => {
+                    let items = s.items(s.t.def(s.t.arg(t, 0)));
+                    return items.iter().any(|d| s.def(*d).name == name && plain(*d));
+                }
+                _ => return false,
+            }
+            step = w.cx.deref(t, false);
+        }
+        false
+    }
+
+    // Paths.
+
+    /// What the names of a path name at byte `at` of the file: a type or, with `value`, a function or a constant.
+    #[must_use]
+    pub fn named(&self, at: usize, names: &[&str], value: bool) -> Option<Named> {
+        self.types.facts.named(self.file, self.key(at), names, value)
+    }
+
+    /// The variant of `Option` or `Result` that a path names: `Some`, `None`, `Ok` or `Err`.
+    #[must_use]
+    pub fn variant(&self, path: SyntaxNode<'_>) -> Option<&'static str> {
+        let (d, _) = self.callee(path)?;
+        self.types
+            .standard
+            .get(&d)
+            .copied()
+            .filter(|n| matches!(*n, "Some" | "None" | "Ok" | "Err"))
+    }
+
+    /// The struct, the union or the variant that the path of a constructor names, and its type.
+    fn constructed(&self, path: SyntaxNode<'_>) -> Option<(D, T)> {
+        let (d, args) = self.callee(path)?;
+        let mut w = self.world();
+        let of = match w.cx.s.kind(d) {
+            Kind::Struct | Kind::Union => d,
+            Kind::Variant => w.cx.s.def(d).parent,
+            _ => return None,
+        };
+        let args = w.cx.s.t.args(args).to_vec();
+        Some((d, w.make(K::Adt, &[of], &args)))
+    }
+
+    /// The struct, the union or the enum of the crate that the path of a constructor names, and the variant of the enum.
+    #[must_use]
+    pub fn constructor(&self, path: SyntaxNode<'_>) -> Option<(Ty, Option<&'a str>)> {
+        let (d, t) = self.constructed(path)?;
+        let mut w = self.world();
+        let variant = w.site(d).filter(|_| w.cx.s.kind(d) == Kind::Variant);
+        let variant = variant.map(|s| w.src.text(s.file, w.src.ast(s.file).item_of(s.id).name));
+        Some((self.types.show(&mut w, t), variant)).filter(|(ty, _)| matches!(ty, Ty::Local(..)))
+    }
+
+    /// Whether the pattern with the path of a constructor finds what `==` finds equal: the type derives `PartialEq`.
+    #[must_use]
+    pub fn structural(&self, path: SyntaxNode<'_>) -> bool {
+        let Some((_, t)) = self.constructed(path) else {
+            return false;
+        };
+        self.holds(&self.show(t), "marker::StructuralPartialEq") == Some(true)
+    }
+
+    /// Whether a type alias can give the type of a value, as the pinned `is_cast_from_ty_alias` reads it: a path names
+    /// a function of another crate, a function with an alias as its result, or a `let` with such a type or value.
+    #[must_use]
+    pub fn aliased(&self, value: SyntaxNode<'_>) -> bool {
+        let alias = |file: usize, at: usize, ty: Option<SyntaxNode<'_>>| {
+            let names = ty.and_then(|ty| spelled(child(ty, N::Path)?));
+            match names.and_then(|(names, _)| self.types.facts.named(file, at, &names, false)) {
+                Some(Named::Local(file, start)) => {
+                    let d = self.types.definition(file, start);
+                    d == NO || self.types.store().kind(d) == Kind::Type
+                }
+                Some(Named::Foreign(path)) => {
+                    let d = self.types.store().path(&path, false);
+                    d == NO || self.types.store().kind(d) == Kind::Type
+                }
+                _ => false,
+            }
+        };
+        let (mut open, mut seen) = (vec![value.range()], BTreeSet::new());
+        while let Some(value) = open.pop().and_then(|range| self.node(&range, None)) {
+            for path in value.descendants().filter(|n| n.kind() == N::Path) {
+                let start = path.range().start;
+                if let Some((index, local)) = self.locals.at(start).and_then(|i| Some((i, self.locals.get(i)?))) {
+                    let bound = local.ty.as_ref().filter(|_| local.kind == LocalKind::Binding);
+                    let stated = bound.and_then(|ty| self.node(ty, Some(N::Type)));
+                    let value = local.value.as_ref().and_then(|value| self.node(value, None));
+                    let cast = value
+                        .and_then(|v| v.child_nodes().last())
+                        .filter(|ty| ty.kind() == N::Type);
+                    if alias(self.file, self.key(start), stated) || alias(self.file, self.key(start), cast) {
+                        return true;
+                    }
+                    open.extend(local.value.clone().filter(|_| seen.insert(index)));
+                } else if let Some((d, _)) = self.callee(path) {
+                    let s = self.types.store();
+                    let up = s.def(d).parent;
+                    if s.kind(d) == Kind::Fn && (up == NO || !matches!(s.kind(up), Kind::Impl | Kind::Trait)) {
+                        let Some((file, item)) = self.types.item(d) else {
+                            return true;
+                        };
+                        if alias(file, item.range().start, child(item, N::Type)) {
+                            return true;
+                        }
+                    }
+                } else if self.term(path).is_some_and(|t| self.show(t) == Ty::Unknown) {
+                    // A function of a crate that nobody knows.
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The type that a path names before its last name, as `String` in `String::as_str`.
+    #[must_use]
+    pub fn qualifier(&self, path: SyntaxNode<'_>) -> Ty {
+        let Some((names, _)) = spelled(path).filter(|(names, _)| names.len() > 1) else {
+            return Ty::Unknown;
+        };
+        let Some((d, args)) = self.callee(path) else {
+            return Ty::Unknown;
+        };
+        let mut w = self.world();
+        let up = w.cx.s.def(d).parent;
+        let own = match (up != NO).then(|| *w.cx.s.def(up)) {
+            Some(def) if def.kind == Kind::Impl => w.cx.s.t.subst(def.ty, args),
+            Some(def) if def.kind == Kind::Enum => {
+                let args = w.cx.s.t.args(args).to_vec();
+                w.make(K::Adt, &[up], &args)
+            }
+            // `Clone::clone` names no type.
+            Some(def) if def.kind == Kind::Trait && names[names.len() - 2] != w.cx.s.names.text(def.name) => {
+                w.cx.s.t.arg(args, 0)
+            }
+            _ => Terms::ERROR,
+        };
+        self.types.show(&mut w, own)
+    }
+
+    /// Whether the function that a path names gives the default value of its type, as the pinned `unwrap_or_default`
+    /// reads it: `Default::default`, or a `new` whose result implements `Default`.
+    #[must_use]
+    pub fn default_function(&self, path: SyntaxNode<'_>) -> bool {
+        let Some((d, _)) = self.callee(path) else { return false };
+        let is_new = {
+            let s = self.types.store();
+            if s.def(d).parent == s.path("std::default::Default", false) {
+                return true;
+            }
+            s.kind(d) == Kind::Fn && s.text(d) == "new"
+        };
+        is_new && self.holds(&self.output(path), "default::Default") == Some(true)
+    }
+
+    /// Whether a method call or a path selects a function of the standard library, such as `iter::Iterator::next`. A
+    /// method of a trait counts also when an impl gives its code.
+    #[must_use]
+    pub fn selects(&self, node: SyntaxNode<'_>, path: &str) -> bool {
+        self.callee(node)
+            .is_some_and(|(d, _)| d == self.types.store().path(&format!("std::{path}"), true))
+    }
+
+    /// The generic arguments of the function that [`Self::selects`] finds. A method of a trait has the self type first.
+    #[must_use]
+    pub fn selected(&self, node: SyntaxNode<'_>, path: &str) -> Option<Vec<Ty>> {
+        let (_, args) = self.callee(node).filter(|_| self.selects(node, path))?;
+        let mut w = self.world();
+        let args = w.cx.s.t.args(args).to_vec();
+        Some(args.into_iter().map(|t| self.types.show(&mut w, t)).collect())
+    }
+
+    /// The function of the crate that a path names, by the index of its file and its start: a function of a module or
+    /// of a block, or an inherent function. A local and a function of a trait give none.
+    #[must_use]
+    pub fn function(&self, path: SyntaxNode<'_>) -> Option<(usize, usize)> {
+        self.types
+            .own_item(self.callee(path)?.0, Kind::Fn)
+            .map(|(file, item)| (file, item.range().start))
+    }
+
+    /// Whether a path names a constant of the crate. A local, a static and a const parameter are none.
+    #[must_use]
+    pub fn constant(&self, path: SyntaxNode<'_>) -> bool {
+        let item = self.callee(path).and_then(|(d, _)| self.types.own_item(d, Kind::Const));
+        item.is_some_and(|(_, item)| has(item, "const"))
+    }
+
+    /// The constant or the static of the crate that a name at byte `at` of the file names.
+    fn global_at(&self, at: usize, name: &str) -> Option<D> {
+        match self.named(at, &[name], true).filter(|_| self.locals.at(at).is_none())? {
+            Named::Local(file, start) => {
+                let d = self.types.definition(file, start);
+                Some(d).filter(|d| *d != NO && self.types.store().kind(*d) == Kind::Const)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the single name `name` at byte `at` of the file names a constant or a static of the crate.
+    #[must_use]
+    pub fn global(&self, at: usize, name: &str) -> bool {
+        self.global_at(at, name).is_some()
+    }
+
+    /// Whether a path names a `const` parameter of the function or of the impl or the trait around it.
+    #[must_use]
+    pub fn parameter(&self, path: SyntaxNode<'_>) -> bool {
+        let lists = self.owner.into_iter().chain([self.function]);
+        lists.filter_map(|item| child(item, N::Generics)).any(|list| {
+            let words = list
+                .tokens()
+                .filter_map(|(_, r)| str::from_utf8(list.source().get(r)?).ok());
+            let words: Vec<_> = words.filter(|w| !w.trim().is_empty()).collect();
+            words.windows(2).any(|pair| *pair == ["const", text(path)])
+        })
+    }
+
+    /// The type of a place that the function writes, also in a macro group: `self`, the local or the constant or
+    /// static of the crate named `name` at byte `at` of the file, then each field in `fields`. `None` when a part of the
+    /// type at its top is unknown.
+    #[must_use]
+    pub fn place(&self, at: usize, name: &str, fields: &[&str]) -> Option<Ty> {
+        let node = self.read(&(at..at + name.len())).filter(|(_, id)| *id != NONE);
+        let node = node.map(|(file, id)| self.types.answers.ty[file as usize][id as usize]);
+        let local = || {
+            let start = if name == "self" {
+                let parameter = child(self.function, N::Parameter)?;
+                let is_self = |r: &Range<usize>| parameter.source().get(r.clone()) == Some(b"self");
+                parameter.tokens().map(|(_, r)| r).find(is_self)?.start
+            } else {
+                self.locals.get(self.locals.at(at)?)?.name.start
+            };
+            self.bound(start)
+        };
+        let stated = || Some(self.types.store().def(self.global_at(at, name)?).ty).filter(|t| *t != NO);
+        let mut t = node.or_else(local).or_else(stated)?;
+        let mut w = self.world();
+        for field in fields {
+            (_, t) = w.field(self.at, t, field)?;
+        }
+        Some(self.types.show(&mut w, t)).filter(|t| *t != Ty::Unknown)
+    }
+
+    // Text.
+
+    /// The type as rustc prints it in a diagnostic with forced trimmed paths: each type by its name without its path,
+    /// and each lifetime as `'_`. `None` when a part has no known text.
+    #[must_use]
+    pub fn display(&self, ty: &Ty) -> Option<String> {
+        self.printed(ty, false)
+    }
+
+    /// The same text with the path of each standard type, such as `std::vec::Vec<u8>`.
+    #[must_use]
+    pub fn display_paths(&self, ty: &Ty) -> Option<String> {
+        self.printed(ty, true)
+    }
+
+    fn printed(&self, ty: &Ty, full: bool) -> Option<String> {
+        let mut w = self.world();
+        let t = self.types.term(&mut w, ty, self.at.d);
+        self.types.text(&mut w, t, full)
+    }
+}

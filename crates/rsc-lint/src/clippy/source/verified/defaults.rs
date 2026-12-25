@@ -5,7 +5,7 @@ use rsc_resolve::{Named, Visibility};
 /// The pinned `field_reassign_with_default`: a binding with the value of `Default::default`, and assignments to its
 /// fields in the next statements. The type must be a struct of the crate whose fields this code can name. A struct with
 /// a `Drop` implementation counts only when each field is `Copy`.
-pub(super) fn check(f: Node<'_>, typed: &Typed<'_, '_>, exports: Exports<'_>, out: &mut Output) {
+pub(super) fn check(f: Node<'_>, typed: &Typed<'_>, exports: Exports<'_>, out: &mut Output) {
     let (Some(body), Some(types)) = (child(f, N::Block), exports.types) else {
         return;
     };
@@ -86,7 +86,7 @@ fn assignment<'a>(s: Node<'a>, key: &str) -> Option<(Node<'a>, Node<'a>)> {
 /// The pinned `default_constructed_unit_structs` on the call `n`: `S::default()` or `<S>::default()` of a unit struct of
 /// the crate or of `PhantomData`, where the function is the one of `Default`. An alias of the type, the form
 /// `<S as Default>::default()`, a `_` in the type and a `#[non_exhaustive]` struct keep the call.
-pub(super) fn unit(n: Node<'_>, typed: &Typed<'_, '_>, exports: Exports<'_>, out: &mut Output) {
+pub(super) fn unit(n: Node<'_>, typed: &Typed<'_>, exports: Exports<'_>, out: &mut Output) {
     let (Some(path), Some(types)) = (one(n).filter(|p| p.kind() == N::Path), exports.types) else {
         return;
     };

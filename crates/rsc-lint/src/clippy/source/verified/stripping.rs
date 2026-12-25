@@ -70,7 +70,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
 }
 
 // The condition with the text before it from the `if` on, and the block that runs when it holds.
-fn check(f: Node<'_>, test: Span, condition: Node<'_>, then: Node<'_>, typed: &Typed<'_, '_>, out: &mut Output) {
+fn check(f: Node<'_>, test: Span, condition: Node<'_>, then: Node<'_>, typed: &Typed<'_>, out: &mut Output) {
     let condition = unwrapped(condition);
     let (Some(kind), Some(target), Some(pattern)) = (
         match method_name(condition) {
@@ -121,7 +121,7 @@ fn check(f: Node<'_>, test: Span, condition: Node<'_>, then: Node<'_>, typed: &T
 
 // Whether `str::len` gives the length of a text: its type is `str` under references and owners. `String` has a `len`
 // of its own, which the pinned rule does not read. Another type gives none.
-fn string(typed: &Typed<'_, '_>, n: Node<'_>) -> Option<bool> {
+fn string(typed: &Typed<'_>, n: Node<'_>) -> Option<bool> {
     let mut ty = typed.ty(n)?;
     // The type names each owner, so its depth bounds the loop.
     loop {
@@ -160,8 +160,8 @@ enum User {
     Other,
 }
 
-struct Strip<'a, 'n> {
-    typed: &'a Typed<'a, 'a>,
+struct Strip<'a, 't, 'n> {
+    typed: &'a Typed<'t>,
     // The text that the condition tests, and its local.
     target: Node<'n>,
     local: Option<usize>,
@@ -171,7 +171,7 @@ struct Strip<'a, 'n> {
     suffix: bool,
 }
 
-impl<'n> Strip<'_, 'n> {
+impl<'n> Strip<'_, '_, 'n> {
     // Add the range of each stripping under a node. A closure runs at another time.
     fn find(&self, root: Node<'_>, user: User, found: &mut Vec<Span>) {
         let mut work: Vec<_> = root.child_nodes().map(|n| (n, user)).collect();

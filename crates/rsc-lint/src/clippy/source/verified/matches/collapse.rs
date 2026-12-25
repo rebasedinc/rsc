@@ -17,7 +17,7 @@ struct Outer<'a> {
 }
 
 /// Check each arm of a `match` with an arm for all other values.
-pub(super) fn matched<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn matched<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
     let (Some(scrutinee), Some(arms)) = (first(n), maps::arms(n)) else {
         return;
     };
@@ -47,7 +47,7 @@ pub(super) fn matched<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output
 
 /// Check an `if let`.
 pub(super) fn tested<'a>(
-    body: &Body<'_, '_, 'a>,
+    body: &Body<'_, 'a>,
     [pattern, scrutinee, then]: [Node<'a>; 3],
     other: Option<Node<'a>>,
     out: &mut Output,
@@ -64,7 +64,7 @@ pub(super) fn tested<'a>(
 }
 
 /// A `match` or an `if let` on a name of the pattern.
-fn nested<'a>(body: &Body<'_, '_, 'a>, outer: &Outer<'a>, out: &mut Output) {
+fn nested<'a>(body: &Body<'_, 'a>, outer: &Outer<'a>, out: &mut Output) {
     let n = unwrapped(sole(outer.then));
     let Some((kind, value, pattern, other)) = inside(body, n) else {
         return;
@@ -105,7 +105,7 @@ fn nested<'a>(body: &Body<'_, '_, 'a>, outer: &Outer<'a>, out: &mut Output) {
 }
 
 /// The kind, the value, the pattern and the other body of an `if let`, or of a `match` with one arm for all other values.
-fn inside<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>) -> Option<(&'static str, Node<'a>, Node<'a>, Option<Node<'a>>)> {
+fn inside<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> Option<(&'static str, Node<'a>, Node<'a>, Option<Node<'a>>)> {
     if let Some((test, _, no)) = branches(n) {
         return (test.kind() == N::Let).then_some(("if let", arg(test)?, first(test)?, no));
     }
@@ -119,7 +119,7 @@ fn inside<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>) -> Option<(&'static str, Nod
 }
 
 /// Whether a value is a reference: by its type, or by the `&` in the value of the outer `match`.
-fn borrowed<'a>(body: &Body<'_, '_, 'a>, outer: &Outer<'a>, n: Node<'a>) -> bool {
+fn borrowed<'a>(body: &Body<'_, 'a>, outer: &Outer<'a>, n: Node<'a>) -> bool {
     let given = || {
         let index = body.typed.locals().at(n.range().start).filter(|_| identifier(n))?;
         let name = &body.typed.locals().get(index)?.name;
@@ -133,7 +133,7 @@ fn borrowed<'a>(body: &Body<'_, '_, 'a>, outer: &Outer<'a>, n: Node<'a>) -> bool
 }
 
 /// Whether both bodies for the other values do the same. No body does the same as an empty one.
-fn agree<'a>(body: &Body<'_, '_, 'a>, a: Option<Node<'a>>, b: Option<Node<'a>>) -> bool {
+fn agree<'a>(body: &Body<'_, 'a>, a: Option<Node<'a>>, b: Option<Node<'a>>) -> bool {
     let empty = |n: Node<'_>| matches!(n.kind(), N::Block | N::Aggregate) && n.child_nodes().next().is_none();
     match (a, b) {
         (None, None) => true,
@@ -149,7 +149,7 @@ fn agree<'a>(body: &Body<'_, '_, 'a>, a: Option<Node<'a>>, b: Option<Node<'a>>) 
 }
 
 /// An `if` that is the only expression of its arm.
-fn conditional<'a>(body: &Body<'_, '_, 'a>, outer: &Outer<'a>, out: &mut Output) {
+fn conditional<'a>(body: &Body<'_, 'a>, outer: &Outer<'a>, out: &mut Output) {
     let whole = sole(outer.then);
     let n = unwrapped(whole);
     let Some((test, yes, no)) = branches(n) else { return };

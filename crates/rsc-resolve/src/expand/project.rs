@@ -343,7 +343,7 @@ impl<'s> Project<'s> {
         ns: Ns,
     ) -> Result<Binding, Error> {
         let view = self.view(key).ok_or_else(|| Error::Graph(key.into()))?;
-        let loaded = view.loaded();
+        let loaded = view.loaded(false);
         let (_, tree) = loaded.files.get(file).ok_or(Error::Definition)?;
         if path.kind() != N::Path || !std::ptr::eq(path.source(), tree.source()) {
             return Err(Error::Definition);
@@ -461,7 +461,7 @@ impl Expanded<'_> {
     }
 
     fn interface(&self) -> Interface {
-        let loaded = self.loaded();
+        let loaded = self.loaded(false);
         let model = loaded.model(&self.input, true, Some(self));
         let mut symbols = Vec::with_capacity(model.defs.len());
         for def in &model.defs {

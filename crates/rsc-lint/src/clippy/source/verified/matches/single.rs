@@ -8,15 +8,7 @@ const BOOLEAN: &str = "clippy::match_bool";
 /// The operators that bind less tight than `==`, or as tight.
 const COMPARISONS: [&str; 8] = ["==", "!=", "<", "<=", ">", ">=", "&&", "||"];
 
-/// The enums of the standard library without fields that derive `PartialEq`.
-const FIELDLESS: [&str; 4] = [
-    "cmp::Ordering",
-    "io::ErrorKind",
-    "num::FpCategory",
-    "sync::atomic::Ordering",
-];
-
-pub(super) fn check<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, on: On<'_>, out: &mut Output) {
+pub(super) fn check<'a>(body: &Body<'_, 'a>, m: &Match<'a>, on: On<'_>, out: &mut Output) {
     let [one, two] = m.arms.as_slice() else { return };
     let (Some(pattern), Some(last)) = (one.pattern, two.pattern) else {
         return;
@@ -95,11 +87,8 @@ pub(super) fn check<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, on: On<'_>, out:
     }
     let message = "you seem to be trying to use `match` for an equality check. Consider using `if`";
     let hit = out.add(rule, message, span);
-    let references = match &own {
-        Some(ty) => references::layers(ty),
-        // The function does not have to state the type of a number.
-        None if body.typed.digits(m.scrutinee).is_some() => 0,
-        None => return,
+    let Some(references) = own.as_ref().map(references::layers) else {
+        return;
     };
     // The type of a string literal is a reference.
     let text = matches!(
@@ -127,7 +116,7 @@ pub(super) fn check<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, on: On<'_>, out:
 }
 
 /// `match_bool` on a `match` without a binding.
-fn logic<'a>(body: &Body<'_, '_, 'a>, m: &Match<'a>, [one, two]: [&Arm<'a>; 2], out: &mut Output) {
+fn logic<'a>(body: &Body<'_, 'a>, m: &Match<'a>, [one, two]: [&Arm<'a>; 2], out: &mut Output) {
     let hit = out.add(BOOLEAN, "`match` on a boolean expression", body.span(m.node));
     let Some(yes) = one.pattern.and_then(|p| boolean(src(held(p)))) else {
         return;
@@ -195,41 +184,18 @@ fn literal(pattern: Node<'_>) -> Option<Literal> {
 
 /// Whether `==` can replace a pattern: a literal, or a path of a type that derives `PartialEq`. The type can be the type
 /// of the value or the type of the path. `None` when it is unknown.
-fn compared<'a>(body: &Body<'_, '_, 'a>, own: Option<&Ty>, pattern: Node<'a>) -> Option<bool> {
+fn compared<'a>(body: &Body<'_, 'a>, own: Option<&Ty>, pattern: Node<'a>) -> Option<bool> {
     let path = match shape(pattern) {
         Shape::Literal(p) => return Some(literal(p) != Some(Literal::Float)),
         Shape::Path(path) => path,
         _ => return Some(false),
     };
-    let types = body.typed.types();
-    let equal = |ty: &Ty| variants::implements(types, ty, "cmp::PartialEq");
-    let named = own.map(Ty::peeled).cloned().or_else(|| body.typed.ty(path));
-    let known = match named {
-        Some(Ty::Std("f32" | "f64", _)) => Some(false),
-        Some(Ty::Std("Option" | "Result" | "Poll", parts)) => {
-            parts.iter().map(equal).try_fold(true, |all, part| Some(all && part?))
-        }
-        Some(Ty::Slice(part) | Ty::Array(part, _)) => equal(&part),
-        Some(Ty::Std(name, _)) if rsc_analysis::INTEGERS.contains(&name) || matches!(name, "bool" | "char" | "str") => {
-            Some(true)
-        }
-        Some(ty @ Ty::Local(..)) if types.derived(&ty, "cmp::PartialEq").is_some() => equal(&ty),
-        Some(Ty::Local(..)) => Some(false),
-        _ => None,
-    };
-    known.or_else(|| fieldless(body, path).then_some(true))
-}
-
-/// Whether a path names a variant of an enum of the list [`FIELDLESS`].
-pub(super) fn fieldless<'a>(body: &Body<'_, '_, 'a>, path: Node<'a>) -> bool {
-    let names = defaults::words(path);
-    let Some(rsc_resolve::Named::Foreign(whole)) = body.typed.named(path.range().start, &names, true) else {
-        return false;
-    };
-    let owner = whole
-        .split_once("::")
-        .and_then(|(_, item)| Some(item.rsplit_once("::")?.0));
-    owner.is_some_and(|owner| FIELDLESS.contains(&owner))
+    let ty = own.map(Ty::peeled).cloned().or_else(|| body.typed.ty(path))?;
+    if matches!(ty, Ty::Std(name, _) if rsc_analysis::INTEGERS.contains(&name) || matches!(name, "char" | "str")) {
+        return Some(true);
+    }
+    let holds = |path| body.typed.holds(&ty, path);
+    eager::all([holds("marker::StructuralPartialEq"), holds("cmp::PartialEq")])
 }
 
 /// What the patterns of a `match` cover, as the pinned `PatState` follows it. An enum of a crate can get a new variant, so
@@ -247,7 +213,7 @@ impl Cover {
     }
 
     /// Add a pattern. The answer tells whether the patterns cover each value.
-    fn add<'a>(&mut self, body: &Body<'_, '_, 'a>, pattern: Node<'a>) -> bool {
+    fn add<'a>(&mut self, body: &Body<'_, 'a>, pattern: Node<'a>) -> bool {
         match shape(pattern) {
             Shape::Name(_, _, Some(inner)) | Shape::Reference(inner) => return self.add(body, inner),
             Shape::Or(parts) => return parts.into_iter().any(|p| self.add(body, p)),
@@ -270,7 +236,7 @@ impl Cover {
     }
 
     /// A field without a pattern binds its name.
-    fn product<'a>(&mut self, body: &Body<'_, '_, 'a>, mut parts: impl Iterator<Item = Option<Node<'a>>>) -> bool {
+    fn product<'a>(&mut self, body: &Body<'_, 'a>, mut parts: impl Iterator<Item = Option<Node<'a>>>) -> bool {
         let all = parts.all(|p| p.is_none_or(|p| Self::Open.add(body, p)));
         if all {
             *self = Self::All;
@@ -278,7 +244,7 @@ impl Cover {
         all
     }
 
-    fn constructor<'a>(&mut self, body: &Body<'_, '_, 'a>, path: Node<'a>, parts: Vec<Option<Node<'a>>>) -> bool {
+    fn constructor<'a>(&mut self, body: &Body<'_, 'a>, path: Node<'a>, parts: Vec<Option<Node<'a>>>) -> bool {
         let single = match parts[..] {
             [Some(p)] if src(p) != ".." => Some(p),
             _ => None,
@@ -319,7 +285,7 @@ impl Cover {
 }
 
 /// Whether a path names a constant of a primitive type or a struct without fields.
-fn primitive<'a>(body: &Body<'_, '_, 'a>, path: Node<'a>) -> bool {
+fn primitive<'a>(body: &Body<'_, 'a>, path: Node<'a>) -> bool {
     match body.typed.ty(path) {
         Some(Ty::Std(name, _)) => {
             rsc_analysis::INTEGERS.contains(&name) || matches!(name, "bool" | "char" | "str" | "f32" | "f64")

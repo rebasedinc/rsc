@@ -29,7 +29,7 @@ The new tree keeps the offsets of the file. The file tree stays unchanged.
 
 `SyntaxTree::open` adds the arguments of each standard macro, such as `println!`, `assert!`, `vec!` and `matches!`, to the file tree.
 Its callback denies the name of a macro that the crate defines itself. A format string and the name of a named argument stay tokens.
-`rsc_resolve::Crate::read` opens each tree, so an analysis reads the code in these macros as other code.
+`rsc_resolve` opens each tree, so an analysis reads the code in these macros as other code.
 
 `SyntaxNode::parse_fragments` parses a group without its delimiters. Your callback selects each fragment or token through `Fragments`, as a macro matcher does.
 A fragment with an error leaves the cursor in front of it, so the callback can select another. The result is `None` if the callback stops or leaves a token.
@@ -74,7 +74,7 @@ Keep the source and configuration fixed for one request. Choose the reader by th
 | Reader in `rsc_resolve` | Input and result |
 | --- | --- |
 | `Crate::read` | Supply the root, edition, external names, configuration and file loader. Read modules, imports and visibility. |
-| `expand::Expanded::read` | Add a unit key and cancellation check. Expand local declarative macros and read the resulting crate with `facts()`. |
+| `expand::Expanded::read` | Add a unit key and cancellation check. Expand local declarative macros. Read the resulting crate with `facts()` and the crate as the source writes it with `written()`. |
 | `expand::Project::read` | Supply configured units, dependency aliases, a host and a cancellation check. Use `view` to select a unit. |
 | `written` | Supply the root node of one file and a byte. Read the names that its items and imports bind there, as written. |
 

@@ -21,7 +21,7 @@ fn sliced(ty: Option<&Ty>) -> bool {
     matches!(ty, Some(Ty::Slice(_) | Ty::Array(..) | Ty::Std("Vec", _)))
 }
 
-impl<'a> Body<'_, '_, 'a> {
+impl<'a> Body<'_, 'a> {
     // Whether the type of an expression is one of these standard types, and not a reference to one.
     fn owns(&self, n: Node<'a>, names: &[&str]) -> Option<&'static str> {
         self.standard(n).filter(|name| names.contains(name))
@@ -63,7 +63,7 @@ impl<'a> Body<'_, '_, 'a> {
 }
 
 /// The pinned `into_iter_on_ref`.
-pub(super) fn borrowed<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn borrowed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let Some(mut ty) = body.typed.ty(call.receiver) else {
         return;
     };
@@ -98,7 +98,7 @@ pub(super) fn borrowed<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut O
 }
 
 /// The pinned `iter_count`: `x.iter().count()` on a collection.
-pub(super) fn count<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, iter: &Call<'a>, out: &mut Output) {
+pub(super) fn count<'a>(body: &Body<'_, 'a>, call: &Call<'a>, iter: &Call<'a>, out: &mut Output) {
     let owner = match body.slice(iter.receiver) {
         Some(_) => Some("slice"),
         None => body.owns(iter.receiver, &COUNTED),
@@ -109,6 +109,7 @@ pub(super) fn count<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, iter: &Call<'a
         format!("called `.{}().count()` on a `{owner}`", iter.name),
         body.span(call.node),
     )
+    .proved(body.trusted(iter.receiver, iter.name) && body.trusted(iter.receiver, "len"))
     .replace(MACHINE, format!("{}.len()", src(iter.receiver)));
 }
 
@@ -185,7 +186,7 @@ fn mirrors(a: Node<'_>, b: Node<'_>, pairs: &[(&str, &str)]) -> bool {
 }
 
 /// The pinned `unnecessary_sort_by`: a comparison of two mirrored values, which `sort` or `sort_by_key` states.
-pub(super) fn sorted<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn sorted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let Some(closure) = Closure::of(f).filter(|_| sliced(body.own(call).as_ref())) else {
         return;
     };
@@ -210,12 +211,13 @@ pub(super) fn sorted<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, 
     } else {
         return;
     };
-    let Some(ty) = body.typed.ty(left).filter(certain) else {
+    let Some(ty) = body
+        .typed
+        .ty(left)
+        .filter(|_| body.typed.selects(compare.node, "cmp::Ord::cmp"))
+    else {
         return;
     };
-    if ty.peeled().items().is_some() || matches!(ty.peeled(), Ty::Local(..)) && !body.ordered(ty.peeled()) {
-        return;
-    }
     let suffix = if call.name == "sort_by" { "" } else { "_unstable" };
     let name = symbol(src(unwrapped(left)));
     let single = identifier(unwrapped(left));
@@ -227,7 +229,7 @@ pub(super) fn sorted<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, 
         )
         .edit(body.tail(call), mode, format!("{method}({text})"));
     };
-    if single && named(pattern) == Some(name) && body.ordered(&ty) {
+    if single && named(pattern) == Some(name) && body.typed.holds(&ty, "cmp::Ord") == Some(true) {
         report(format!("sort{suffix}"), String::new(), MACHINE);
         return;
     }
@@ -264,7 +266,7 @@ pub(super) fn sorted<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, 
     );
 }
 
-impl<'a> Body<'_, '_, 'a> {
+impl<'a> Body<'_, 'a> {
     /// The crate that an edit names for an item of `core`.
     pub(super) fn library(&self) -> &'static str {
         if self.exports.no_std() == Some(true) {
@@ -273,29 +275,10 @@ impl<'a> Body<'_, '_, 'a> {
             "std"
         }
     }
-
-    /// Whether a type implements `Ord`.
-    pub(super) fn ordered(&self, ty: &Ty) -> bool {
-        let each = |parts: &[Ty]| parts.iter().all(|p| self.ordered(p));
-        match ty {
-            Ty::Ref(_, inner) | Ty::Slice(inner) | Ty::Array(inner, _) => self.ordered(inner),
-            Ty::Tuple(parts) => each(parts),
-            Ty::Std(
-                "f32" | "f64" | "HashMap" | "HashSet" | "BinaryHeap" | "Iterator" | "Mutex" | "RwLock" | "Ref"
-                | "RefMut" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" | "File" | "Metadata" | "FileType"
-                | "Permissions" | "OpenOptions" | "Command" | "Waker" | "Entry" | "BufReader" | "Lines" | "Stdin"
-                | "MaybeUninit" | "Weak" | "ArcWeak" | "Range" | "RangeInclusive" | "RangeFrom",
-                _,
-            ) => false,
-            Ty::Std(_, parts) => each(parts),
-            Ty::Local(_, _, parts) => self.typed.types().implements(ty, "cmp::Ord") && each(parts),
-            Ty::Param(_) | Ty::Unknown => false,
-        }
-    }
 }
 
 /// The pinned `stable_sort_primitive`.
-pub(super) fn stable<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn stable<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     fn plain(ty: &Ty) -> bool {
         match ty {
             Ty::Ref(_, inner) => matches!(**inner, Ty::Std("str", _)),
@@ -327,7 +310,7 @@ pub(super) fn stable<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Out
 }
 
 /// The pinned `get_first` and `get_last_with_len`.
-pub(super) fn ends<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, index: Node<'a>, out: &mut Output) {
+pub(super) fn ends<'a>(body: &Body<'_, 'a>, call: &Call<'a>, index: Node<'a>, out: &mut Output) {
     let source = src(call.receiver);
     let Some(front) = body
         .typed
@@ -356,30 +339,42 @@ pub(super) fn ends<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, index: Node<'a>
     } else {
         return;
     };
+    // The subtraction panics on an empty sequence.
+    let safe = method == front || body.least(call.receiver) > 0;
     out.add(rule, message, body.span(call.node))
+        .proved(safe && body.trusted(call.receiver, method))
         .replace(MACHINE, format!("{source}.{method}()"));
 }
 
 /// The pinned `iter_next_slice`: `x.iter().next()`.
-pub(super) fn head<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, iter: &Call<'a>, out: &mut Output) {
+pub(super) fn head<'a>(body: &Body<'_, 'a>, call: &Call<'a>, iter: &Call<'a>, out: &mut Output) {
     let mut around = body
         .around(call.node)
         .take_while(|p| !matches!(p.kind(), N::Statement | N::Block | N::Item));
     if around.any(|p| word(p, "for")) {
         return;
     }
-    let method = if iter.name == "iter_mut" { "first_mut" } else { "first" };
+    let (method, get) = match iter.name {
+        "iter_mut" => ("first_mut", "get_mut"),
+        _ => ("first", "get"),
+    };
     let source = unwrapped(iter.receiver);
-    let (place, text) = if body.slice(source).is_some() {
+    let mut correction = None;
+    let (place, safe, text) = if body.slice(source).is_some() {
         let index = arg(source).filter(|r| src(source).ends_with(']') && r.kind() == N::Range);
         let start = index.filter(|r| src(*r).ends_with("..")).and_then(first);
         let start = start.and_then(|n| body.number(n));
         let (Some(start), Some(value)) = (start, first(source)) else {
             return;
         };
+        // An index after the end panics.
+        let safe = start <= body.least(value) && body.trusted(value, get);
         let value = src(value);
+        // The driver proposes a shared borrow for each index.
+        correction = (safe && start > 0 && get != "get").then(|| format!("{value}.{get}({start})"));
         (
             "a Slice without end index",
+            safe,
             if start == 0 {
                 format!("{value}.{method}()")
             } else {
@@ -392,19 +387,24 @@ pub(super) fn head<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, iter: &Call<'a>
             Some(ty) if matches!(ty.peeled(), Ty::Array(..)) => {}
             _ => return,
         }
-        ("an array", format!("{}.{method}()", src(iter.receiver)))
+        (
+            "an array",
+            body.trusted(iter.receiver, method),
+            format!("{}.{method}()", src(iter.receiver)),
+        )
     };
-    out.add(
+    let hit = out.add(
         "clippy::iter_next_slice",
         format!("using `.{}.next()` on {place}", iter.name),
         body.span(call.node),
-    )
-    .replace(MACHINE, text);
+    );
+    hit.finding.correction = correction;
+    hit.proved(safe).replace(MACHINE, text);
 }
 
 /// The pinned `iter_nth` and `iter_nth_zero`.
 pub(super) fn nth<'a>(
-    body: &Body<'_, '_, 'a>,
+    body: &Body<'_, 'a>,
     call: &Call<'a>,
     iter: Option<&Call<'a>>,
     index: Node<'a>,
@@ -423,6 +423,7 @@ pub(super) fn nth<'a>(
                 format!("called `.{}().nth()` on a {owner}", iter.name),
                 body.span(call.node),
             )
+            .proved(body.trusted(iter.receiver, iter.name) && body.trusted(iter.receiver, method))
             .edit(iter.member.start..call.member.end, MACHINE, method);
             return;
         }
@@ -431,19 +432,20 @@ pub(super) fn nth<'a>(
         .exports
         .item(body.function)
         .is_some_and(|i| i.owner == rsc_resolve::Owner::Module);
-    if free && body.counted(index) == Some(0) && body.iterates(call.receiver, "nth") {
+    if free && body.counted(index) == Some(0) && body.iterates(call) {
         out.add(
             "clippy::iter_nth_zero",
             "called `.nth(0)` on a `std::iter::Iterator`, when `.next()` is equivalent",
             body.span(call.node),
         )
+        .proved(body.lent(call.receiver))
         .replace(MACHINE, format!("{}.next()", src(call.receiver)));
     }
 }
 
 /// The pinned `iter_out_of_bounds` and `iter_skip_zero`: `skip` or `take` with more items than the iterator has.
-pub(super) fn beyond<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, n: Node<'a>, out: &mut Output) {
-    if !body.iterates(call.receiver, call.name) {
+pub(super) fn beyond<'a>(body: &Body<'_, 'a>, call: &Call<'a>, n: Node<'a>, out: &mut Output) {
+    if !body.iterates(call) {
         return;
     }
     if call.name == "skip" && body.counted(n) == Some(0) {
@@ -468,7 +470,7 @@ pub(super) fn beyond<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, n: Node<'a>, 
     }
 }
 
-impl<'a> Body<'_, '_, 'a> {
+impl<'a> Body<'_, 'a> {
     // The number of items of an iterator over an array or a `vec!`, of `empty()` or of `once(x)`.
     fn length(&self, iterator: Node<'a>) -> Option<u128> {
         let source = self.initial(iterator);
@@ -508,40 +510,58 @@ impl<'a> Body<'_, '_, 'a> {
         }
     }
 
-    /// Whether an expression names a local that no `mut` declares.
-    pub(super) fn fixed(&self, n: Node<'a>) -> bool {
-        let n = unwrapped(n);
-        let locals = self.typed.locals();
-        let local = locals.at(n.range().start).and_then(|i| locals.get(i));
-        local.filter(|_| identifier(n)).is_some_and(|l| {
-            !slice(n, self.function.range().start..l.name.start)
-                .trim_end()
-                .ends_with("mut")
-        })
+    /// The fewest elements of an array or a slice. A return on the empty path proves one element of a local that keeps
+    /// its length.
+    fn least(&self, n: Node<'a>) -> u128 {
+        let Some(ty) = self.typed.ty(n) else { return 0 };
+        if let Ty::Array(_, length) = ty.peeled() {
+            return length.unwrap_or(0);
+        }
+        let local = self.fixed(n);
+        let kept = local.is_some() && !matches!(&ty, Ty::Ref(true, inner) if !matches!(**inner, Ty::Slice(_)));
+        let guards = |statement: Node<'a>| {
+            branches(one(statement).unwrap_or(statement)).is_some_and(|(test, then, _)| {
+                Call::any(test).is_some_and(|c| {
+                    c.name == "is_empty" && self.fixed(c.receiver) == local && self.trusted(c.receiver, c.name)
+                }) && first(then).is_some_and(|s| src(s).starts_with("return"))
+            })
+        };
+        let before = |block: Node<'a>| {
+            let mut statements = block.child_nodes().take_while(|s| s.range().end <= n.range().start);
+            statements.any(guards)
+        };
+        let mut around = self.around(n).filter(|b| b.kind() == N::Block);
+        u128::from(kept && around.any(before))
+    }
+
+    /// The declaration without `mut` of the local that an expression names.
+    fn fixed(&self, n: Node<'a>) -> Option<Span> {
+        self.immutable(n).filter(|_| identifier(unwrapped(n)))
     }
 }
 
 /// The pinned `iter_skip_next`.
-pub(super) fn skipped<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, skip: &Call<'a>, out: &mut Output) {
-    let ([count], true) = (&skip.args[..], body.iterates(skip.receiver, "skip")) else {
+pub(super) fn skipped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, skip: &Call<'a>, out: &mut Output) {
+    let ([count], true) = (&skip.args[..], body.iterates(skip)) else {
         return;
     };
-    let mode = if body.fixed(skip.receiver) {
-        UNSPECIFIED
-    } else {
-        MACHINE
-    };
-    out.add(
+    let binding = body.fixed(skip.receiver);
+    let mode = if binding.is_some() { UNSPECIFIED } else { MACHINE };
+    let hit = out.add(
         "clippy::iter_skip_next",
         "called `skip(..).next()` on an iterator",
         body.span(skip.receiver).end..body.span(call.node).end,
-    )
-    .replace(mode, format!(".nth({})", src(*count)));
+    );
+    let name = src(unwrapped(skip.receiver));
+    let note = |at| (at, format!("for this change `{name}` has to be mutable").into());
+    hit.finding.related = binding.map(note);
+    hit.proved(body.lent(skip.receiver))
+        .replace(mode, format!(".nth({})", src(*count)));
 }
 
 /// The pinned `iterator_step_by_zero`.
-pub(super) fn stepped<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, step: Node<'a>, out: &mut Output) {
-    if body.typed.value(step) == Some(0) && body.iterates(call.receiver, "step_by") {
+pub(super) fn stepped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, step: Node<'a>, out: &mut Output) {
+    if body.typed.value(step) == Some(0) && body.iterates(call) {
         out.add(
             "clippy::iterator_step_by_zero",
             "`Iterator::step_by(0)` will panic at runtime",
@@ -551,7 +571,7 @@ pub(super) fn stepped<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, step: Node<'
 }
 
 /// The pinned `manual_contains`: `x.iter().any(|p| *p == value)`.
-pub(super) fn contains<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, iter: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn contains<'a>(body: &Body<'_, 'a>, call: &Call<'a>, iter: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let Some(closure) = Closure::of(f).filter(|_| iter.args.is_empty()) else {
         return;
     };
@@ -589,14 +609,7 @@ pub(super) fn contains<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, iter: &Call
     let Some(item) = body.sliced(list).filter(|_| sliced(body.own(iter).as_ref())) else {
         return;
     };
-    // `==` takes two integers of the same type, so the other side gives the type of a literal.
-    let integer = |ty: Option<&Ty>, literal: bool| match ty {
-        Some(Ty::Std(name, _)) => integer_type(name),
-        ty => literal && ty.is_none_or(|t| *t == Ty::Unknown),
-    };
-    let same = certain(&item) && Some(&item) == own.as_ref()
-        || integer(Some(&item), body.typed.literals(list)) && integer(own.as_ref(), body.typed.digits(value).is_some());
-    if same {
+    if certain(&item) && Some(item) == own {
         out.add(
             "clippy::manual_contains",
             "using `contains()` instead of `iter().any()` is more efficient",
@@ -607,7 +620,7 @@ pub(super) fn contains<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, iter: &Call
 }
 
 /// The pinned `unnecessary_as_slice`: a view of a `Vec` before a method that the `Vec` has.
-pub(super) fn viewed<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn viewed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let Some(next) = body
         .next(call.node)
         .filter(|c| !matches!(c.name, "as_ptr" | "as_mut_ptr"))
@@ -632,7 +645,7 @@ pub(super) fn viewed<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Out
 }
 
 /// The pinned `manual_clear` and `vec_resize_to_zero`.
-pub(super) fn cleared<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn cleared<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let (rule, message, mode) = match (body.own(call), &call.args[..]) {
         (Some(Ty::Std("Vec" | "VecDeque" | "OsString" | "String", _)), [length])
             if call.name == "truncate" && body.number(*length) == Some(0) =>
@@ -651,7 +664,7 @@ pub(super) fn cleared<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Ou
 }
 
 /// The pinned `drain_collect`: `x.drain(..).collect()` to a collection of the same type.
-pub(super) fn drained<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, drain: &Call<'a>, out: &mut Output) {
+pub(super) fn drained<'a>(body: &Body<'_, 'a>, call: &Call<'a>, drain: &Call<'a>, out: &mut Output) {
     const TYPES: [&str; 6] = ["String", "HashMap", "HashSet", "BinaryHeap", "Vec", "VecDeque"];
     let Some(ty) = body.typed.ty(drain.receiver) else {
         return;
@@ -687,7 +700,7 @@ pub(super) fn drained<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, drain: &Call
 }
 
 /// The pinned `extend_with_drain`: `x.extend(y.drain(..))`.
-pub(super) fn appended<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, value: Node<'a>, out: &mut Output) {
+pub(super) fn appended<'a>(body: &Body<'_, 'a>, call: &Call<'a>, value: Node<'a>, out: &mut Output) {
     let Some(drain) = Call::any(value).filter(|c| c.name == "drain") else {
         return;
     };
@@ -716,7 +729,7 @@ pub(super) fn appended<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, value: Node
 }
 
 /// The pinned `clear_with_drain` for a statement, and `iter_with_drain` for another place.
-pub(super) fn emptied<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn emptied<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let statement = body
         .around(call.node)
         .next()
@@ -746,7 +759,7 @@ pub(super) fn emptied<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Ou
 }
 
 /// The pinned `chunks_exact_to_as_chunks`: chunks of a constant size.
-pub(super) fn chunks<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, size: Node<'a>, out: &mut Output) {
+pub(super) fn chunks<'a>(body: &Body<'_, 'a>, call: &Call<'a>, size: Node<'a>, out: &mut Output) {
     let constant = |n| body.typed.value(n).is_some() || body.typed.constant(n) || body.typed.parameter(n);
     // The size of a type without a parameter.
     let measured = |n: Node<'a>| {
@@ -778,7 +791,7 @@ pub(super) fn chunks<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, size: Node<'a
         Some(format!("{chunked}::<{text}>().0"))
     } else {
         let next = body.next(call.node).filter(|next| !next.name.ends_with("remainder"));
-        let next = next.filter(|next| body.iterates(call.node, next.name));
+        let next = next.filter(|next| body.iterates(next));
         next.map(|_| format!("{chunked}::<{text}>().0.{iter}()"))
     };
     let hit = out.add(
@@ -792,7 +805,7 @@ pub(super) fn chunks<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, size: Node<'a
 }
 
 /// The pinned `get_unwrap`: `x.get(i).unwrap()`.
-pub(super) fn indexed<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, get: &Call<'a>, index: Node<'a>, out: &mut Output) {
+pub(super) fn indexed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, get: &Call<'a>, index: Node<'a>, out: &mut Output) {
     let exclusive = get.name == "get_mut";
     let owner = match body.slice(get.receiver) {
         Some(_) => "slice",

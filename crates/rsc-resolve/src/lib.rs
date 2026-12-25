@@ -58,7 +58,7 @@ impl Effective {
 pub struct Input<'i> {
     /// The edition of the crate.
     pub edition: Edition,
-    /// The names of the external crates as the code writes them. `std`, `core` and `alloc` always count.
+    /// The names of the external crates as the code writes them. The names of the library, such as `core`, always count.
     pub crates: &'i [&'i str],
     /// Decides one `cfg` option, a name with an optional value. `None` means that the host cannot decide it.
     pub cfg: &'i dyn Fn(&str, Option<&str>) -> Option<bool>,
@@ -117,27 +117,34 @@ pub enum Named {
     Glob(bool),
 }
 
-/// The type and value names of one scope after the imports. A name with `None` names what the facts cannot state.
+/// What a name names, or `None` when the facts cannot state it, and whether each crate can use the name.
+pub(crate) type Binding = (Option<Named>, bool);
+
+/// The type and value names of one scope after the imports.
 #[derive(Debug, Default)]
 pub(crate) struct Names {
     pub(crate) parent: Option<usize>,
     /// A block of a body. A name that it lacks can come from the scope around it.
     pub(crate) block: bool,
-    /// The path of each glob import of another crate. Such an import can bind any name here.
-    pub(crate) open: Vec<Box<str>>,
-    pub(crate) types: BTreeMap<Box<str>, Option<Named>>,
-    pub(crate) values: BTreeMap<Box<str>, Option<Named>>,
+    /// The path of each glob import of another crate, and whether each crate can use its names here. Such an import can
+    /// bind any name.
+    pub(crate) open: Vec<(Box<str>, bool)>,
+    /// The traits that `use Trait as _` brings into scope.
+    pub(crate) hidden: Vec<Named>,
+    pub(crate) types: BTreeMap<Box<str>, Binding>,
+    pub(crate) values: BTreeMap<Box<str>, Binding>,
 }
 
 impl Names {
     // An import of another crate binds its name in the type table alone, because its namespace is unknown.
     fn get(&self, name: &str, value: bool) -> Option<&Option<Named>> {
-        let foreign = || self.types.get(name).filter(|n| matches!(n, Some(Named::Foreign(_))));
-        if value {
+        let foreign = || self.types.get(name).filter(|n| matches!(n.0, Some(Named::Foreign(_))));
+        let found = if value {
             self.values.get(name).or_else(foreign)
         } else {
             self.types.get(name)
-        }
+        };
+        found.map(|n| &n.0)
     }
 }
 
@@ -156,8 +163,8 @@ pub struct Crate<'s> {
     files: Vec<(String, SyntaxTree<'s>)>,
     parents: Vec<Option<usize>>,
     items: BTreeMap<(usize, usize), Item>,
-    /// The key of the `mod` item of each module.
-    modules: BTreeMap<usize, (usize, usize)>,
+    /// The name of each module below the root, and the key of its `mod` item.
+    modules: BTreeMap<usize, (Box<str>, (usize, usize))>,
     /// The file and the item start of the `mod` item or macro call that adds each tree. The root has none.
     declared: Vec<Option<(usize, usize)>>,
     /// The code of each file whose `cfg` is false or undecided.
@@ -312,9 +319,14 @@ impl<'s> Crate<'s> {
     /// A path is relative to the base of the loader and uses `/` between components.
     /// Each tree holds the arguments of the standard macros ([`SyntaxTree::open`]).
     pub fn read(root: &str, input: &Input<'_>, load: &mut dyn FnMut(&str) -> Option<&'s [u8]>) -> Self {
-        let mut loaded = Loaded::read(root, input, true, |path| {
+        let loaded = Loaded::read(root, input, true, |path| {
             Ok(load(path).map(|bytes| parse(bytes, input.edition)))
         });
+        Self::from_loaded(loaded, input, None)
+    }
+
+    /// The facts of the loaded files, whose trees get the arguments of the standard macros.
+    fn from_loaded(mut loaded: Loaded<'s>, input: &Input<'_>, view: Option<&'s expand::Expanded<'s>>) -> Self {
         // A macro of the crate can read other input than the standard macro with its name.
         let own: BTreeSet<Vec<u8>> = loaded
             .files
@@ -327,10 +339,6 @@ impl<'s> Crate<'s> {
             .into_iter()
             .map(|(path, tree)| (path, open(tree)))
             .collect();
-        Self::from_loaded(loaded, input, None)
-    }
-
-    fn from_loaded(loaded: Loaded<'s>, input: &Input<'_>, view: Option<&'s expand::Expanded<'s>>) -> Self {
         let (parents, items, modules, incomplete, (features, library, crates), (names, resolving, opened)) = {
             let mut model = loaded.model(input, false, view);
             let (lower, done) = levels::compute(&model, false);
@@ -348,7 +356,14 @@ impl<'s> Crate<'s> {
                 .iter()
                 .skip(1)
                 .filter_map(|def| match def.kind {
-                    collect::DefKind::Mod(s) => Some((s, (def.file, def.node.range().start))),
+                    collect::DefKind::Mod(s) => {
+                        let name = collect::direct(def.node)
+                            .into_iter()
+                            .skip_while(|t| t.0 != "mod")
+                            .nth(1)?
+                            .0;
+                        Some((s, (name.into(), (def.file, def.node.range().start))))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -473,7 +488,7 @@ impl<'s> Crate<'s> {
                             break Some(bound);
                         }
                         if !names.open.is_empty() {
-                            open = Some(open.unwrap_or(true) && names.open.iter().all(|path| standard(path)));
+                            open = Some(open.unwrap_or(true) && names.open.iter().all(|path| standard(&path.0)));
                         }
                         match names.parent.filter(|_| names.block) {
                             Some(parent) => at = parent,
@@ -507,13 +522,19 @@ impl<'s> Crate<'s> {
         foreign.map(Named::Foreign).or(found)
     }
 
+    // The scope of a definition, and each scope around it whose names it also sees.
+    fn around(&self, file: usize, start: usize) -> impl Iterator<Item = &Names> {
+        let scope = self.scope(file, start).and_then(|s| self.names.get(s));
+        // A parent has a smaller index than its scope, so the walk ends.
+        let above = |names: &&Names| self.names.get(names.parent.filter(|_| names.block)?);
+        std::iter::successors(scope, above)
+    }
+
     /// The path of each glob import of another crate that can bind a name where the definition at `start` of file
     /// `file` writes it, such as `std::collections`.
     pub fn globs(&self, file: usize, start: usize) -> impl Iterator<Item = &str> {
-        let scope = self.resolving.get(&(file, start)).and_then(|s| self.names.get(*s));
-        // A parent has a smaller index than its scope, so the walk ends.
-        let above = |names: &&Names| self.names.get(names.parent.filter(|_| names.block)?);
-        std::iter::successors(scope, above).flat_map(|names| names.open.iter().map(|path| &**path))
+        self.around(file, start)
+            .flat_map(|names| names.open.iter().map(|path| &*path.0))
     }
 
     /// Each tree of the crate with the path of its file. Index 0 is the crate root.
@@ -522,14 +543,54 @@ impl<'s> Crate<'s> {
         self.files.iter().map(|(path, tree)| (path.as_str(), tree))
     }
 
+    /// The scope that resolves the paths of the definition at `start` of file `file`. Definitions with one scope see
+    /// the same names. Code without facts has none.
+    pub fn scope(&self, file: usize, start: usize) -> Option<usize> {
+        self.resolving.get(&(file, start)).copied()
+    }
+
+    /// The types and the traits that the scopes around the definition at `start` of file `file` name, also the traits
+    /// of `use Trait as _`.
+    pub fn visible(&self, file: usize, start: usize) -> impl Iterator<Item = &Named> {
+        self.around(file, start)
+            .flat_map(|names| names.types.values().filter_map(|n| n.0.as_ref()).chain(&names.hidden))
+    }
+
+    /// The types and the values of a module that each crate can use, with what they name. The name `*` has a module of
+    /// another crate, whose public names belong to this module too.
+    pub fn exports(&self, module: usize) -> impl Iterator<Item = (&str, Named)> {
+        self.names.get(module).into_iter().flat_map(|names| {
+            let own = names.types.iter().chain(&names.values).filter(|(_, n)| n.1);
+            let open = names.open.iter().filter(|n| n.1);
+            own.filter_map(|(name, n)| Some((&**name, n.0.clone()?)))
+                .chain(open.map(|n| ("*", Named::Foreign(n.0.clone().into()))))
+        })
+    }
+
+    /// Each module below the root with its name. A parent comes first.
+    pub fn modules(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.modules.iter().map(|(module, (name, _))| (*module, &**name))
+    }
+
+    /// The module that the `mod` item at `start` of file `file` declares.
+    pub fn module_at(&self, file: usize, start: usize) -> Option<usize> {
+        let scope = self.opened.get(&(file, start))?;
+        self.modules.contains_key(scope).then_some(*scope)
+    }
+
     /// The facts of an item, member, field or variant node in the file with this index. Inactive code has none.
     pub fn item(&self, file: usize, node: SyntaxNode<'_>) -> Option<Item> {
-        self.items.get(&(file, node.range().start)).copied()
+        self.item_at(file, node.range().start)
+    }
+
+    /// The facts of the item, member, field or variant that starts at a byte of the file with this index.
+    pub fn item_at(&self, file: usize, start: usize) -> Option<Item> {
+        self.items.get(&(file, start)).copied()
     }
 
     /// The facts of the `mod` item that declares a module. The crate root has none.
     pub fn module(&self, module: usize) -> Option<Item> {
-        self.modules.get(&module).and_then(|key| self.items.get(key)).copied()
+        self.items.get(&self.modules.get(&module)?.1).copied()
     }
 
     /// The file index and the item start of the `mod` item or macro call that adds the tree with this index.

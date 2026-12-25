@@ -15,7 +15,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 let own = holder(f, n.range().start).unwrap_or(f);
                 let typed = types.of(own);
                 if let (Some(p), Some(v)) = (first(n), arg(n)) {
-                    for_loop(f, n, (p, v), body, typed, exports, out);
+                    for_loop(f, n, (p, v), body, typed, out);
                 }
                 // The pinned driver tries the copy first, and a copy ends the rules on the index.
                 if let Some(typed) = typed
@@ -25,7 +25,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 }
             } else if word(n, "while") {
                 if let Some(test) = first(n).and_then(one) {
-                    while_loop((root, f, n), test, body, exports, out);
+                    let typed = types.of(holder(f, n.range().start).unwrap_or(f));
+                    while_loop((f, n), test, body, typed, out);
                 }
             } else if word(n, "loop") {
                 let whole = looped(f, n).0;
@@ -80,37 +81,15 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     }
 }
 
-// Whether a value is an iterator, by its type, by a trait that the type states or by the standard method that gives it.
-// `dbg!` gives its argument.
-fn iterates(n: Node<'_>, typed: Option<&Typed<'_, '_>>, exports: Exports<'_>) -> bool {
-    let named = |path: &String| {
-        let name = path
-            .strip_prefix("std::iter::")
-            .or_else(|| path.strip_prefix("core::iter::"));
-        matches!(name, Some("Iterator" | "DoubleEndedIterator" | "ExactSizeIterator"))
-    };
-    match typed.and_then(|t| t.ty(n)) {
-        Some(ty @ Ty::Local(..)) => exports.types.is_some_and(|t| t.implements(&ty, "iter::Iterator")),
-        Some(ty) if ty.items().is_some() => true,
-        _ if typed.is_some_and(|t| t.traits(n).iter().any(named)) => true,
-        Some(_) => false,
-        None if called(n) == Some("dbg") => {
-            let value = child(n, N::TokenTree).and_then(one);
-            value.is_some_and(|v| iterates(v, typed, exports))
-        }
-        None => method_name(n).is_some_and(sequence),
-    }
-}
-
 fn for_loop(
     f: Node<'_>,
     n: Node<'_>,
     (p, v): (Node<'_>, Node<'_>),
     body: Node<'_>,
-    typed: Option<&Typed<'_, '_>>,
-    exports: Exports<'_>,
+    typed: Option<&Typed<'_>>,
     out: &mut Output,
 ) {
+    let selects = |name: &str| typed.is_some_and(|t| t.selects(bare(v), &format!("iter::Iterator::{name}")));
     let header = n.range().start..v.range().end;
     let (key, x) = (src(p), src(v));
     if let Some(last) = body.child_nodes().last() {
@@ -176,16 +155,14 @@ fn for_loop(
                 .replace(MACHINE, src(base).to_owned());
             }
         }
-        Some("next") if v.method_receiver().is_some_and(|r| iterates(r, typed, exports)) => {
+        Some("next") if selects("next") => {
             out.add(
                 "clippy::iter_next_loop",
                 "you are iterating over `Iterator::next()` which is an Option; this will compile but is probably not what you want",
                 v.range(),
             );
         }
-        Some("enumerate") if v.method_receiver().is_some_and(|r| iterates(r, typed, exports)) => {
-            enumerate(p, v, body, out)
-        }
+        Some("enumerate") if selects("enumerate") => enumerate(p, v, body, out),
         _ => {}
     }
     // The pinned driver needs a reference to a `HashMap` or a `BTreeMap`. The pattern `(_, v)` keeps the values.
@@ -278,7 +255,7 @@ fn find(
     n: Node<'_>,
     (p, v): (Node<'_>, Node<'_>),
     body: Node<'_>,
-    typed: Option<&Typed<'_, '_>>,
+    typed: Option<&Typed<'_>>,
     out: &mut Output,
 ) {
     let mut only = body;
@@ -479,69 +456,6 @@ fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>
     }
 }
 
-// The pinned rule needs `Iterator::next`. The syntax shows it for a stated `impl` or `dyn` iterator or a standard
-// iterator type, or for a local whose value ends in a standard method that returns one. A type with an inherent `next`
-// gets no finding (aho-corasick, git2, html5ever).
-fn iterator(d: &rsc_analysis::Declared<'_>, it: Node<'_>) -> bool {
-    if let Some(rsc_analysis::Type::Stated(t)) = d.ty(it) {
-        let t = target(t).map_or(t, |(r, _)| r);
-        let path = t.split('<').next().unwrap_or(t).trim();
-        let bound = t
-            .strip_prefix("impl ")
-            .or_else(|| t.strip_prefix("dyn "))
-            .map(str::trim_start);
-        return bound.is_some_and(|b| {
-            ["Iterator", "DoubleEndedIterator", "ExactSizeIterator"]
-                .iter()
-                .any(|i| b.starts_with(i))
-        }) || matches!(
-            path.rsplit("::").next(),
-            Some(
-                "Iter"
-                    | "IterMut"
-                    | "IntoIter"
-                    | "Chars"
-                    | "CharIndices"
-                    | "Bytes"
-                    | "Lines"
-                    | "SplitWhitespace"
-                    | "Peekable"
-                    | "Enumerate"
-                    | "Rev"
-                    | "Drain"
-                    | "Keys"
-                    | "Values"
-            )
-        );
-    }
-    let locals = d.locals();
-    !locals.partial()
-        && locals
-            .at(it.range().start)
-            .and_then(|i| d.node(locals.get(i)?.value.as_ref()?))
-            .and_then(rsc_analysis::method_name)
-            .is_some_and(sequence)
-}
-
-// A standard method whose result is an iterator.
-fn sequence(name: &str) -> bool {
-    matches!(
-        name,
-        "iter"
-            | "iter_mut"
-            | "into_iter"
-            | "chars"
-            | "char_indices"
-            | "bytes"
-            | "lines"
-            | "split_whitespace"
-            | "peekable"
-            | "enumerate"
-            | "rev"
-            | "drain"
-    )
-}
-
 // A binding, `_`, or a tuple or a reference of them always matches (sysinfo: `Some(Ok(line))`).
 fn irrefutable(p: Node<'_>) -> bool {
     p.tokens().all(|(k, r)| match k {
@@ -556,28 +470,28 @@ fn irrefutable(p: Node<'_>) -> bool {
 }
 
 fn while_loop<'a>(
-    (root, f, n): (Node<'a>, Node<'a>, Node<'a>),
+    (f, n): (Node<'a>, Node<'a>),
     test: Node<'a>,
     body: Node<'a>,
-    exports: Exports<'_>,
+    typed: Option<&Typed<'_>>,
     out: &mut Output,
 ) {
     let header = n.range().start..test.range().end;
     if test.kind() == N::Let
         && let (Some(p), Some(next)) = (first(test), arg(test))
         && let Some(it) = method(next, "next")
-        // `Iterator::next` takes no argument. The pinned rule needs a local or a field as the iterator.
-        && src(next).ends_with("()")
+        && let Some(typed) = typed.filter(|t| t.selects(bare(next), "iter::Iterator::next"))
+        // The pinned rule needs a local or a field as the iterator.
         && place(it)
         && first(p).map(src) == Some("Some")
         && let Some(v) = arg(p)
         && irrefutable(v)
-        // A body that uses the iterator cannot stand in a `for` loop, which holds the iterator.
-        && it
-            .tokens()
-            .next()
-            .is_some_and(|(_, r)| occurrences(body, slice(it, r)).next().is_none())
-        && iterator(&exports.declared(root, f), it)
+        && let Some((_, head)) = it.tokens().next()
+        && let key = slice(it, head)
+        // A body that uses the iterator cannot stand in a `for` loop, which holds the iterator. A macro of the function
+        // can use it there too.
+        && let macros = nodes(f, N::Item).filter(|i| name(*i) == Some("macro_rules"))
+        && macros.chain([body]).all(|n| occurrences(n, key).next().is_none())
     {
         let hit = out.add(
             "clippy::while_let_on_iterator",
@@ -586,11 +500,10 @@ fn while_loop<'a>(
         );
         // Clippy borrows an iterator that is a field, that has a `&mut` type or that the function uses after
         // the loop. Inside another loop that use depends on the flow, so the edit stays withheld there.
-        let key = it.tokens().next().map_or("", |(_, r)| slice(it, r));
         let outer = ancestors(f, n).into_iter().any(|a| closure(a) || looping(a));
         if !outer {
             let later = occurrences(f, key).any(|r| r.start >= n.range().end);
-            let borrowed = later || !identifier(it) || ty(f, key).is_some_and(|t| t.starts_with("&mut"));
+            let borrowed = later || !identifier(it) || matches!(typed.ty(it), Some(Ty::Ref(true, _)));
             let by_ref = if borrowed { ".by_ref()" } else { "" };
             hit.replace(MACHINE, format!("for {} in {}{by_ref}", src(v), src(it)));
         }

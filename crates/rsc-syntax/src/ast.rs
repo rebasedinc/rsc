@@ -341,8 +341,8 @@ pub struct Node {
     pub b: u32,
 }
 
-/// The tree of one file with the arguments of its macro calls.
-#[derive(Debug)]
+/// The tree of one file with the arguments of its macro calls. The default one has no node.
+#[derive(Debug, Default)]
 pub struct Ast<'a> {
     /// The source.
     pub src: &'a [u8],
@@ -516,17 +516,7 @@ impl<'a> Ast<'a> {
     pub fn new(tree: &SyntaxTree<'a>) -> Option<Self> {
         let mut ast = Self {
             src: tree.source(),
-            root: NONE,
-            nodes: Vec::new(),
-            items: Vec::new(),
-            ids: Vec::new(),
-            attrs: Vec::new(),
-            comments: Vec::new(),
-            quoted_marks: false,
-            depth: 0,
-            too_deep: false,
-            has_long_list: false,
-            left: None,
+            ..Self::default()
         };
         let node = tree.root();
         for (kind, r) in node.tokens() {
@@ -1384,6 +1374,21 @@ impl<'a> Ast<'a> {
                         self.push(K::For, (lo, hi), &[pat, iter, body], 0, 0, flags)
                     }
                     b"match" => self.match_(n, &els),
+                    b"k#format_args" | b"k#format_args_nl" => {
+                        let (end, mut kids) = (*b, Kids::new());
+                        for (i, e) in els.iter().enumerate() {
+                            let El::N(x) = e else { continue };
+                            let parts = self.els(*x);
+                            kids.push(match &parts[..] {
+                                [El::T(_, a, b), _, ..] if x.kind() == NodeKind::Field => {
+                                    let value = self.unit(&parts, &mut 2);
+                                    self.push(K::FieldInit, x.span(), &[value], *a, *b, 0)
+                                }
+                                _ => self.unit(&els, &mut { i }),
+                            });
+                        }
+                        self.push(K::Mac, (lo, hi), &kids, end, end, PARSED)
+                    }
                     b"return" | b"yield" | b"become" => {
                         let x = if els.len() > 1 { self.unit(&els, &mut 1) } else { NONE };
                         let kind = match word {

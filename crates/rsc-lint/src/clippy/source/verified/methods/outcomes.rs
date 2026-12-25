@@ -17,7 +17,7 @@ fn kind(ty: &Ty) -> Option<(&'static str, &'static str)> {
 }
 
 /// A closure or a path that tests a value, or the opposite test.
-fn test(body: &Body<'_, '_, '_>, f: Node<'_>, opposite: bool) -> Option<String> {
+fn test(body: &Body<'_, '_>, f: Node<'_>, opposite: bool) -> Option<String> {
     let f = unwrapped(f);
     if f.kind() == N::Path {
         return Some(if opposite {
@@ -32,7 +32,7 @@ fn test(body: &Body<'_, '_, '_>, f: Node<'_>, opposite: bool) -> Option<String> 
 }
 
 /// The pinned `unwrap_used` and `expect_used`: a call `n` of the method `name` on `value`.
-pub(super) fn used<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, name: &str, value: Node<'a>, out: &mut Output) {
+pub(super) fn used<'a>(body: &Body<'_, 'a>, n: Node<'a>, name: &str, value: Node<'a>, out: &mut Output) {
     let Some(ty) = body.typed.ty(value) else { return };
     let error = name.ends_with("_err");
     let rule = if name.starts_with("unwrap") {
@@ -77,7 +77,7 @@ pub(super) fn used<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, name: &str, value: 
 /// The pinned `map_unwrap_or`, and the form of `manual_is_variant_and` with `unwrap_or_default`: a default value after
 /// `map`. Gives whether the call gets a report.
 pub(super) fn defaulted<'a>(
-    body: &Body<'_, '_, 'a>,
+    body: &Body<'_, 'a>,
     call: &Call<'a>,
     map: &Call<'a>,
     f: Node<'a>,
@@ -161,7 +161,7 @@ pub(super) fn defaulted<'a>(
 }
 
 /// The form of the pinned `manual_is_variant_and` with a comparison: `x.map(f) == Some(true)`.
-pub(super) fn compared<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn compared<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
     let Some([a, o, b]) = binary(n) else { return };
     for (value, mapped) in [(a, b), (b, a)] {
         let (Some(found), Some(map)) = (body.constructed(value), Call::of(mapped)) else {
@@ -200,7 +200,7 @@ pub(super) fn compared<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Outpu
 }
 
 /// The form of the pinned `manual_is_variant_and` with two tests: `x.is_none() || x.is_some_and(f)`.
-pub(super) fn either<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn either<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
     let Some([a, _, b]) = binary(n).filter(|_| body.minor >= 82) else {
         return;
     };
@@ -226,7 +226,7 @@ pub(super) fn either<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output)
 }
 
 /// The forms of the pinned `manual_is_variant_and` with a filter: `x.filter(f).is_some()`.
-pub(super) fn filtered<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, filter: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn filtered<'a>(body: &Body<'_, 'a>, call: &Call<'a>, filter: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let some = call.name == "is_some";
     let option = matches!(
         body.typed.ty(filter.receiver).as_ref().map(Ty::peeled),
@@ -245,7 +245,7 @@ pub(super) fn filtered<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, filter: &Ca
 }
 
 /// The form of the pinned `manual_is_variant_and` with `ok`: `x.ok().is_some_and(f)`.
-pub(super) fn converted<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, ok: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn converted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, ok: &Call<'a>, f: Node<'a>, out: &mut Output) {
     if body.standard(ok.receiver) == Some("Result") {
         let [receiver, f] = [ok.receiver, f].map(|n| slice(n, body.span(n)));
         out.add(
@@ -258,7 +258,7 @@ pub(super) fn converted<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, ok: &Call<
 }
 
 /// The pinned `return_and_then`: an `and_then` whose value the function returns.
-pub(super) fn returned<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn returned<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let (Some(Ty::Std("Option" | "Result", args)), Some(closure)) = (body.typed.ty(call.receiver), Closure::of(f))
     else {
         return;
@@ -306,13 +306,13 @@ pub(super) fn returned<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>
 }
 
 /// The pinned `search_is_some`: `is_some` or `is_none` after a search.
-pub(super) fn searched<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, search: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn searched<'a>(body: &Body<'_, 'a>, call: &Call<'a>, search: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let string = |n: Node<'a>| {
         body.typed
             .ty(n)
             .is_some_and(|ty| matches!(ty.peeled(), Ty::Std("str" | "String", _)))
     };
-    let (place, edit) = if body.iterates(search.receiver, search.name) {
+    let (place, edit) = if body.iterates(search) {
         let edit = if search.name == "find" {
             direct(body, f)
         } else {
@@ -344,7 +344,7 @@ pub(super) fn searched<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, search: &Ca
 
 // The test of `find` as a test of `any`, whose parameter has one reference less. None for a use of the parameter that
 // the rule does not read.
-fn direct(body: &Body<'_, '_, '_>, f: Node<'_>) -> Option<(&'static str, String)> {
+fn direct<'a>(body: &Body<'_, 'a>, f: Node<'a>) -> Option<(&'static str, String)> {
     let text = src(f);
     let Some(closure) = Closure::of(f) else {
         return Some((MACHINE, text.to_owned()));
@@ -446,7 +446,7 @@ fn closure_or_test(n: Node<'_>) -> bool {
     closure(n) || n.kind() == N::Let || n.kind() == N::Expression && word(n, "match") || n.kind() == N::TokenTree
 }
 
-impl<'a> Body<'_, '_, 'a> {
+impl<'a> Body<'_, 'a> {
     // Whether a call of the library gives a `Result` whose error always has values. The other names give an error of a
     // type that the caller selects, which can be `Infallible`.
     fn fails(&self, value: Node<'a>) -> bool {

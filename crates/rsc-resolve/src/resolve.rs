@@ -15,6 +15,9 @@ pub(crate) struct Origin {
     pub(crate) local_access: Option<usize>,
 }
 
+/// The crates that come with the compiler. Cargo links `proc_macro` to each procedural macro crate.
+pub(crate) const LIBRARY: [&str; 4] = ["std", "core", "alloc", "proc_macro"];
+
 /// The primitive types and the types and traits of the standard prelude. None of them is a local definition.
 pub const PRELUDE: &[&str] = &[
     "AsMut",
@@ -142,7 +145,7 @@ impl<'t> Model<'t> {
     /// A crate in the extern prelude.
     fn external(&self, name: &str) -> bool {
         self.links.and_then(|l| l.root(name)).is_some()
-            || matches!(name, "std" | "core" | "alloc")
+            || LIBRARY.contains(&name)
             || self.externs.iter().any(|c| c == name)
     }
 
@@ -196,9 +199,7 @@ impl<'t> Model<'t> {
 
     /// Each crate that a path can start with in every module. An `extern crate` item of the root can rename one.
     pub(crate) fn crates(&self) -> BTreeMap<String, String> {
-        let known = ["std", "core", "alloc"]
-            .into_iter()
-            .chain(self.externs.iter().map(String::as_str));
+        let known = LIBRARY.into_iter().chain(self.externs.iter().map(String::as_str));
         let root = self.scopes.first().into_iter().flat_map(|root| &root.names);
         let own = root.filter_map(|(key, decl)| match decl {
             Decl::Def(d) => Some((key.name, self.original(*d)?)),
@@ -671,14 +672,15 @@ impl<'t> Model<'t> {
     /// that each module, enum and trait opens.
     pub(crate) fn tables(&self) -> (Vec<Names>, Scopes, Scopes) {
         let key = |d: usize| (self.defs[d].file, self.defs[d].node.range().start);
+        let public = |decl| self.decl_vis(decl) == Visibility::Public;
         let mut names: Vec<_> = self
             .scopes
             .iter()
             .map(|scope| {
                 // The key of a glob import of another crate holds the index of the import after its own.
-                let globs = scope.names.keys().filter(|k| k.name == "*").map(|k| {
+                let globs = scope.names.iter().filter(|(k, _)| k.name == "*").map(|(k, decl)| {
                     let path = k.anon.checked_sub(1).and_then(|i| self.foreign_module(i, DEPTH));
-                    path.unwrap_or_default().into()
+                    (path.unwrap_or_default().into(), public(*decl))
                 });
                 let mut names = Names {
                     parent: scope.parent,
@@ -686,7 +688,7 @@ impl<'t> Model<'t> {
                     open: globs.collect(),
                     ..Names::default()
                 };
-                for (k, decl) in scope.names.iter().filter(|(k, _)| k.anon == 0) {
+                for (k, decl) in scope.names.iter().filter(|(k, _)| k.name != "*") {
                     let named = match self.end(*decl) {
                         Some(end @ Decl::Def(d)) if self.follow(end) == Target::External => {
                             self.original(d).map(|name| Named::Foreign(name.to_owned()))
@@ -695,11 +697,16 @@ impl<'t> Model<'t> {
                         Some(Decl::Foreign | Decl::Linked(_)) => self.foreign_path(*decl, DEPTH).map(Named::Foreign),
                         _ => None,
                     };
-                    match k.ns {
-                        Ns::Type => names.types.insert(k.name.into(), named),
-                        Ns::Value => names.values.insert(k.name.into(), named),
-                        Ns::Macro => None,
+                    if k.anon != 0 {
+                        names.hidden.extend(named);
+                        continue;
+                    }
+                    let table = match k.ns {
+                        Ns::Type => &mut names.types,
+                        Ns::Value => &mut names.values,
+                        Ns::Macro => continue,
                     };
+                    table.insert(k.name.into(), (named, public(*decl)));
                 }
                 names
             })
@@ -712,7 +719,7 @@ impl<'t> Model<'t> {
         {
             let names = &mut names[import.scope];
             for table in [&mut names.types, &mut names.values] {
-                table.entry(import.binding.into()).or_insert(None);
+                table.entry(import.binding.into()).or_insert((None, false));
             }
         }
         let resolving = (1..self.defs.len()).map(|d| (key(d), self.defs[d].at)).collect();

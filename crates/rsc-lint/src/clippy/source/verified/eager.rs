@@ -20,7 +20,7 @@ pub(super) fn all(parts: impl IntoIterator<Item = Option<bool>>) -> Option<bool>
 /// `None` when the answer needs a fact that the function does not state, such as a type.
 /// `place` is the type that the place of the expression states: `Ty::Unknown` when the place can adjust the value to a
 /// type that the function does not state, and `None` when it takes the value as it is.
-pub(super) fn eager(n: Node<'_>, place: Option<&Ty>, typed: Option<&Typed<'_, '_>>) -> Option<bool> {
+pub(super) fn eager(n: Node<'_>, place: Option<&Ty>, typed: Option<&Typed<'_>>) -> Option<bool> {
     let value = |n: Node<'_>| eager(n, None, typed);
     let placed = |n: Node<'_>| eager(n, place, typed);
     let own = match n.kind() {
@@ -110,7 +110,7 @@ pub(super) fn eager(n: Node<'_>, place: Option<&Ty>, typed: Option<&Typed<'_, '_
 }
 
 /// Whether the place of a reference dereferences it through a `Deref` implementation, as `&String` for a `&str`.
-fn adjusted(n: Node<'_>, place: &Ty, typed: Option<&Typed<'_, '_>>) -> Option<bool> {
+fn adjusted(n: Node<'_>, place: &Ty, typed: Option<&Typed<'_>>) -> Option<bool> {
     if !matches!(place, Ty::Ref(..) | Ty::Unknown) {
         return Some(false);
     }
@@ -118,7 +118,7 @@ fn adjusted(n: Node<'_>, place: &Ty, typed: Option<&Typed<'_, '_>>) -> Option<bo
         .filter(|(sign, _)| *sign == "&")
         .map_or(n, |(_, v)| v);
     let builtin = |n| operand(n, typed).is_some_and(|o| o != Operand::Other);
-    if constant(value, typed) || number(value, typed) || callable(n, typed) || builtin(value) {
+    if constant(value, typed) || callable(n, typed) || builtin(value) {
         return Some(false);
     }
     match typed?.ty(n) {
@@ -132,21 +132,17 @@ fn adjusted(n: Node<'_>, place: &Ty, typed: Option<&Typed<'_, '_>>) -> Option<bo
 }
 
 /// Whether `*value` calls a `Deref` implementation. The compiler dereferences a `Box` itself.
-fn overloaded(ty: &Ty, typed: Option<&Typed<'_, '_>>) -> Option<bool> {
+fn overloaded(ty: &Ty, typed: Option<&Typed<'_>>) -> Option<bool> {
     match ty {
         Ty::Param(_) | Ty::Unknown => None,
         Ty::Std("Box", args) => overloaded(args.first()?, typed),
-        Ty::Std(name, _) => Some(matches!(
-            *name,
-            "String" | "Vec" | "Rc" | "Arc" | "Cow" | "PathBuf" | "OsString" | "CString" | "ManuallyDrop"
-        )),
-        Ty::Local(..) => Some(typed?.deref(ty) != Ty::Unknown),
+        Ty::Std(..) | Ty::Local(..) | Ty::Other(_) => Some(typed?.deref(ty) != Ty::Unknown),
         Ty::Ref(..) | Ty::Slice(_) | Ty::Array(..) | Ty::Tuple(_) => Some(false),
     }
 }
 
 // A path. A constant, a local and a function need no destructor. A unit struct or a variant can have one.
-fn constructed(path: Node<'_>, place: Option<&Ty>, typed: Option<&Typed<'_, '_>>) -> Option<bool> {
+fn constructed(path: Node<'_>, place: Option<&Ty>, typed: Option<&Typed<'_>>) -> Option<bool> {
     let last = leaf(path)?;
     if !last.starts_with(char::is_uppercase) || constant(path, typed) {
         return Some(true);
@@ -160,40 +156,24 @@ fn constructed(path: Node<'_>, place: Option<&Ty>, typed: Option<&Typed<'_, '_>>
 }
 
 /// Whether the drop of the value that a constructor makes only frees memory.
-fn dropless(n: Node<'_>, place: Option<&Ty>, typed: Option<&Typed<'_, '_>>) -> Option<bool> {
+fn dropless(n: Node<'_>, place: Option<&Ty>, typed: Option<&Typed<'_>>) -> Option<bool> {
     let typed = typed?;
     let quiet = |ty: &Ty| typed.significant_drop(ty).map(|d| !d);
     // The type of the place also states the part that the constructor leaves open.
     if let Some(known) = place.filter(|to| certain(to)).map(quiet) {
         return known;
     }
-    if first(n).and_then(|c| typed.variant(c)) == Some("Some") && arg(n).is_some_and(|v| number(v, Some(typed))) {
-        return Some(true);
-    }
     quiet(&typed.ty(n)?)
 }
 
-/// Whether an expression is a number, whose type the function often does not state.
-fn number(n: Node<'_>, typed: Option<&Typed<'_, '_>>) -> bool {
-    digits(n, typed).is_some()
-}
-
-fn digits<'a>(n: Node<'a>, typed: Option<&Typed<'_, 'a>>) -> Option<&'a str> {
-    let literal = || Some(src(unwrapped(n))).filter(|text| text.starts_with(|c: char| c.is_ascii_digit()));
-    typed
-        .and_then(|t| t.digits(n))
-        .or_else(literal)
-        .filter(|_| n.kind() != N::Range)
-}
-
 /// Whether a path names a function.
-fn callable(n: Node<'_>, typed: Option<&Typed<'_, '_>>) -> bool {
+fn callable(n: Node<'_>, typed: Option<&Typed<'_>>) -> bool {
     let local = || typed.is_some_and(|t| t.locals().at(n.range().start).is_some());
     leaf(n).is_some_and(|name| name.starts_with(char::is_lowercase) && name != "self") && !local()
 }
 
 /// Whether the pinned evaluator has the value of an expression: a literal, a constant, or an operator on them.
-pub(super) fn constant(n: Node<'_>, typed: Option<&Typed<'_, '_>>) -> bool {
+pub(super) fn constant(n: Node<'_>, typed: Option<&Typed<'_>>) -> bool {
     let n = unwrapped(n);
     match n.kind() {
         N::Literal => true,
@@ -218,22 +198,19 @@ enum Operand {
     Other,
 }
 
-fn operand(n: Node<'_>, typed: Option<&Typed<'_, '_>>) -> Option<Operand> {
-    let n = unwrapped(n);
-    if let Some(text) = digits(n, typed) {
-        let float = text.contains('.') || !text.starts_with("0x") && (text.contains(['e', 'E']) || text.contains("f"));
-        return Some(if float { Operand::Float } else { Operand::Integer });
-    }
-    if let Some(Ty::Std(name, _)) = typed.and_then(|t| t.ty(n)) {
-        return Some(match name {
-            _ if INTEGERS.contains(&name) => Operand::Integer,
-            "f32" | "f64" => Operand::Float,
-            "bool" | "char" => Operand::Plain,
+fn operand(n: Node<'_>, typed: Option<&Typed<'_>>) -> Option<Operand> {
+    let (n, text) = (unwrapped(n), src(unwrapped(n)));
+    if let Some(ty) = typed.and_then(|t| t.ty(n)) {
+        return Some(match ty {
+            Ty::Std(name, _) if INTEGERS.contains(&name) => Operand::Integer,
+            Ty::Std("f16" | "f32" | "f64" | "f128", _) => Operand::Float,
+            Ty::Std("bool" | "char", _) => Operand::Plain,
             _ => Operand::Other,
         });
     }
-    if typed.is_some_and(|t| t.ty(n).is_some()) {
-        return Some(Operand::Other);
+    if n.kind() != N::Range && text.starts_with(|c: char| c.is_ascii_digit()) {
+        let float = text.contains('.') || !text.starts_with("0x") && text.contains(['e', 'E', 'f']);
+        return Some(if float { Operand::Float } else { Operand::Integer });
     }
     // Two literals give a number of their form.
     match n.kind() {
@@ -250,7 +227,7 @@ fn operand(n: Node<'_>, typed: Option<&Typed<'_, '_>>) -> Option<Operand> {
     }
 }
 
-fn prefixed(n: Node<'_>, typed: Option<&Typed<'_, '_>>) -> Option<bool> {
+fn prefixed(n: Node<'_>, typed: Option<&Typed<'_>>) -> Option<bool> {
     let inner = n.child_nodes().last()?;
     let value = || eager(inner, None, typed);
     match (src(n).chars().next()?, operand(inner, typed)) {
@@ -267,7 +244,7 @@ fn prefixed(n: Node<'_>, typed: Option<&Typed<'_, '_>>) -> Option<bool> {
     }
 }
 
-fn operation(n: Node<'_>, typed: Option<&Typed<'_, '_>>) -> Option<bool> {
+fn operation(n: Node<'_>, typed: Option<&Typed<'_>>) -> Option<bool> {
     use Operand::{Float, Integer, Other, Plain};
     let [a, operator, b] = binary(n)?;
     let value = |n: Node<'_>| eager(n, None, typed);
@@ -308,7 +285,7 @@ fn operation(n: Node<'_>, typed: Option<&Typed<'_, '_>>) -> Option<bool> {
 }
 
 /// Whether a field access reaches its field without a `Deref` implementation.
-fn reached(n: Node<'_>, typed: Option<&Typed<'_, '_>>) -> Option<bool> {
+fn reached(n: Node<'_>, typed: Option<&Typed<'_>>) -> Option<bool> {
     let typed = typed?;
     let mut own = typed.ty(first(n)?)?.peeled().clone();
     let field = src(n).rsplit('.').next()?.trim();
@@ -333,7 +310,7 @@ fn reached(n: Node<'_>, typed: Option<&Typed<'_, '_>>) -> Option<bool> {
 
 /// Whether a method such as `len` or `as_ref` is a standard method of the type of its receiver, so that the call runs
 /// no `Deref` implementation and no function of the crate.
-fn direct(receiver: Node<'_>, name: &str, typed: Option<&Typed<'_, '_>>) -> Option<bool> {
+fn direct(receiver: Node<'_>, name: &str, typed: Option<&Typed<'_>>) -> Option<bool> {
     let mut own = typed?.ty(receiver)?.peeled().clone();
     while let Ty::Std("Box", args) = own {
         own = args.into_iter().next()?.peeled().clone();

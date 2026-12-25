@@ -656,6 +656,23 @@ impl Expanded<'_> {
         false
     }
 
+    /// Each token of a file with changes, as its range, then the file, the range and the context of its source.
+    pub fn tokens(&self, path: &str) -> Option<Vec<[usize; 6]>> {
+        let stream = self.streams.get(&self.file(path)?)?;
+        let token = |(i, p): (usize, &Piece)| {
+            let r = stream.buffer.range(i)?;
+            Some([
+                r.start,
+                r.end,
+                p.span.file,
+                p.span.range.start,
+                p.span.range.end,
+                p.span.context,
+            ])
+        };
+        Some(stream.pieces.iter().enumerate().filter_map(token).collect())
+    }
+
     /// Generated token at a virtual byte position.
     pub fn origin(&self, path: &str, at: usize) -> Option<Occurrence<'_>> {
         let stream = self.streams.get(&self.file(path)?)?;

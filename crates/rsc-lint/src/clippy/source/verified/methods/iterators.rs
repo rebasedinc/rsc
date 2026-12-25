@@ -5,7 +5,7 @@ use super::*;
 use references::prefix;
 
 /// The pinned `iter_kv_map`: a closure that takes only the key or only the value of each entry of a map.
-pub(super) fn entries<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn entries<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let Some(iter) = Call::of(call.receiver).filter(|c| matches!(c.name, "iter" | "into_iter") && c.args.is_empty())
     else {
         return;
@@ -62,8 +62,8 @@ pub(super) fn entries<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>,
 }
 
 /// The pinned `unnecessary_fold`: a `fold` with the meaning of a shorter method.
-pub(super) fn fold<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, args: [Node<'a>; 2], out: &mut Output) {
-    if body.iterates(call.receiver, "fold") && !reduced(body, call, args, out) {
+pub(super) fn fold<'a>(body: &Body<'_, 'a>, call: &Call<'a>, args: [Node<'a>; 2], out: &mut Output) {
+    if body.iterates(call) && !reduced(body, call, args, out) {
         optional(body, call, args, out);
     }
 }
@@ -74,7 +74,7 @@ const FOLD: (&str, &str) = (
 );
 
 // A fold that `any`, `all`, `sum` or `product` states.
-fn reduced<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, [init, f]: [Node<'a>; 2], out: &mut Output) -> bool {
+fn reduced<'a>(body: &Body<'_, 'a>, call: &Call<'a>, [init, f]: [Node<'a>; 2], out: &mut Output) -> bool {
     let start = body.typed.value(init).filter(|_| init.kind() == N::Literal);
     let (method, operator, function) = match (src(init), start) {
         ("false", _) => ("any", "||", None),
@@ -115,7 +115,7 @@ fn reduced<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, [init, f]: [Node<'a>; 2
 }
 
 // A fold over the items of an `Option`, which `map_or` states.
-fn optional<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, [init, f]: [Node<'a>; 2], out: &mut Output) {
+fn optional<'a>(body: &Body<'_, 'a>, call: &Call<'a>, [init, f]: [Node<'a>; 2], out: &mut Output) {
     if !(init.kind() == N::Literal || init.kind() == N::Path && body.copied(init) && !body.argument(init)) {
         return;
     }
@@ -165,13 +165,13 @@ pub(super) fn referent(pattern: Node<'_>) -> Node<'_> {
 
 /// The pinned `filter_map` checks: `filter` or `find` with a test, and a `map` that takes the value of that test.
 pub(super) fn filtered<'a>(
-    body: &Body<'_, '_, 'a>,
+    body: &Body<'_, 'a>,
     call: &Call<'a>,
     filter: &Call<'a>,
     [test, f]: [Node<'a>; 2],
     out: &mut Output,
 ) {
-    let iterator = body.iterates(filter.receiver, filter.name);
+    let iterator = body.iterates(filter);
     let span = filter.member.start..call.node.range().end;
     if filter.name == "filter" && calls(f, "unwrap") {
         let option = || matches!(body.typed.ty(filter.receiver), Some(Ty::Std("Option", _)));
@@ -267,24 +267,10 @@ fn destructured(test: &Closure<'_>, map: &Closure<'_>, x: &str, y: &str) -> Opti
     })
 }
 
-impl<'a> Body<'_, '_, 'a> {
-    /// Whether a method of this name on this receiver is the method of `Iterator`.
-    pub(super) fn iterates(&self, receiver: Node<'a>, name: &str) -> bool {
-        match self.typed.ty(receiver) {
-            Some(ty) if ty.peeled().items().is_some() => true,
-            Some(ty) if matches!(ty.peeled(), Ty::Local(..)) => {
-                self.typed.types().implements(ty.peeled(), "iter::Iterator") && self.typed.inherent(&ty, name).is_none()
-            }
-            _ => self.typed.traits(receiver).iter().any(|path| {
-                let name = ["std::iter::", "core::iter::"]
-                    .iter()
-                    .find_map(|m| path.strip_prefix(m));
-                matches!(
-                    name.unwrap_or(path),
-                    "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator" | "FusedIterator"
-                )
-            }),
-        }
+impl<'a> Body<'_, 'a> {
+    /// Whether a call selects the method of `Iterator` with its name.
+    pub(super) fn iterates(&self, call: &Call<'a>) -> bool {
+        self.typed.selects(call.node, &format!("iter::Iterator::{}", call.name))
     }
 
     /// The type of a receiver whose method belongs to one of these standard types, also behind a standard owner.
@@ -300,7 +286,7 @@ impl<'a> Body<'_, '_, 'a> {
 
     /// Whether the type of a path is `Copy`.
     fn copied(&self, n: Node<'a>) -> bool {
-        self.typed.ty(n).is_some_and(|ty| self.typed.copy(&ty)) || self.typed.digits(n).is_some()
+        self.typed.ty(n).is_some_and(|ty| self.typed.copy(&ty))
     }
 
     /// Whether a path names a parameter of a closure.
@@ -460,7 +446,7 @@ impl<'a> Body<'_, '_, 'a> {
 }
 
 /// The pinned `iter_filter_is_some` and `iter_filter_is_ok`: a filter that `flatten` contains.
-pub(super) fn kept<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn kept<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let (rule, message, own, test) = match body.typed.ty(call.receiver).as_ref().and_then(|ty| ty.peeled().items()) {
         Some(Ty::Std("Option", _)) => (
             "clippy::iter_filter_is_some",
@@ -508,7 +494,7 @@ pub(super) fn kept<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, ou
 
 /// The pinned `iter_on_single_items` and `iter_on_empty_collections`: `once` or `empty` gives the same iterator. The
 /// check stays silent where the place of the iterator can need its type.
-pub(super) fn alone<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn alone<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
     let list = unwrapped(call.receiver);
     let item = if list.kind() == N::Aggregate && src(list).starts_with('[') && !word(list, ";") {
         let items: Vec<_> = list.child_nodes().collect();
@@ -546,7 +532,7 @@ pub(super) fn alone<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Outp
 }
 
 /// The pinned `naive_bytecount`: a filter that counts one byte.
-pub(super) fn bytes<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, filter: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn bytes<'a>(body: &Body<'_, 'a>, call: &Call<'a>, filter: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let (Some(closure), Some(iter)) = (Closure::of(f), Call::any(filter.receiver).filter(|c| c.name == "iter")) else {
         return;
     };
@@ -587,7 +573,7 @@ fn named_behind(pattern: Node<'_>) -> Option<&str> {
     plain_binding(text.strip_prefix("ref ").unwrap_or(text)).map(symbol)
 }
 
-impl<'a> Body<'_, '_, 'a> {
+impl<'a> Body<'_, 'a> {
     // Whether the place of an expression can need its type: another branch, a call, or the result of the function.
     fn unified(&self, n: Node<'a>) -> bool {
         let mut at = n;

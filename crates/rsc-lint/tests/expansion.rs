@@ -1,6 +1,6 @@
 //! Independent controls for local macro arguments. Stock Clippy remains the provider.
 
-use rsc_analysis::{Locals, Ty, Types};
+use rsc_analysis::{Locals, Source, Ty, Types, store::Store};
 use rsc_lint::{
     Level,
     clippy::expressions::{ExpressionError, Refusal, expanded_identity},
@@ -69,7 +69,8 @@ fn repeated_index() {
         let view = read(KERNEL, debug);
         assert_eq!(view.gaps(), &[]);
         let facts = view.facts();
-        let types = Types::new(&facts);
+        let code = Source::new(&facts);
+        let types = Types::new(&facts, &code, Store::standard());
         let uses = view.uses("lib.rs", 0, at).collect::<Vec<_>>();
         assert_eq!(uses.len(), count);
         let mut seen = BTreeSet::new();
@@ -201,7 +202,8 @@ fn local_declarations() {
         .next()
         .expect("generated name");
     assert_eq!(name.step.contribution, Contribution::Combined);
-    let binding = Types::new(&facts)
+    let code = Source::new(&facts);
+    let binding = Types::new(&facts, &code, Store::standard())
         .local_use(0, &name.range)
         .expect("definition site")
         .binding;

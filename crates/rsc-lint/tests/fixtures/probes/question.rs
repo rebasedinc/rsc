@@ -57,6 +57,7 @@ fn b28(x: Option<(u8, u8)>) -> Option<(u8, u8)> { return Some(x?) }
 fn b29(x: Option<u8>) -> Option<u8> { let z = Some(x?); z }
 fn b30(x: Option<u8>) -> Option<Option<u8>> { Some(Some(x?)) }
 fn b31(f: &mut std::fs::File, b: &mut [u8]) -> io::Result<usize> { Ok(f.read(b)?) }
+fn b35(f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(write!(f, "a")?) }
 fn b32(x: Option<u8>) -> Option<u8> { match x { Some(1) => None, _ => Some(x?) } }
 fn b33(x: Option<u8>) -> Option<u8> { (Some(x?)) }
 fn b34(x: Option<u8>) -> Option<u8> { Some((x?)) }

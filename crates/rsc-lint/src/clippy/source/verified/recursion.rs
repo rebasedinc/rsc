@@ -140,7 +140,7 @@ struct Function<'a, 'n> {
     here: (usize, usize),
     node: Node<'n>,
     name: &'n str,
-    typed: &'n Typed<'a, 'a>,
+    typed: &'n Typed<'a>,
     owner: Owner,
 }
 
@@ -361,7 +361,7 @@ fn whole(p: Node<'_>) -> Option<Span> {
 }
 
 // Whether a value is a number, a `bool` or a `char`. An operator on such values has no other effect.
-fn primitive(typed: &Typed<'_, '_>, n: Node<'_>) -> bool {
+fn primitive(typed: &Typed<'_>, n: Node<'_>) -> bool {
     let n = bare(n);
     match typed.ty(n) {
         Some(Ty::Std(name, _)) => INTEGERS.contains(&name) || matches!(name, "f32" | "f64" | "bool" | "char"),

@@ -44,7 +44,7 @@
  53:33..53:41 clippy::arithmetic_side_effects "arithmetic operation that can potentially result in unexpected side-effects"
  53:43..53:51 clippy::arithmetic_side_effects "arithmetic operation that can potentially result in unexpected side-effects"
  55:36..55:51 clippy::arithmetic_side_effects "arithmetic operation that can potentially result in unexpected side-effects"
--56:25..56:48 clippy::arithmetic_side_effects "arithmetic operation that can potentially result in unexpected side-effects"
+ 56:25..56:48 clippy::arithmetic_side_effects "arithmetic operation that can potentially result in unexpected side-effects"
  58:47..58:52 clippy::arithmetic_side_effects "arithmetic operation that can potentially result in unexpected side-effects"
  59:33..59:66 clippy::arithmetic_side_effects "arithmetic operation that can potentially result in unexpected side-effects"
  60:36..60:41 clippy::arithmetic_side_effects "arithmetic operation that can potentially result in unexpected side-effects"

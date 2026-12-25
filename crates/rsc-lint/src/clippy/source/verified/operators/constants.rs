@@ -4,7 +4,7 @@ use super::*;
 use std::cmp::Ordering;
 
 /// The pinned `absurd_extreme_comparisons`: `x < 0` on an unsigned `x`.
-pub(super) fn extreme(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn extreme(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     let (a, b, strict) = match o.sign {
         "<" | "<=" => (o.left, o.right, o.sign == "<"),
         ">" | ">=" => (o.right, o.left, o.sign == ">"),
@@ -27,7 +27,7 @@ pub(super) fn extreme(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outp
         return;
     }
     let limits = body.typed.limits(&Ty::Std(ty, Vec::new()));
-    let end = |n| match (body.typed.evaluated(n, closed(ty))?, limits) {
+    let end = |n| match (body.typed.evaluated(n)?, limits) {
         (Value::Truth(value), _) => Some(value),
         (Value::Integer(n), Some((least, _))) if n == least => Some(false),
         (Value::Integer(n), Some((_, most))) if u128::try_from(n) == Ok(most) => Some(true),
@@ -60,12 +60,12 @@ pub(super) fn bits(value: Value) -> Option<u128> {
 
 /// The pinned `bad_bit_mask` and `ineffective_bit_mask`: `x & 1 == 2` has one result, and `x | 1 > 3` does not need the
 /// mask.
-pub(super) fn masked(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn masked(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     let sides = [(o.left, o.right, o.sign), (o.right, o.left, turned(o.sign))];
     let found = sides.into_iter().find_map(|(value, limit, sign)| {
         let [a, bit, b] = binary(unwrapped(value)).filter(|[_, bit, _]| matches!(src(*bit), "&" | "|" | "^"))?;
         let [ty, _] = numbers(body, [a, b]).filter(|types| types.iter().all(|t| integral(t)))?;
-        let bits = |n| bits(body.typed.evaluated(n, closed(ty))?);
+        let bits = |n| bits(body.typed.evaluated(n)?);
         Some((sign, src(bit), ty, bits(limit)?, bits(b).or_else(|| bits(a))))
     });
     let Some((sign, bit, ty, limit, Some(mask))) = found else {
@@ -114,7 +114,7 @@ pub(super) fn masked(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outpu
 }
 
 /// The pinned `verbose_bit_mask`: `x & 15 == 0`.
-pub(super) fn verbose(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn verbose(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     let least = body.config.integer("verbose-bit-mask-threshold").unwrap_or(1);
     if o.sign == "=="
         && arithmetic::literal(body, o.right) == Some(0)
@@ -135,7 +135,7 @@ pub(super) fn verbose(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outp
 }
 
 /// The pinned `erasing_op`: `x * 0`.
-pub(super) fn erased(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn erased(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     let sides = [(o.left, o.right), (o.right, o.left)];
     let sides = match o.sign {
         "*" | "&" => &sides[..],
@@ -147,22 +147,10 @@ pub(super) fn erased(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outpu
             continue;
         }
         // A type of the crate can have an operator with another result.
-        let kept = body.typed.number(*other).is_some() || {
-            let result = body.exports.types.zip(operation(o.sign)).and_then(|(types, path)| {
-                let other = body.typed.ty(*other)?;
-                let mut numbers = INTEGERS.iter().map(|t| Ty::Std(t, Vec::new()));
-                numbers.find_map(|n| {
-                    let [a, b] = if zero.range() == o.left.range() {
-                        [&n, &other]
-                    } else {
-                        [&other, &n]
-                    };
-                    Some(types.operated(a, path, b)? == other)
-                })
-            });
-            result == Some(true)
-        };
-        if kept {
+        let types = [*other, o.node].map(|n| body.typed.ty(n).filter(certain));
+        if let [Some(own), Some(result)] = types
+            && own.peeled() == result.peeled()
+        {
             out.add(
                 "clippy::erasing_op",
                 "this operation will always return zero. This is likely not the intended outcome",
@@ -174,20 +162,20 @@ pub(super) fn erased(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outpu
 
 /// The pinned `invalid_upcast_comparisons`: `x as u32 > 300` for an `x: u8`. The pinned rule reads the values of `x` and
 /// not the values that the cast gives, such as 4294967295 for `-1_i8 as u32`. A report needs the same result for both.
-pub(super) fn upcast(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn upcast(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     if !operation(o.sign).is_some_and(|path| path.starts_with("cmp::")) {
         return;
     }
     let width = |(least, most): (i128, u128)| most.count_ones() + u32::from(least < 0);
     for (cast, limit, sign) in [(o.left, o.right, o.sign), (o.right, o.left, turned(o.sign))] {
-        let limits = |n| body.typed.limits(&Ty::Std(closed(body.typed.number(n)?)?, Vec::new()));
+        let limits = |n| body.typed.limits(&Ty::Std(body.typed.number(n)?, Vec::new()));
         let Some([value, _, _]) = binary(unwrapped(cast)).filter(|[_, o, _]| src(*o) == "as") else {
             continue;
         };
         let (Some(from), Some(to)) = (limits(value), limits(cast)) else {
             continue;
         };
-        let constant = body.typed.evaluated(limit, None).filter(|_| body.typed.fixed(limit));
+        let constant = body.typed.evaluated(limit).filter(|_| body.typed.fixed(limit));
         let Some(limit) = constant.filter(|v| bits(v.clone()).is_some() && width(from) != width(to)) else {
             continue;
         };
@@ -228,14 +216,14 @@ pub(super) fn upcast(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outpu
 }
 
 /// The pinned `impossible_comparisons` and `redundant_comparisons`: `x < 1 && x > 2`, and `x < 1 && x < 2`.
-pub(super) fn paired(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn paired<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
     if o.sign != "&&" {
         return;
     }
     // The compared expression, the operator with that expression on its left, and the constant.
     let part = |n| {
         let [a, sign, b] = binary(unwrapped(n)).filter(|[_, o, _]| matches!(src(*o), "<" | "<=" | ">" | ">="))?;
-        let value = |n| body.typed.evaluated(n, None);
+        let value = |n| body.typed.evaluated(n);
         match (value(a), value(b)) {
             (None, Some(value)) => Some((a, src(sign), value, body.typed.number(b))),
             (Some(value), None) => Some((b, turned(src(sign)), value, body.typed.number(a))),
@@ -245,8 +233,7 @@ pub(super) fn paired(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outpu
     let (Some((x, left, a, s)), Some((y, right, b, t))) = (part(o.left), part(o.right)) else {
         return;
     };
-    let open = |t: Option<&str>| t.is_some_and(|t| t.starts_with('{'));
-    let Some(order) = a.partial_cmp(&b).filter(|_| s == t || open(s) || open(t)) else {
+    let Some(order) = a.partial_cmp(&b).filter(|_| s == t) else {
         return;
     };
     if effects(x)

@@ -3,27 +3,9 @@
 use super::*;
 use eager::{all, eager};
 use options::mentions;
-use rsc_analysis::{Ty, Typed, Types};
+use rsc_analysis::{Ty, Typed};
 
 const RULE: &str = "clippy::unnecessary_map_or";
-
-/// The standard types that are never `Copy`.
-pub(super) const OWNERS: [&str; 14] = [
-    "String",
-    "Vec",
-    "Box",
-    "HashMap",
-    "HashSet",
-    "BTreeMap",
-    "BTreeSet",
-    "VecDeque",
-    "BinaryHeap",
-    "Rc",
-    "Arc",
-    "PathBuf",
-    "OsString",
-    "Cow",
-];
 
 pub(super) fn run(root: Node<'_>, minor: u32, exports: Exports<'_>, out: &mut Output) {
     let mut types = Inferred::new(exports);
@@ -36,8 +18,7 @@ pub(super) fn run(root: Node<'_>, minor: u32, exports: Exports<'_>, out: &mut Ou
         if calls.is_empty() {
             continue;
         }
-        let declared = exports.declared(root, f);
-        let typed = types.of(f).zip(exports.types);
+        let Some(typed) = types.of(f) else { continue };
         for (n, name) in calls {
             let (Some(receiver), Some(member)) = (n.method_receiver(), first(n).and_then(ident)) else {
                 continue;
@@ -49,57 +30,76 @@ pub(super) fn run(root: Node<'_>, minor: u32, exports: Exports<'_>, out: &mut Ou
             if [receiver, default, map].iter().any(|v| called(bare(*v)).is_some()) {
                 continue;
             }
-            let own = typed.and_then(|(t, _)| t.ty(receiver));
-            let variant = typed
-                .zip(own.as_ref())
-                .and_then(|((typed, types), ty)| variant(typed, types, ty))
-                .or_else(|| stated(&declared, receiver));
-            if variant == Some("Ok")
-                && let Some((typed, _)) = typed
-            {
-                let constant = |c: Node<'_>| {
-                    let body = c.child_nodes().last().filter(|_| params(c).count() == 1)?;
-                    typed.truth(body)
-                };
-                let fallback = if name == "map_or" {
-                    typed.truth(default)
-                } else {
-                    constant(default)
-                };
-                if let (Some(fallback), Some(mapped)) = (fallback, constant(map))
-                    && fallback != mapped
-                {
-                    // Without the call, the value and the temporaries of its receiver drop later.
-                    let ordered = own.as_ref().is_none_or(|ty| typed.ordered_drop(ty) != Some(false));
-                    out.add(RULE, format!("this `{name}` can be simplified"), member.clone())
-                        .edit(
-                            member.start..n.range().end,
-                            if ordered || borrows(receiver) { REVIEW } else { MACHINE },
-                            if mapped { "is_ok()" } else { "is_err()" },
-                        );
-                    continue;
+            let Some(ty) = typed.ty(receiver) else {
+                // An unknown crate gives the receiver, so no edit is safe. A stated type can have its own `map_or`, and
+                // a constant closure can be another finding.
+                let constant = matches!(map.child_nodes().last().map(unblocked).map(src), Some("true" | "false"));
+                let local = typed
+                    .locals()
+                    .at(receiver.range().start)
+                    .filter(|_| identifier(receiver));
+                let stated = local
+                    .and_then(|i| typed.locals().get(i))
+                    .is_some_and(|l| l.ty.is_some());
+                if name == "map_or" && src(bare(default)) == "false" && !constant && !stated && minor >= 70 {
+                    out.add(RULE, "this `map_or` can be simplified", n.range());
                 }
+                continue;
+            };
+            let Some(own) = typed.method(&ty, name).map(|m| m.own) else {
+                continue;
+            };
+            let variant = match own {
+                Ty::Std("Option", _) => "Some",
+                Ty::Std("Result", _) => "Ok",
+                _ => continue,
+            };
+            let constant = |c: Node<'_>| {
+                let body = c.child_nodes().last().filter(|_| params(c).count() == 1)?;
+                typed.truth(body)
+            };
+            let fallback = if name == "map_or" {
+                typed.truth(default)
+            } else {
+                constant(default)
+            };
+            if variant == "Ok"
+                && let (Some(fallback), Some(mapped)) = (fallback, constant(map))
+                && fallback != mapped
+            {
+                // Without the call, the value and the temporaries of its receiver drop later.
+                let kept = typed.ordered_drop(&own) == Some(false)
+                    && temporaries::kept(typed, receiver, temporaries::Kept::Ordered) == Some(false);
+                out.add(RULE, format!("this `{name}` can be simplified"), member.clone())
+                    .edit(
+                        member.start..n.range().end,
+                        if kept { MACHINE } else { REVIEW },
+                        if mapped { "is_ok()" } else { "is_err()" },
+                    );
+                continue;
             }
             let default_value = match src(bare(default)) {
                 "false" => false,
                 "true" => true,
                 _ => continue,
             };
-            // Without the type, a constant closure can be a query of a `Result` with another finding.
-            let constant = matches!(map.child_nodes().last().map(unblocked).map(src), Some("true" | "false"));
-            if name != "map_or" || variant == Some("") || constant && variant.is_none() {
+            if name != "map_or" {
                 continue;
             }
-            let compared = compared(typed, own.as_ref(), receiver, map, default_value);
+            // A receiver behind a reference takes a dereference.
+            let compared = if ty == own {
+                compared(typed, &own, map, default_value)
+            } else {
+                Compared::Never
+            };
             let method = match (default_value, variant) {
-                (false, Some("Some")) if minor >= 70 => Some("is_some_and"),
-                (false, Some(_)) if minor >= 70 => Some("is_ok_and"),
-                (false, None) if minor >= 70 => Some(""),
-                (true, Some("Some")) if minor >= 82 => Some("is_none_or"),
+                (false, "Some") if minor >= 70 => Some("is_some_and"),
+                (false, _) if minor >= 70 => Some("is_ok_and"),
+                (true, "Some") if minor >= 82 => Some("is_none_or"),
                 _ => None,
             };
-            match (compared, variant, method) {
-                (Compared::With(other), Some(variant), _) => {
+            match (compared, method) {
+                (Compared::With(other), _) => {
                     let operator = if default_value { "!=" } else { "==" };
                     let text = format!("{} {operator} {variant}({})", src(receiver), src(other));
                     let open = ancestors(f, n).last().is_some_and(|p| match p.kind() {
@@ -111,9 +111,9 @@ pub(super) fn run(root: Node<'_>, minor: u32, exports: Exports<'_>, out: &mut Ou
                     out.add(RULE, "this `map_or` can be simplified", n.range())
                         .replace(MACHINE, if open { format!("({text})") } else { text });
                 }
-                (compared, _, Some(method)) => {
+                (compared, Some(method)) => {
                     let hit = out.add(RULE, "this `map_or` can be simplified", n.range());
-                    if matches!(compared, Compared::Never) && !method.is_empty() {
+                    if matches!(compared, Compared::Never) {
                         hit.parts(
                             MACHINE,
                             vec![
@@ -129,54 +129,6 @@ pub(super) fn run(root: Node<'_>, minor: u32, exports: Exports<'_>, out: &mut Ou
     }
 }
 
-// The variant that holds the value of a receiver of this type, also behind `Deref`. A type with its own `map_or` gives
-// an empty name.
-fn variant(typed: &Typed<'_, '_>, types: &Types<'_>, ty: &Ty) -> Option<&'static str> {
-    let mut at = ty.clone();
-    for _ in 0..16 {
-        if !types.associated(at.peeled(), "map_or").is_empty() {
-            return Some("");
-        }
-        at = match &at {
-            Ty::Std("Option", _) => return Some("Some"),
-            Ty::Std("Result", _) => return Some("Ok"),
-            other => match typed.deref(other) {
-                Ty::Unknown => return (certain(other) && !types.implements(other, "ops::Deref")).then_some(""),
-                target => target,
-            },
-        };
-    }
-    None
-}
-
-// The variant by the syntax: the stated type of a local, a field or a call of a function of the file, and the standard
-// methods with an `Option` or a `Result`, also through an adapter such as `as_ref`. Another stated type gives an empty
-// name. `next` and `peek` of a parser can return a `Result`.
-fn stated<'a>(d: &rsc_analysis::Declared<'a>, recv: Node<'a>) -> Option<&'static str> {
-    if let Some(rsc_analysis::Type::Stated(t)) = d.ty(recv) {
-        let t = target(t).map_or(t, |(t, _)| t);
-        return match t.split('<').next()?.rsplit("::").next()?.trim() {
-            "Option" => Some("Some"),
-            "Result" => Some("Ok"),
-            _ => Some(""),
-        };
-    }
-    let count = recv.child_nodes().count().saturating_sub(1);
-    match (method_name(recv)?, count) {
-        ("as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "copied" | "cloned", 0) => {
-            stated(d, recv.method_receiver()?).filter(|v| !v.is_empty())
-        }
-        ("ok" | "err" | "first" | "last", 0)
-        | (
-            "get" | "find" | "position" | "strip_prefix" | "strip_suffix" | "checked_add" | "checked_sub"
-            | "checked_mul" | "checked_div",
-            1,
-        ) => Some("Some"),
-        ("parse", 0) => Some("Ok"),
-        _ => None,
-    }
-}
-
 // Whether the call can become a comparison with the variant.
 #[derive(Clone, Copy)]
 enum Compared<'a> {
@@ -187,14 +139,8 @@ enum Compared<'a> {
 }
 
 // The closure `|x| x == y`, or `|x| x != y` for the default `true`, where `y` does not use `x` and has its `Copy` type.
-// `recv == Some(y)` evaluates `y` for each receiver, so `y` must have no effect.
-fn compared<'a>(
-    typed: Option<(&Typed<'_, '_>, &Types<'_>)>,
-    own: Option<&Ty>,
-    receiver: Node<'a>,
-    map: Node<'a>,
-    default: bool,
-) -> Compared<'a> {
+// `recv == Some(y)` evaluates `y` for each receiver, so `y` must have no effect. `own` is the type of the receiver.
+fn compared<'a>(typed: &Typed<'_>, own: &Ty, map: Node<'a>, default: bool) -> Compared<'a> {
     let parameters: Vec<_> = params(map).collect();
     let key = match parameters.as_slice() {
         [p] if closure(map) => child(*p, N::Pattern).map(|b| symbol(src(b).trim_start_matches("mut ").trim())),
@@ -213,68 +159,17 @@ fn compared<'a>(
     if src(operator) != if default { "!=" } else { "==" } || mentions(other, key) {
         return Compared::Never;
     }
-    // A receiver behind a reference takes a dereference.
-    let parts = match own {
-        Some(Ty::Std("Option" | "Result", args)) => args.as_slice(),
-        Some(_) => return Compared::Never,
-        None => &[],
+    let same = match (typed.ty(left).filter(certain), typed.ty(right).filter(certain)) {
+        (Some(a), Some(b)) => Some(a == b && typed.copy(&a)),
+        _ => None,
     };
-    let number = |n: Node<'_>| {
-        let digits = references::prefix(bare(n))
-            .filter(|(o, _)| *o == "-")
-            .map_or(n, |(_, v)| v);
-        numbers::unsuffixed(digits)
-    };
-    // `Some(1)` holds a number of the same type as the other literal.
-    let constructed = first(receiver).is_some_and(|c| c.kind() == N::Path) && arg(receiver).is_some_and(number);
-    let same = match (parts.first(), typed) {
-        // A standard owner is not `Copy`, whatever it holds.
-        (Some(Ty::Std(name, _)), _) if OWNERS.contains(name) => Some(false),
-        (Some(ty), Some((typed, _))) if certain(ty) => {
-            if !typed.copy(ty) {
-                Some(false)
-            } else if number(other) {
-                Some(true)
-            } else {
-                typed.ty(other).filter(certain).map(|o| o == *ty)
-            }
-        }
-        _ => (constructed && number(other)).then_some(true),
-    };
-    let error = match (parts.get(1), typed) {
-        (Some(ty), Some((_, types))) => implements(types, ty, "cmp::PartialEq"),
-        _ => Some(true),
-    };
-    match all([eager(other, None, typed.map(|(typed, _)| typed)), same, error]) {
+    match all([
+        eager(other, None, Some(typed)),
+        same,
+        typed.holds(own, "cmp::PartialEq"),
+    ]) {
         Some(true) => Compared::With(other),
         Some(false) => Compared::Never,
         None => Compared::Perhaps,
     }
-}
-
-/// Whether a type implements `Debug`, or `PartialEq` with itself. Each standard type does when its parts do.
-pub(super) fn implements(types: &Types<'_>, ty: &Ty, path: &str) -> Option<bool> {
-    let each = |parts: &[Ty]| all(parts.iter().map(|p| implements(types, p, path)));
-    match ty {
-        Ty::Ref(_, inner) | Ty::Slice(inner) | Ty::Array(inner, _) => implements(types, inner, path),
-        Ty::Tuple(parts) => each(parts),
-        Ty::Std("BinaryHeap" | "File" | "Metadata", _) if path == "cmp::PartialEq" => Some(false),
-        Ty::Std("Iterator", _) | Ty::Param(_) | Ty::Unknown => None,
-        Ty::Std(_, parts) => each(parts),
-        Ty::Local(_, _, parts) if types.implements(ty, path) => each(parts),
-        Ty::Local(..) => Some(false),
-    }
-}
-
-// Whether an expression can borrow a temporary value: it takes a reference to a call or calls a method on one.
-fn borrows(n: Node<'_>) -> bool {
-    n.descendants().any(|d| {
-        let value = match d.kind() {
-            N::Prefix => references::prefix(d)
-                .filter(|(o, _)| o.starts_with('&'))
-                .map(|(_, v)| v),
-            _ => d.method_receiver(),
-        };
-        value.is_some_and(|v| !place(bare(v)))
-    })
 }

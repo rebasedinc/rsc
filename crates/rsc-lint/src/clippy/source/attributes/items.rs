@@ -113,7 +113,7 @@ pub(super) fn check<'a>(
                         if first.start != arg.range.start {
                             let mut hit = SourceMatch::new(DUPLICATE, arg.range, "duplicated attribute")
                                 .advice("remove this attribute");
-                            hit.related = Some((first.clone(), "first defined here"));
+                            hit.related = Some((first.clone(), "first defined here".into()));
                             hit.site = owner.range().start;
                             hits.early.push(hit);
                         }
@@ -167,7 +167,7 @@ pub(super) fn check<'a>(
                 "item uses `packed` representation without ABI-qualification",
             )
             .advice("qualify the desired ABI explicitly via `#[repr(C, packed)]` or `#[repr(Rust, packed)]`");
-            hit.related = Some((label, "`packed` representation set here"));
+            hit.related = Some((label, "`packed` representation set here".into()));
             hits.late.push(hit);
         }
     }

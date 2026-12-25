@@ -235,8 +235,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
     }
 }
 
-// The pinned `needless_question_mark`: `Some(x?)` or `Ok(x?)` where `x` has the type of the whole value, so that neither
-// a coercion of the value nor a conversion of the error stands between them.
+// The pinned `needless_question_mark`: `Some(x?)` or `Ok(x?)` where `x` has the type of the whole value.
 fn rewrapped(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) {
     let (Some(path), Some(tried), None) = (first(n), arg(n), n.child_nodes().nth(2)) else {
         return;
@@ -246,28 +245,16 @@ fn rewrapped(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Outpu
         return;
     }
     let own = holder(f, n.range().start).unwrap_or(f);
-    let (Some(value), Some(typed)) = (first(tried), types.of(own)) else {
+    // The driver gives no finding when a macro gives the value.
+    let (Some(value), Some(typed)) = (first(tried).filter(|v| !word(*v, "!")), types.of(own)) else {
         return;
     };
     let name = match typed.variant(path) {
         Some(name @ ("Some" | "Ok")) => name,
         _ => return,
     };
-    let same =
-        |a: Option<&rsc_analysis::Ty>, b: Option<&rsc_analysis::Ty>| a.is_some_and(|a| Some(a) == b && certain(a));
-    let kept = typed.coerces(tried) == Some(false)
-        || same(typed.ty(tried).as_ref(), typed.expected(tried).map(|e| e.ty).as_ref());
-    let error = |ty: Option<rsc_analysis::Ty>| match ty {
-        Some(rsc_analysis::Ty::Std("Result", args)) => args.into_iter().nth(1),
-        _ => None,
-    };
-    if kept
-        && (name == "Some"
-            || same(
-                error(typed.ty(value)).as_ref(),
-                error(typed.expected(n).map(|e| e.ty)).as_ref(),
-            ))
-    {
+    let whole = typed.ty(n).filter(certain);
+    if whole.is_some() && whole == typed.ty(value) {
         out.add(
             "clippy::needless_question_mark",
             format!("enclosing `{name}` and `?` operator are unneeded"),

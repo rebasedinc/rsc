@@ -247,7 +247,11 @@ fn checked<'f>(facts: &'f Crate<'_>, rule: &str, level: Level, minor: u32) -> Ve
         crates: &[],
         macros: &[],
     };
-    check_crate(facts, &package, |e| if e.name == rule { level } else { Level::Allow })
+    let code = rsc_analysis::Source::new(facts);
+    let store = rsc_analysis::store::Store::standard();
+    check_crate(facts, &code, store, &package, |e| {
+        if e.name == rule { level } else { Level::Allow }
+    })
 }
 
 fn unreachable_pub<'f>(facts: &'f Crate<'_>) -> Vec<(usize, SourceMatch<'f>)> {

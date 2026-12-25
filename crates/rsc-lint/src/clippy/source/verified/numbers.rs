@@ -8,8 +8,8 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
     for item in items(root) {
         // Each `if` that follows `else`.
         let mut chained = Vec::new();
-        // The innermost function that holds the node, and its stated types once a rule needs them.
-        let (mut functions, mut typed): (Vec<Node<'_>>, _) = (Vec::new(), None);
+        // The innermost function that holds the node.
+        let mut functions: Vec<Node<'_>> = Vec::new();
         // Preorder visits a const context and a parenthesized group before the nodes in them.
         let mut consts = Vec::new();
         let mut group: Option<(Span, Span)> = None;
@@ -76,7 +76,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
                     if let Some(f) = functions.last() {
                         infinities(*f, n, span.clone(), &mut types, out);
                         remainder(*f, n, span.clone(), &mut types, out);
-                        stated((root, *f, n), span.clone(), exports, &mut typed, out);
+                        recast(*f, n, span.clone(), &mut types, out);
                     }
                     // `contains` is not a const function.
                     if !consts.iter().any(|r| r.contains(&n.range().start))
@@ -639,16 +639,8 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
     float.parse().ok().map(|v| (v, true))
 }
 
-// The pinned `unnecessary_cast` to the type that the syntax states. The stated types of each function come from
-// `rsc_analysis::Declared`, built once per function.
-fn stated<'a>(
-    (root, f, n): (Node<'a>, Node<'a>, Node<'a>),
-    span: Span,
-    exports: Exports<'_>,
-    typed: &mut Option<(Span, rsc_analysis::Declared<'a>)>,
-    out: &mut Output,
-) {
-    use rsc_analysis::{INTEGERS, Type};
+// The pinned `unnecessary_cast` to the type of the value.
+fn recast(f: Node<'_>, n: Node<'_>, span: Span, types: &mut Inferred<'_>, out: &mut Output) {
     let Some([a, o, b]) = binary(n) else { return };
     // The literal form of `unnecessary_cast` owns a numeric literal, also a negated one. A byte literal is not one.
     let numeric = |x: Node<'_>| {
@@ -661,66 +653,35 @@ fn stated<'a>(
         x.kind() == N::Literal && src(x).starts_with(|c: char| c.is_ascii_digit())
     };
     let to = src(b);
-    if src(o) != "as" || !INTEGERS.contains(&to) && !matches!(to, "f32" | "f64" | "char") || numeric(a) {
+    if src(o) != "as" || !INTEGERS.contains(&to) && !matches!(to, "f32" | "f64" | "char" | "bool") || numeric(a) {
         return;
     }
-    if typed.as_ref().is_none_or(|(r, _)| *r != f.range()) {
-        *typed = Some((f.range(), exports.declared(root, f)));
-    }
-    let Some((_, d)) = typed.as_ref() else { return };
-    // The parent in the compiler's tree, which has no parentheses. Only a finding needs it.
-    let parent = || {
-        ancestors(f, n)
-            .into_iter()
-            .rev()
-            .find(|x| !(x.kind() == N::Aggregate && src(*x).starts_with('(') && one(*x).is_some()))
-    };
-    if d.ty(a) != Some(Type::Stated(to)) {
+    let Some(typed) = types
+        .of(f)
+        .filter(|t| matches!(t.ty(a), Some(Ty::Std(own, _)) if own == to))
+    else {
         return;
-    }
-    // The pinned rule skips a local whose value calls a function of another crate, which can return an alias.
-    let locals = d.locals();
-    let owners: Vec<Span> = nodes(root, N::Item)
-        .filter(|x| word(*x, "impl") || word(*x, "trait"))
-        .map(|x| x.range())
-        .collect();
-    let free = |name: &str| {
-        nodes(root, N::Item).any(|x| {
-            function(x)
-                && super::name(x) == Some(name)
-                && !owners
-                    .iter()
-                    .any(|r| r.start < x.range().start && x.range().end <= r.end)
-        })
     };
-    let external = nodes(a, N::Path)
-        .filter_map(|p| locals.get(locals.at(p.range().start)?)?.value.clone())
-        .filter_map(|r| d.node(&r))
-        .any(|v| {
-            nodes(v, N::Postfix).any(|c| {
-                first(c).is_some_and(|callee| {
-                    callee.kind() == N::Path
-                        && slice(c, callee.range().end..c.range().end).starts_with('(')
-                        && !src(callee).starts_with("Self::")
-                        && !free(src(callee))
-                })
-            })
-        });
+    // The parent in the compiler's tree, which has no parentheses.
+    let parent = ancestors(f, n)
+        .into_iter()
+        .rev()
+        .find(|x| !(x.kind() == N::Aggregate && src(*x).starts_with('(') && one(*x).is_some()));
     // Removing a cast that holds an unsuffixed literal can change the inference of a method receiver.
     let unsuffixed = nodes(a, N::Literal).any(|l| {
         let text = src(l);
         text.starts_with(|c: char| c.is_ascii_digit())
             && !INTEGERS.iter().chain(&["f32", "f64"]).any(|t| text.ends_with(t))
     });
-    if external || unsuffixed && parent().is_some_and(|p| p.kind() == N::Postfix) {
+    let above = parent.map(|p| p.kind());
+    if unsuffixed && above == Some(N::Postfix) || typed.aliased(a) {
         return;
     }
     let inner = bare(a);
-    let above = parent();
-    let edit = if above.is_some_and(|p| p.kind() == N::Prefix && src(p).starts_with('&')) {
+    let cast = binary(inner).is_some_and(|[_, o, _]| src(o) == "as");
+    let edit = if parent.is_some_and(|p| p.kind() == N::Prefix && src(p).starts_with('&')) {
         format!("{{ {} }}", src(a))
-    } else if above.is_some_and(|p| p.kind() == N::Postfix)
-        && (inner.kind() == N::Prefix || binary(inner).is_some_and(|[_, o, _]| src(o) == "as"))
+    } else if (cast && above == Some(N::Prefix) || (cast || inner.kind() == N::Prefix) && above == Some(N::Postfix))
         && inner.range() == a.range()
     {
         format!("({})", src(a))

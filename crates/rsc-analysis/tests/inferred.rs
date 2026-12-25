@@ -1,19 +1,29 @@
 //! The type of an expression and the facts about it that the crate states. `«` and `»` mark the expression of a case.
 //! Each answer follows from the rules of the language, written by hand. An unknown part gives no answer, so a rule can
-//! stay silent.
+//! stay silent. `cargo xtask compare-types` asks the compiler about each expression of a whole project.
 
-use rsc_analysis::{SelfKind, Ty, Typed, Types};
-use rsc_resolve::{Crate, Input};
+use std::{fs, io, path::Path};
+
+use rsc_analysis::{SelfKind, Source, Ty, Typed, Types, store::Store};
+use rsc_resolve::{Input, expand::Expanded};
 use rsc_syntax::{Edition, NodeKind as N, SyntaxNode};
 
-fn ask<T>(marked: &str, question: impl FnOnce(&Types<'_>, &Typed<'_, '_>, SyntaxNode<'_>) -> T) -> T {
+#[path = "../fuzz/check_record.rs"]
+mod check_record;
+
+fn ask<T>(marked: &str, question: impl FnOnce(&Types<'_>, &Typed<'_>, SyntaxNode<'_>) -> T) -> T {
     ask_in(Edition::E2024, marked, question)
 }
 
-fn ask_in<T>(
+fn ask_in<T>(edition: Edition, marked: &str, question: impl FnOnce(&Types<'_>, &Typed<'_>, SyntaxNode<'_>) -> T) -> T {
+    ask_with(Store::standard(), edition, marked, question)
+}
+
+fn ask_with<T>(
+    store: Store,
     edition: Edition,
     marked: &str,
-    question: impl FnOnce(&Types<'_>, &Typed<'_, '_>, SyntaxNode<'_>) -> T,
+    question: impl FnOnce(&Types<'_>, &Typed<'_>, SyntaxNode<'_>) -> T,
 ) -> T {
     let (before, rest) = marked.split_once('«').expect("a start mark");
     let (value, after) = rest.split_once('»').expect("an end mark");
@@ -21,12 +31,12 @@ fn ask_in<T>(
     let range = before.len()..before.len() + value.len();
     let input = Input {
         edition,
-        crates: &["dependency"],
+        crates: &["dependency", "used"],
         cfg: &|key, value| Some(key == "target_pointer_width" && value == Some("32")),
     };
-    let facts = Crate::read("lib.rs", &input, &mut |path: &str| {
-        (path == "lib.rs").then_some(source.as_bytes())
-    });
+    let load = |path: &str| (path == "lib.rs").then_some(source.as_bytes());
+    let expanded = Expanded::read("case", "lib.rs", input, load, || false).expect("a crate");
+    let (facts, code) = (expanded.written(), expanded.facts());
     let root = facts.files().next().expect("the root file").1.root();
     let nodes = || {
         root.descendants()
@@ -39,7 +49,8 @@ fn ask_in<T>(
     let expression = nodes()
         .find(|n| n.range() == range && n.kind() != N::Statement)
         .expect("a marked expression");
-    let types = Types::new(&facts);
+    let code = Source::new(&code);
+    let types = Types::new(&facts, &code, store);
     let typed = Typed::of(&types, 0, &function.range()).expect("a function with a body");
     question(&types, &typed, expression)
 }
@@ -48,246 +59,280 @@ fn std(name: &'static str, args: &[Ty]) -> Ty {
     Ty::Std(name, args.to_vec())
 }
 
-/// A wrong type makes a rule report correct code. A branch that never ends takes the type of the others.
+/// The type of the marked expression as rustc prints it.
+fn shown(edition: Edition, marked: &str) -> Option<String> {
+    ask_in(edition, marked, |_, typed, n| typed.display(&typed.ty(n)?))
+}
+
+/// Contract: an expression has the type that rustc gives it, or none when a part of the type is not known. Defect: a
+/// rule reports correct code, or its edit does not compile.
 #[test]
 fn types() {
-    let byte = || std("u8", &[]);
+    let map = "use std::collections::HashMap; fn f(mut a: HashMap<u8, bool>) { ";
     let cases = [
-        ("fn f() { let x = «None»; }", std("Option", &[Ty::Unknown])),
-        ("struct None; fn f() { let x = «None»; }", Ty::Local(0, 0, Vec::new())),
+        // A name of the crate hides the name of the library.
+        ("fn f() { let x = «None::<u8>»; }", "Option<u8>"),
+        ("fn f() { let x = «None»; }", ""),
+        ("struct None; fn f() { let x = «None»; }", "None"),
+        ("struct Some(u8); fn f() { let x = «Some(1)»; }", "Some"),
+        ("enum L { None } use L::*; fn f() { let x = «None»; }", "L"),
+        ("use std::rc::*; fn f(a: Weak<u8>) { let x = «a»; }", "Weak<u8>"),
         (
-            "struct Some(u8); fn f() { let x = «Some(1)»; }",
-            Ty::Local(0, 0, Vec::new()),
+            "mod m { pub struct Weak<T>(T); } use m::*; fn f(a: Weak<bool>) { «a»; }",
+            "Weak<bool>",
         ),
-        (
-            "enum L { None } use L::*; fn f() { let x = «None»; }",
-            Ty::Local(0, 0, Vec::new()),
-        ),
+        // A branch that never ends takes the type of the others.
         (
             "fn f(c: bool) { let x = «if c { None } else { Some(1u8) }»; }",
-            std("Option", &[byte()]),
+            "Option<u8>",
         ),
-        ("fn f(c: bool) { let x = «if c { return; } else { 1u8 }»; }", byte()),
+        ("fn f(c: bool) { let x = «if c { return; } else { 1u8 }»; }", "u8"),
         (
             "macro_rules! out { () => { return } } fn f(c: bool) { let x = «if c { out!(); } else { 1u8 }»; }",
-            byte(),
+            "u8",
         ),
         (
             "macro_rules! out { () => { return } } fn f(c: bool) { let x = «if c { out!(); } else { out!() }»; }",
-            Ty::Unknown,
+            "!",
         ),
-        (
-            "fn f(c: bool) { let x = «if c { dbg!(c); } else {}»; }",
-            Ty::Tuple(Vec::new()),
-        ),
-        (
-            "fn f(c: u8) { let x = «match c { 0 => { dependency::call(); } _ => dependency::value() }»; }",
-            Ty::Unknown,
-        ),
-        ("struct S<T> { a: T } fn f(s: S<u8>) { let x = «s.a»; }", byte()),
+        ("fn f(c: bool) { let x = «if c { dbg!(c); } else {}»; }", "()"),
         (
             "fn f(r: Result<u8, ()>) -> Result<(), ()> { let x = «r?»; Ok(()) }",
-            byte(),
+            "u8",
         ),
-        ("fn f<T>(a: T) { let x = «a»; }", Ty::Param("T".into())),
-        ("fn f(a: dependency::Value) { let x = «a»; }", Ty::Unknown),
+        ("fn f() -> Result<(), u8> { «Err(1)?»; Ok(()) }", "!"),
+        (
+            "#![feature(try_blocks)] fn f(r: Option<u8>) { let x: Option<u8> = «try { r? }»; }",
+            "Option<u8>",
+        ),
+        // The configuration decides which code exists.
         (
             "fn f() { #[cfg(all())] let a = 1u8; #[cfg(any())] let a = None; let x = «a»; }",
-            byte(),
+            "u8",
         ),
         (
             "fn f() { let x = «{ #[cfg(all())] { 1u8 } #[cfg(any())] f(); }»; }",
-            byte(),
+            "u8",
         ),
-        // An argument of a standard macro is code of the function. A macro of the crate reads its input in its own way.
-        ("fn f(a: u8) { println!(\"{}\", «a»); }", byte()),
-        ("fn f(a: u8) { assert!({ fn g() {} «a» == 1 }); }", byte()),
-        ("fn g() -> u8 { 1 } fn f() { «vec![g(), 2]»; }", std("Vec", &[byte()])),
+        // A macro call has the type of its expansion. An argument is code of the function.
+        ("fn f(a: u8) { println!(\"{}\", «a»); }", "u8"),
+        ("fn f(a: u8) { assert!({ fn g() {} «a» == 1 }); }", "u8"),
+        ("fn g() -> u8 { 1 } fn f() { «vec![g(), 2]»; }", "Vec<u8>"),
         (
-            "macro_rules! vec { ($a:expr) => { 1u16 } } fn f(a: u8) { «vec![a]»; }",
-            Ty::Unknown,
+            "macro_rules! vec { ($a:expr) => { 1u16 } } fn f(a: u8) { let x = «vec![a]»; }",
+            "u16",
         ),
-        ("fn f(a: u8) { «dbg!(a)»; }", byte()),
-        ("fn f(a: u8) { «dbg!(a, a)»; }", Ty::Tuple(vec![byte(), byte()])),
+        ("fn f(a: u8) { «dbg!(a)»; }", "u8"),
+        ("fn f(a: u8) { «dbg!(a, a)»; }", "(u8, u8)"),
+        // A later use decides an open type.
+        ("fn f() { let mut a = Vec::new(); a.push(1u8); «a»; }", "Vec<u8>"),
         (
-            "fn f(a: &[u8; 2]) { let [x, ..] = a; let y = «x»; }",
-            Ty::Ref(false, Box::new(byte())),
+            "fn f(a: &str) { let b = «a.parse()»; let c: Result<u8, _> = b; }",
+            "Result<u8, ParseIntError>",
         ),
-        ("fn f(a: &u8, b: u8) { let x = «a + b»; }", byte()),
-        ("fn f(a: String, b: &str) { let x = «a + b»; }", std("String", &[])),
+        ("fn f(a: u8) { let b = [«1», a]; }", "u8"),
+        ("fn f() { let a = «1.5»; }", "f64"),
+        ("struct S<T> { a: T } fn f(s: S<u8>) { let x = «s.a»; }", "u8"),
+        ("fn f<T>(a: T) { let x = «a»; }", "T"),
+        ("fn f<const N: u8>() { «N»; }", "u8"),
+        ("struct S; impl S { const N: u8 = 1; } fn f() { «S::N»; }", "u8"),
+        ("fn f() { let g = |a: u8| «a»; }", "u8"),
+        ("fn f(a: &[u8; 2]) { let [x, ..] = a; let y = «x»; }", "&u8"),
+        // The implementation of the operator states the result.
+        ("fn f(a: &u8, b: u8) { let x = «a + b»; }", "u8"),
+        ("fn f(a: String, b: &str) { let x = «a + b»; }", "String"),
+        (&format!("{map} «a[&1]»; }}"), "bool"),
         (
-            "use std::collections::HashMap; fn f(a: HashMap<u8, bool>) { let x = «a[&1]»; }",
-            std("bool", &[]),
+            "use std::num::Wrapping; fn f(a: Wrapping<u8>) { «a * a»; }",
+            "Wrapping<u8>",
         ),
+        ("use std::time::Duration; fn f(a: Duration) { «a * 2»; }", "Duration"),
         (
-            "use std::rc::*; fn f(a: Weak<u8>) { let x = «a»; }",
-            std("Weak", &[byte()]),
+            "use std::time::Instant; fn f(a: Instant, b: Instant) { «a - b»; }",
+            "Duration",
         ),
+        ("use std::num::NonZeroU8; fn f(a: u8, b: NonZeroU8) { «a / b»; }", "u8"),
+        ("fn f(a: f16) { «a * 2.0»; }", "f16"),
         (
-            "mod m { pub struct Weak; } use m::*; fn f(a: Weak) { let x = «a»; }",
-            Ty::Local(0, 8, Vec::new()),
+            "struct S; impl std::ops::Add for S { type Output = u8; } fn f(a: S, b: S) { «a + b»; }",
+            "u8",
         ),
-        ("fn f<const N: u8>() { «N»; }", byte()),
-        ("struct S; impl S { const N: u8 = 1; } fn f() { «S::N»; }", byte()),
-        ("fn f() { let g = |a: u8| «a»; }", byte()),
-    ];
-    for (source, expected) in cases {
-        let found = ask(source, |_, typed, n| typed.ty(n));
-        assert_eq!(found.unwrap_or(Ty::Unknown), expected, "{source}");
-    }
-}
-
-/// Contract: an operator gives the type that its implementation in the library or in the crate states. A path to a
-/// function of a standard type names the function of the library before one of a trait of the crate. Defect: a rule
-/// takes the result of `TcpStream::shutdown` for the `()` of a trait function (ureq 3.5.2).
-#[test]
-fn results() {
-    let byte = || std("u8", &[]);
-    let cases = [
-        ("fn f(a: Wrapping<u8>) { «a * a»; }", std("Wrapping", &[byte()])),
-        ("fn f(a: Duration) { «a * 2»; }", std("Duration", &[])),
-        ("fn f(a: Instant, b: Instant) { «a - b»; }", Ty::Unknown),
-        ("fn f(a: u8, b: NonZeroU8) { «a / b»; }", byte()),
-        ("fn f(a: f16) { «a * 2.0»; }", std("f16", &[])),
+        // A function, a method and a constant of the library.
+        ("fn f(a: u8) { «a.wrapping_mul(3)»; }", "u8"),
+        ("fn f(a: u8) { «a.ilog2()»; }", "u32"),
+        ("fn f(a: f32) { «a.is_nan()»; }", "bool"),
+        ("fn f() { «size_of::<u8>()»; }", "usize"),
+        ("fn f(a: u8) { «std::hint::black_box(a)»; }", "u8"),
+        ("fn f() { «u8::MAX»; }", "u8"),
+        ("fn f() { «u8::BITS»; }", "u32"),
+        ("fn f(a: u8) { «a.checked_add(1)»; }", "Option<u8>"),
+        ("fn f(a: Option<String>) { «a.as_deref()»; }", "Option<&str>"),
+        ("fn f(a: &str) { «a.to_owned()»; }", "String"),
+        ("fn f(a: &&str) { «a.to_owned()»; }", "&str"),
+        ("fn f(a: &std::path::Path) { «a.to_owned()»; }", "PathBuf"),
+        ("fn f(a: std::ffi::CString) { «a.as_c_str()»; }", "&CStr"),
+        ("fn f() { «std::borrow::Cow::from(\"a\")»; }", "Cow<'_, str>"),
         (
-            "struct S; impl Add for S { type Output = u8; } fn f(a: S, b: S) { «a + b»; }",
-            byte(),
+            "fn f(a: String) { let b: std::borrow::Cow<str> = «a.into()»; }",
+            "Cow<'_, str>",
         ),
-        ("fn f(a: u8) { «a.wrapping_mul(3)»; }", byte()),
-        ("fn f(a: u8) { «a.ilog2()»; }", std("u32", &[])),
-        ("fn f(a: f32) { «a.is_nan()»; }", std("bool", &[])),
-        ("fn f() { «size_of::<u8>()»; }", std("usize", &[])),
-        ("fn f(a: u8) { «std::hint::black_box(a)»; }", byte()),
-        (
-            "trait Zero { fn zero() -> Self; } impl Zero for u8 { fn zero() -> Self { 0 } } fn f() { «u8::zero()»; }",
-            byte(),
-        ),
-        (
-            "trait Stop { fn halt(&self); } impl Stop for TcpStream { fn halt(&self) { «TcpStream::halt(self)»; } }",
-            Ty::Tuple(vec![]),
-        ),
-        (
-            "trait Stop { fn shutdown(&self); } impl Stop for TcpStream { fn shutdown(&self) { «TcpStream::shutdown(self)»; } }",
-            Ty::Unknown,
-        ),
-        (
-            "trait Stop { fn shutdown(&self); } impl Stop for TcpStream { fn shutdown(&self) { «self.shutdown()»; } }",
-            Ty::Unknown,
-        ),
-        (
-            "trait Power { fn pow(self) -> bool; } impl Power for u8 { fn pow(self) -> bool { «u8::pow(self)» } }",
-            byte(),
-        ),
-    ];
-    let uses = "use std::{net::TcpStream, num::{NonZeroU8, Wrapping}, ops::Add, time::{Duration, Instant}};";
-    for (source, expected) in cases {
-        let found = ask(&format!("{uses} {source}"), |_, typed, n| typed.ty(n));
-        assert_eq!(found.unwrap_or(Ty::Unknown), expected, "{source}");
-    }
-}
-
-/// Contract: a method, a constant and a range of the standard library give the type that its documentation states for
-/// the type of the receiver. Defect: a rule on an iterator, a map or a borrowed path reports another type, or it misses
-/// a chain.
-#[test]
-fn standard_library() {
-    let byte = || std("u8", &[]);
-    let text = || std("str", &[]);
-    let shared = |ty| Ty::Ref(false, Box::new(ty));
-    let items = |ty| std("Iterator", &[ty]);
-    let option = |ty| std("Option", &[ty]);
-    let map = "use std::collections::HashMap; fn f(mut a: HashMap<u8, bool>) { ";
-    let pair = || Ty::Tuple(vec![byte(), std("bool", &[])]);
-    let borrowed = || Ty::Tuple(vec![shared(byte()), shared(std("bool", &[]))]);
-    let cases = [
-        ("fn f(a: Vec<u8>) { «a.into_iter()»; }", items(byte())),
-        ("fn f(a: &Vec<u8>) { «a.into_iter()»; }", items(shared(byte()))),
-        ("fn f(a: [u8; 2]) { «a.into_iter()»; }", items(byte())),
-        (&format!("{map} «a.into_iter()»; }}"), items(pair())),
-        (&format!("{map} «(&a).into_iter()»; }}"), items(borrowed())),
-        (&format!("{map} «a.iter()»; }}"), items(borrowed())),
-        (&format!("{map} «a.into_values()»; }}"), items(std("bool", &[]))),
-        ("fn f(a: &[u8]) { «a.iter().rev().next()»; }", option(shared(byte()))),
-        (
-            "use std::{iter::Peekable, str::Chars}; struct S<'a>(Peekable<Chars<'a>>); fn f(mut a: S<'_>) { «a.0.peek()»; }",
-            option(shared(std("char", &[]))),
-        ),
-        ("fn f(mut a: std::vec::IntoIter<u8>) { «a.next()»; }", option(byte())),
-        ("fn f(a: &str) { «a.chars().map(g)»; }", items(Ty::Unknown)),
-        ("fn f(a: impl Iterator<Item = u8>) { «a»; }", items(byte())),
-        (
-            "trait Iterator {} fn f(a: impl Iterator<Item = u8>) { «a»; }",
-            Ty::Unknown,
-        ),
-        ("fn f(a: u8) { «0..a»; }", std("Range", &[byte()])),
-        ("fn f(a: u8) { «(1..=a).next_back()»; }", option(byte())),
-        ("fn f() { «u8::MAX»; }", byte()),
-        ("fn f() { «u8::BITS»; }", std("u32", &[])),
-        ("fn f() { «None::<u8>»; }", option(byte())),
-        ("fn f(a: u8) { «a.checked_add(1)»; }", option(byte())),
-        ("fn f(a: Option<u8>) { «a.map(g)»; }", option(Ty::Unknown)),
-        ("fn f(a: Option<String>) { «a.as_deref()»; }", option(shared(text()))),
-        ("fn f(a: &str) { «a.to_owned()»; }", std("String", &[])),
-        ("fn f(a: &&str) { «a.to_owned()»; }", shared(text())),
-        ("fn f(a: &std::path::Path) { «a.to_owned()»; }", std("PathBuf", &[])),
-        (
-            "fn f(a: std::ffi::CString) { «a.as_c_str()»; }",
-            shared(std("CStr", &[])),
-        ),
-        ("fn f() { «std::borrow::Cow::from(\"a\")»; }", std("Cow", &[text()])),
-        ("fn f(a: String) { «std::borrow::Cow::from(a)»; }", Ty::Unknown),
-        ("fn f(a: String) { «String::as_str(&a)»; }", shared(text())),
-        ("fn f() { «b\"a\"»; }", shared(Ty::Array(Box::new(byte()), None))),
-        ("fn g<T>(a: T) -> T { a } fn f(a: u8) { «g(a)»; }", byte()),
-        (
-            "fn g<T>(a: u8) -> Vec<T> { g(a) } fn f() { «g::<u8>(1)»; }",
-            std("Vec", &[byte()]),
-        ),
-        ("struct S { a: u8 } fn f() { «vec![S { a: 1 }][0].a»; }", byte()),
-        (
-            "struct S; trait T { fn t(&self) -> u8; } impl T for S { fn t(&self) -> u8 { 1 } } fn f(a: S) { «a.t()»; }",
-            byte(),
-        ),
-        (
-            "#[derive(Clone)] struct S; fn f(a: &Option<S>) { «a.clone()»; }",
-            option(Ty::Local(0, 0, Vec::new())),
-        ),
-        ("struct S; fn f(a: &Option<S>) { «a.clone()»; }", Ty::Unknown),
-        ("fn f(a: &str) { «a.clone()»; }", shared(text())),
-        (
-            "fn f(a: &str) { «a.parse::<u8>()»; }",
-            std("Result", &[byte(), std("ParseIntError", &[])]),
-        ),
-        ("fn f(a: std::rc::Rc<String>) { «a.as_str()»; }", shared(text())),
-        (
-            "fn f(a: std::rc::Weak<u8>) { «a.upgrade()»; }",
-            option(std("Rc", &[byte()])),
-        ),
-        (
-            "fn f(a: std::cell::RefCell<u8>) { «a.borrow()»; }",
-            std("Ref", &[byte()]),
-        ),
+        ("fn f(a: String) { «String::as_str(&a)»; }", "&str"),
+        ("fn f() { «b\"a\"»; }", "&[u8; 1]"),
+        ("fn f(a: std::rc::Rc<String>) { «a.as_str()»; }", "&str"),
+        ("fn f(a: std::rc::Weak<u8>) { «a.upgrade()»; }", "Option<Rc<u8>>"),
+        ("fn f(a: std::cell::RefCell<u8>) { «a.borrow()»; }", "Ref<'_, u8>"),
         (
             "fn f(a: std::sync::Mutex<u8>) { «a.lock()»; }",
-            std("Result", &[std("MutexGuard", &[byte()]), Ty::Unknown]),
+            "Result<MutexGuard<'_, u8>, PoisonError<MutexGuard<'_, u8>>>",
+        ),
+        (&format!("{map} «a.entry(1).or_default()»; }}"), "&mut bool"),
+        ("fn f(a: *const u8) { «a.cast_mut()»; }", "*mut u8"),
+        // A method of the type comes before a method of a trait.
+        (
+            "trait Zero { fn zero() -> Self; } impl Zero for u8 { fn zero() -> Self { 0 } } fn f() { «u8::zero()»; }",
+            "u8",
         ),
         (
-            &format!("{map} «a.entry(1).or_default()»; }}"),
-            Ty::Ref(true, Box::new(std("bool", &[]))),
+            "trait Stop { fn shutdown(&self); } fn f<T: Stop>(a: std::net::TcpStream, how: std::net::Shutdown) \
+             { «a.shutdown(how)»; }",
+            "Result<(), Error>",
         ),
-        ("fn f(a: *const u8) { «a.cast_mut()»; }", std("*mut", &[byte()])),
+        (
+            "trait Power { fn pow(self) -> bool; } impl Power for u8 { fn pow(self) -> bool { «u8::pow(self, 2)»; true } }",
+            "u8",
+        ),
+        ("fn g<T>(a: T) -> T { a } fn f(a: u8) { «g(a)»; }", "u8"),
+        ("fn g<T>(a: u8) -> Vec<T> { g(a) } fn f() { «g::<u8>(1)»; }", "Vec<u8>"),
+        ("struct S { a: u8 } fn f() { «vec![S { a: 1 }][0].a»; }", "u8"),
+        (
+            "struct S; trait T { fn t(&self) -> u8; } impl T for S { fn t(&self) -> u8 { 1 } } fn f(a: S) { «a.t()»; }",
+            "u8",
+        ),
+        // `clone` copies the reference when the type below has no `Clone`.
+        (
+            "#[derive(Clone)] struct S; fn f(a: &Option<S>) { «a.clone()»; }",
+            "Option<S>",
+        ),
+        ("struct S; fn f(a: &Option<S>) { «a.clone()»; }", "&Option<S>"),
+        ("fn f(a: &str) { «a.clone()»; }", "&str"),
+        // The source of an unknown crate is not there. No answer depends on it.
+        ("fn f(a: dependency::Value) { let x = «a»; }", ""),
+        ("fn f(a: Vec<dependency::Value>) { let x = «a.len()»; }", "usize"),
+        ("fn f(a: Vec<dependency::Value>) { let x = «a.first()»; }", ""),
+        ("fn f() { let mut a = 1; dependency::call(&mut a); «a»; }", ""),
+        ("fn f() { let a = «1»; dependency::call(a); }", ""),
+        // The unknown type can have an own method that wins over the one of a trait.
+        ("fn f(a: &dependency::Value) { «a.next()»; }", ""),
+        ("fn f(a: &mut dependency::Value) { «a.to_string()»; }", ""),
+        // The glob import can give the variant.
+        (
+            "use dependency::*; fn f(a: &Kind) { match a { Small => «Small», _ => loop {} }; }",
+            "",
+        ),
+        ("fn f(a: &u8) { match a { b => «b» }; }", "&u8"),
+        // Code below an attribute macro has its types as written.
+        ("#[dependency::main] async fn f(a: Vec<u8>) { «a.len()»; }", "usize"),
+        (
+            "#[dependency::keep] fn g(a: u8) -> bool { true } fn f() { «g(1)»; }",
+            "bool",
+        ),
+        (
+            "#[dependency::async_trait] trait T { async fn g(&self) -> u8; } async fn f(a: &impl T) { «a.g().await»; }",
+            "u8",
+        ),
+        (
+            "#[dependency::async_recursion(?Send)] async fn g() -> u8 { 1 } async fn f() { «g().await»; }",
+            "u8",
+        ),
+        (
+            "#[derive(dependency::Clone)] struct S; fn f(a: &S) { «a.clone()»; }",
+            "",
+        ),
+        ("fn f(a: &str) { «a.chars().map(g)»; }", ""),
+        (
+            "type R<T, E = u8> = Result<T, E>; fn g() -> R<dependency::Value> { loop {} } fn f() { «g().err()»; }",
+            "Option<u8>",
+        ),
+        (
+            "trait A { type X; } impl<T: dependency::B> A for T { type X = u8; } impl<T: dependency::B> S<T> { fn f(a: T::X) { «a»; } } struct S<T>(T);",
+            "",
+        ),
+        (
+            "trait A { type X; fn g(a: Self::X); } impl<T: dependency::B> A for T { type X = u8; fn g(a: u8) { let b: T::X = loop {}; «b»; } }",
+            "",
+        ),
+        // What the code before an unknown call decides stays known.
+        (
+            "fn f(a: &[String]) { let (b, c): (Vec<_>, Vec<_>) = a.iter().map(String::as_str).partition(|b| b.is_empty()); dependency::call(&b); «c.first()»; }",
+            "Option<&&str>",
+        ),
+        ("fn f(a: proc_macro::TokenStream) { «a.is_empty()»; }", "bool"),
+        // Code in an editor can be wrong. A type without an end has no answer.
+        ("type A = B; type B = A; fn f(a: A) { «a»; }", ""),
+        ("type A<T> = (A<Vec<T>>, A<Box<T>>); fn f(a: A<u8>) { «a»; }", ""),
+        (
+            "trait A { type X; } struct S<T>(T); impl<T> A for S<T> { type X = <S<Vec<T>> as A>::X; } fn g<T>(a: S<T>) -> <S<T> as A>::X { loop {} } fn f() { «g(S(None))»; }",
+            "",
+        ),
+        (
+            "fn g<T, F: Fn(F) -> T>(a: F) -> T { loop {} } fn f() { «g(|a| a)»; }",
+            "",
+        ),
+        ("use std::iter::Iterator::Item; fn f(a: Item) { «a»; }", ""),
+        // The method decides the type of the parameter before the argument does.
+        (
+            "trait Same<R: ?Sized = Self> { fn same<'a>(&self, r: &'a R) -> &'a R; } impl<T> Same for [T] { fn same<'a>(&self, r: &'a Self) -> &'a Self { r } } fn f(a: &[u8], b: &[u8; 2]) { «a.same(b)»; }",
+            "&[u8]",
+        ),
     ];
     for (source, expected) in cases {
-        let found = ask(source, |_, typed, n| typed.ty(n));
-        assert_eq!(found.unwrap_or(Ty::Unknown), expected, "{source}");
+        let found = shown(Edition::E2024, source);
+        assert_eq!(found.as_deref().unwrap_or_default(), expected, "{source}");
     }
     // Before the edition 2021, `into_iter` on an array gives references.
-    let old = ask_in(
-        Edition::E2018,
-        "fn f(a: [u8; 2]) { «a.into_iter()»; }",
-        |_, typed, n| typed.ty(n),
-    );
-    assert_eq!(old, Some(items(shared(byte()))));
+    let array = "fn f(a: [u8; 2]) { «a.into_iter().next()»; }";
+    let found = [Edition::E2018, Edition::E2021].map(|edition| shown(edition, array));
+    assert_eq!(found, [Some("Option<&u8>".to_owned()), Some("Option<u8>".to_owned())]);
+}
+
+/// Contract: an iterator shows its item, and a trait of the crate with the name `Iterator` gives none. Defect: a rule on
+/// an iterator reports another chain, or it misses one.
+#[test]
+fn iterators() {
+    let byte = || std("u8", &[]);
+    let shared = |ty| Ty::Ref(false, Box::new(ty));
+    let map = "use std::collections::HashMap; fn f(a: HashMap<u8, bool>) { ";
+    let cases = [
+        ("fn f(a: Vec<u8>) { «a.into_iter()»; }", Some(byte())),
+        ("fn f(a: &Vec<u8>) { «a.into_iter()»; }", Some(shared(byte()))),
+        ("fn f(a: [u8; 2]) { «a.into_iter()»; }", Some(byte())),
+        (
+            &format!("{map} «a.into_iter()»; }}"),
+            Some(Ty::Tuple(vec![byte(), std("bool", &[])])),
+        ),
+        (
+            &format!("{map} «(&a).into_iter()»; }}"),
+            Some(Ty::Tuple(vec![shared(byte()), shared(std("bool", &[]))])),
+        ),
+        (&format!("{map} «a.into_values()»; }}"), Some(std("bool", &[]))),
+        ("fn f(a: &[u8]) { «a.iter().rev().skip(1)»; }", Some(shared(byte()))),
+        (
+            "use std::{iter::Peekable, str::Chars}; struct S<'a>(Peekable<Chars<'a>>); fn f(a: S<'_>) { «a.0»; }",
+            Some(std("char", &[])),
+        ),
+        ("fn f(a: impl Iterator<Item = u8>) { «a»; }", Some(byte())),
+        ("fn f(a: u8) { «0..a»; }", Some(byte())),
+        (
+            "fn f(a: &[dependency::Value]) { «a.iter()»; }",
+            Some(shared(Ty::Unknown)),
+        ),
+        ("trait Iterator {} fn f(a: impl Iterator) { «a»; }", None),
+        ("fn f(a: Vec<u8>) { «a»; }", None),
+    ];
+    for (source, expected) in cases {
+        let found = ask(source, |_, typed, n| typed.ty(n)?.items().cloned());
+        assert_eq!(found, expected, "{source}");
+    }
 }
 
 /// Contract: `receives` tells how a method takes its receiver, `origin` follows a local without a stated type to its
@@ -311,20 +356,20 @@ fn uses() {
         assert_eq!(found, expected, "{source}");
     }
     let origins = [
-        ("fn f() { let a = 1; let b = (a); «b»; }", Some("1")),
-        ("fn f() { let a: u8 = 1; «a»; }", None),
-        ("fn f(a: u8) { «a»; }", None),
+        ("fn f() { let a = 1; let b = (a); «b»; }", "1"),
+        ("fn f() { let a: u8 = 1; «a»; }", "a"),
+        ("fn f(a: u8) { «a»; }", "a"),
     ];
     for (source, expected) in origins {
-        let found = ask(source, |_, typed, n| typed.digits(n).map(str::to_owned));
-        assert_eq!(found.as_deref(), expected, "{source}");
+        let found = ask(source, |_, typed, n| typed.origin(n).map(|n| n.text().to_vec()));
+        assert_eq!(found.as_deref(), Some(expected.as_bytes()), "{source}");
     }
     let owner = ask("fn f() { «String::as_str»; }", |_, typed, n| typed.qualifier(n));
     assert_eq!(owner, std("String", &[]));
 }
 
 /// An edit that moves an expression into a closure loses an adjustment of the compiler. The compiler borrows a reference
-/// again at each place that states one.
+/// again at each place that states one, and it makes a new value of a type with `dyn`.
 #[test]
 fn coercions() {
     let cases = [
@@ -333,6 +378,7 @@ fn coercions() {
         ("fn g(a: Vec<u8>) {} fn f(a: Vec<u8>) { g(«a»); }", Some(false)),
         ("fn g(a: &str) {} fn f(a: &String) { g(«a»); }", Some(true)),
         ("fn g<T>(a: T) {} fn f(a: String) { g(«a»); }", Some(false)),
+        ("fn f(a: Box<dyn Send>) -> Box<dyn Send> { «a» }", Some(true)),
         ("fn f(a: &u8) { dependency::call(«a»); }", None),
         (
             "fn f(a: &'static [u8; 2]) -> Option<&'static [u8]> { «Some(a)» }",
@@ -342,9 +388,53 @@ fn coercions() {
             "fn f(a: &[u8; 2]) -> &[u8] { #[cfg(all())] { «a» } #[cfg(any())] { a } }",
             Some(true),
         ),
+        ("fn f(a: Box<u8>) -> Box<dyn Send> { («a») }", Some(true)),
+        ("fn f(a: Box<u8>) { «a» as Box<dyn Send>; }", Some(true)),
+        // An unknown method, field or operator can borrow the value.
+        ("fn f(a: String) { «a».call(); }", None),
+        (
+            "struct S; impl std::ops::Deref for S { type Target = dependency::V; fn deref(&self) -> &dependency::V { loop {} } } fn f(a: S) { «a».x; }",
+            None,
+        ),
+        (
+            "struct S; impl PartialEq<S> for u8 { fn eq(&self, _: &S) -> bool { true } } fn f(a: u8) { «a» == dependency::V; }",
+            None,
+        ),
     ];
     for (source, expected) in cases {
         assert_eq!(ask(source, |_, typed, n| typed.coerces(n)), expected, "{source}");
+    }
+    // The references that the compiler removes. A raw pointer keeps the one that it points at.
+    let removed = [
+        ("fn g(a: &u8) {} fn f(a: &u8) { g(«&a»); }", Some((2, false))),
+        (
+            "fn g(a: &mut u8) {} fn f(mut a: &mut u8) { g(«&mut a»); }",
+            Some((2, true)),
+        ),
+        ("fn f(mut a: &mut u8) { let b = «&mut a» as *mut _; }", Some((1, false))),
+        ("fn g(a: u8) {} fn f(a: u8) { g(«a»); }", None),
+        // A `ref mut` binding borrows the place as mutable.
+        (
+            "fn f(a: &mut Vec<Option<u8>>) { if let Some(ref mut b) = «a»[0] {} }",
+            Some((1, true)),
+        ),
+        (
+            "fn f(a: &mut Vec<Option<u8>>) { match «a»[0] { Some(ref mut b) => {} None => {} } }",
+            Some((1, true)),
+        ),
+        // An unknown part inside a type does not change the number. Two unknown types can differ.
+        (
+            "fn g(a: &[dependency::V]) {} fn f(a: &[dependency::V]) { g(«&a»); }",
+            Some((2, false)),
+        ),
+        (
+            "fn g(a: &u8) {} fn f(a: &mut dependency::V) { g(«&a»); }",
+            Some((2, false)),
+        ),
+        ("fn g(a: &dependency::V) {} fn f(a: &dependency::V) { g(«&a»); }", None),
+    ];
+    for (source, expected) in removed {
+        assert_eq!(ask(source, |_, typed, n| typed.dereferences(n)), expected, "{source}");
     }
 }
 
@@ -383,34 +473,83 @@ fn drops() {
     assert_eq!(found, Some((Some(true), Some(false))));
 }
 
-/// A trait of the crate with the name of a standard trait has other methods.
+/// Contract: a type implements the traits that the library and the crate state for it. A trait of the crate with the name
+/// of a standard trait is another trait. Defect: an edit does not compile, or it changes the behavior.
 #[test]
 fn traits() {
-    let cases = [
-        ("fn f(a: impl Iterator<Item = u8>) { «a»; }", "std::iter::Iterator"),
+    let holds = [
+        (
+            "fn f(a: impl Iterator<Item = u8>) { «a»; }",
+            "iter::Iterator",
+            Some(true),
+        ),
         (
             "fn f<T: ExactSizeIterator>(a: T) { «a»; }",
-            "std::iter::ExactSizeIterator",
+            "iter::Iterator",
+            Some(true),
         ),
-        ("fn f<T>(a: T) where T: std::io::Read + Send { «a»; }", "std::io::Read"),
-        ("fn f(a: Box<dyn std::io::Write>) { «a»; }", "std::io::Write"),
-        ("trait Iterator {} fn f(a: impl Iterator) { «a»; }", ""),
-        ("fn f(a: Vec<u8>) { «a»; }", ""),
+        (
+            "fn f<T>(a: T) where T: std::io::Read + Send { «a»; }",
+            "io::Read",
+            Some(true),
+        ),
+        ("fn f(a: Box<dyn std::io::Write>) { «a»; }", "io::Write", Some(true)),
+        (
+            "trait Iterator {} fn f(a: impl Iterator) { «a»; }",
+            "iter::Iterator",
+            Some(false),
+        ),
+        ("fn f(a: Vec<u8>) { «a»; }", "iter::Iterator", Some(false)),
+        ("fn f<T>(a: T) { «a»; }", "clone::Clone", Some(false)),
+        ("fn f(a: dependency::Value) { «a»; }", "clone::Clone", None),
+        (
+            "#[derive(dependency::Copy)] struct S; fn f(a: S) { «a»; }",
+            "clone::Clone",
+            None,
+        ),
+        (
+            "#[dependency::derive] struct S; fn f(a: S) { «a»; }",
+            "clone::Clone",
+            None,
+        ),
+        // This macro boxes each future, so nothing in it is pinned.
+        (
+            "#[dependency::async_trait] trait T { async fn g(&self); } fn f(a: &impl T) { «a.g()»; }",
+            "marker::Unpin",
+            Some(true),
+        ),
+        (
+            "#[derive(Clone, Copy)] struct S<T: ?Sized>(T); fn f(a: S<String>) { «a»; }",
+            "marker::Copy",
+            Some(false),
+        ),
+        (
+            "#[derive(Clone, Copy)] struct S<const N: usize, T>([T; N]); fn f(a: S<2, u8>) { «a»; }",
+            "marker::Copy",
+            Some(true),
+        ),
+        // A derive adds `T::X: Copy` here.
+        (
+            "trait X { type X; } #[derive(Clone, Copy)] struct S<T: X>(T::X); fn f<T: X + Copy>(a: S<T>) { «a»; }",
+            "marker::Copy",
+            Some(false),
+        ),
+        (
+            "trait X { type X; } #[derive(Clone, Copy)] struct S<T: X>(T::X); fn f<T: X<X = u8> + Copy>(a: S<T>) { «a»; }",
+            "marker::Copy",
+            Some(true),
+        ),
+        // The library states that `&Box<[T]>` is no iterator. This says nothing about another type.
+        ("fn f(a: &Box<[u8]>) { «a»; }", "iter::Iterator", Some(false)),
+        ("fn f(a: &dependency::Value) { «a»; }", "iter::Iterator", None),
+        ("fn f(a: &mut dependency::Value) { «a»; }", "clone::Clone", Some(false)),
     ];
-    for (source, expected) in cases {
-        assert_eq!(
-            ask(source, |_, typed, n| typed.traits(n)).join(" "),
-            expected,
-            "{source}"
-        );
+    for (source, path, expected) in holds {
+        let found = ask(source, |_, typed, n| typed.holds(&typed.ty(n)?, path));
+        assert_eq!(found, expected, "{source}");
     }
-}
-
-/// A rule reads the implementations that the crate writes or derives. A trait with the same name in the crate is
-/// another trait.
-#[test]
-fn implementations() {
-    let cases = [
+    // A rule reads the implementations that the crate writes or derives.
+    let own = [
         ("#[derive(Clone)] struct S; fn f(a: S) { «a»; }", true),
         (
             "struct S; impl Clone for S { fn clone(&self) -> S { S } } fn f(a: S) { «a»; }",
@@ -422,7 +561,7 @@ fn implementations() {
             false,
         ),
     ];
-    for (source, expected) in cases {
+    for (source, expected) in own {
         let found = ask(source, |types, typed, n| {
             Some(types.implements(&typed.ty(n)?, "clone::Clone"))
         });
@@ -533,16 +672,15 @@ fn fixed() {
     }
 }
 
-/// Contract: a number has the name of its type, or the open name that rustc prints. Defect: a rule reads a type of the
-/// crate as a number.
+/// Contract: a number has the name of its type. Defect: a rule reads a type of the crate as a number.
 #[test]
 fn numbers() {
     let cases = [
         ("fn f(a: u8) { «a + 1»; }", Some("u8")),
         ("fn f(a: &u8) { «1 & *a»; }", Some("u8")),
         ("fn f(a: &&f32) { «a»; }", Some("f32")),
-        ("fn f() { «1 + 2»; }", Some("{integer}")),
-        ("fn f() { let a = 1.5; «-a»; }", Some("{float}")),
+        ("fn f() { «1 + 2»; }", Some("i32")),
+        ("fn f() { let a = 1.5; «-a»; }", Some("f64")),
         ("struct S; fn f(a: S) { «a»; }", None),
         ("fn f(a: dependency::Value) { «a + 1»; }", None),
     ];
@@ -559,6 +697,7 @@ fn operators() {
     let shared = |ty: Ty| Ty::Ref(false, Box::new(ty));
     let vector = |item| std("Vec", &[std(item, &[])]);
     let [byte, wide, text] = ["u8", "u16", "str"].map(|name| std(name, &[]));
+    let local = Ty::Local(0, 0, Vec::new());
     let cases = [
         (byte.clone(), "ops::Add", shared(byte.clone()), Some(true)),
         (byte.clone(), "ops::Add", wide.clone(), Some(false)),
@@ -567,23 +706,16 @@ fn operators() {
         (std("String", &[]), "cmp::PartialEq", shared(text.clone()), Some(true)),
         (std("String", &[]), "ops::AddAssign", shared(text), Some(true)),
         (vector("u8"), "cmp::PartialEq", vector("u8"), Some(true)),
-        (vector("u8"), "cmp::PartialEq", byte.clone(), None),
-        (Ty::Unknown, "ops::Add", byte.clone(), None),
+        (vector("u8"), "cmp::PartialEq", byte.clone(), Some(false)),
+        (local.clone(), "ops::Add", byte.clone(), Some(true)),
+        (local.clone(), "ops::Add", wide, Some(false)),
+        (local.clone(), "cmp::PartialEq", local, Some(true)),
+        (Ty::Unknown, "ops::Add", byte, None),
     ];
     for (a, path, b, expected) in cases {
-        assert_eq!(
-            ask(own, |types, _, _| types.operates(&a, path, &b)),
-            expected,
-            "{a:?} {path} {b:?}"
-        );
+        let found = ask(own, |_, typed, _| typed.operates(&a, path, &b));
+        assert_eq!(found, expected, "{a:?} {path} {b:?}");
     }
-    let found = ask(own, |types, typed, n| {
-        let ty = typed.ty(n)?;
-        let fits =
-            [("ops::Add", &byte), ("ops::Add", &wide), ("cmp::PartialEq", &ty)].map(|(p, b)| types.operates(&ty, p, b));
-        Some((fits, types.operated(&ty, "ops::Add", &byte)))
-    });
-    assert_eq!(found, Some(([Some(true), Some(false), Some(true)], Some(wide))));
 }
 
 /// Contract: a shared reference to a cell changes its value, but not through a pointer in the type. `From` holds where
@@ -604,18 +736,17 @@ fn conversions() {
         );
     }
     let own = "struct S; impl From<u8> for S { fn from(_: u8) -> S { S } } fn f(a: S) { «a»; }";
-    let from = |from, to: Option<Ty>| {
-        ask(own, |types, typed, n| {
-            types.converts(&std(from, &[]), &to.or_else(|| typed.ty(n)).expect("a type"))
-        })
-    };
-    let found = [
-        from("u8", Some(std("u16", &[]))),
-        from("u16", Some(std("u8", &[]))),
-        from("u8", None),
-        from("u16", None),
+    let (byte, wide, local) = (std("u8", &[]), std("u16", &[]), Ty::Local(0, 0, Vec::new()));
+    let cases = [
+        (&byte, &wide, true),
+        (&wide, &byte, false),
+        (&byte, &local, true),
+        (&wide, &local, false),
     ];
-    assert_eq!(found, [true, false, true, false]);
+    for (from, to, expected) in cases {
+        let found = ask(own, |_, typed, _| typed.converts(from, to));
+        assert_eq!(found, expected, "{from:?} {to:?}");
+    }
 }
 
 /// Contract: the text of a type is the text of rustc, with the last name or the whole path of each standard type.
@@ -638,4 +769,63 @@ fn displays() {
         let short = written.rsplit("::").next().expect("a name");
         assert_eq!(found, Some((short.to_owned(), whole.to_owned())), "{written}");
     }
+}
+
+/// Contract: another crate finds the public definitions of a crate in its record, with their types. Defect: a rule
+/// misses code that uses a dependency, or it reports correct code.
+#[test]
+fn records() {
+    let store = check_record::used(check_record::record()).expect("a complete record");
+    for (marked, expected) in [
+        ("fn f(a: used::Point) { «a.parts»; }", "[f64; 2]"),
+        ("fn f(a: used::Point<u8, 3>) { «a.map(|p| p > 1)»; }", "Point<bool, 3>"),
+        ("fn f(a: used::Point<u8, 3>) { for p in a { «p»; } }", "u8"),
+        ("fn f(a: used::Row<u8>) { «a[0].first()»; }", "Option<&u8>"),
+        ("fn f() { «used::Point::<u8, 3>::SIZE»; }", "usize"),
+        // The method is private.
+        ("fn f(a: used::Point) { «a.name()»; }", ""),
+        ("use used::*; fn f(a: &Shape) { «a.both()»; }", "(u64, u8)"),
+        (
+            "use used::*; struct S; impl Area for S { type Unit = i32; fn area(&self) -> i32 { 1 } } fn f(a: S) { «a.each().next()»; }",
+            "Option<i32>",
+        ),
+        (
+            "fn f() { for s in used::all() { if let used::Shape::Text { text } = s { «text»; } } }",
+            "String",
+        ),
+        ("fn f(a: used::Bits) { unsafe { «a.real» }; }", "f32"),
+        ("fn f() { «used::COUNT.0»; }", "u16"),
+        ("fn f(a: used::Table<u8, bool>) { «a.get(&1)»; }", "Option<&bool>"),
+        (
+            "use used::Area; unsafe fn g(a: *const u8) -> ! { loop {} } fn f() { «used::boxed(&mut |a| a > 1, g).area()»; }",
+            "i8",
+        ),
+        ("async fn f() { «used::later(async { Some(1u8) }).await»; }", "Vec<u8>"),
+        // The function and the module are private.
+        ("fn f() { «used::hidden()»; }", ""),
+        ("fn f() { «used::shapes::all()»; }", ""),
+    ] {
+        let found = ask_with(store.clone(), Edition::E2024, marked, |_, typed, n| {
+            typed.display(&typed.ty(n)?)
+        });
+        assert_eq!(found.unwrap_or_default(), expected, "{marked}");
+    }
+}
+
+/// Contract: a damaged record gives an error, or types without a panic. Defect: a file that a crash or a full disk
+/// damaged stops the linter. The corpus holds changes that did this, and the fuzz target `record` looks for more.
+#[test]
+fn damaged_records() -> io::Result<()> {
+    let record = check_record::record();
+    for len in 0..record.len() {
+        assert!(check_record::used(&record[..len]).is_err(), "{len} bytes");
+    }
+    for (place, word) in (0..).zip(record.as_chunks::<4>().0) {
+        let next = u32::from_le_bytes(*word).wrapping_add(1);
+        check_record::input([u32::to_le_bytes(place), next.to_le_bytes()].as_flattened());
+    }
+    for change in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/record"))? {
+        check_record::input(&fs::read(change?.path())?);
+    }
+    Ok(())
 }

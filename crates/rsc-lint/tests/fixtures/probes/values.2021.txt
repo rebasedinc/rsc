@@ -43,5 +43,5 @@
      64:5..64:35 MachineApplicable "v = 0"
  67:27..67:66 clippy::useless_nonzero_new_unchecked "`NonZeroU32::new()` and `Option::unwrap()` can be safely used in a `const` context"
      67:27..67:66 MachineApplicable "NonZeroU32::new(3).unwrap()"
--71:105..71:120 clippy::unnecessary_fallible_conversions "use of a fallible conversion when an infallible one could be used"
--    71:105..71:120 Unspecified "From::from"
+ 71:105..71:120 clippy::unnecessary_fallible_conversions "use of a fallible conversion when an infallible one could be used"
+     71:105..71:120 Unspecified "From::from"

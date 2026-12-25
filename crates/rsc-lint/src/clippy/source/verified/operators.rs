@@ -23,7 +23,7 @@ struct Operation<'a> {
     span: Span,
 }
 
-pub(super) fn run(root: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, minor: u32, out: &mut Output) {
+pub(super) fn run<'a>(root: Node<'a>, exports: Exports<'a>, config: &ClippyConfig, minor: u32, out: &mut Output) {
     for (function, block) in bodies(root) {
         let found: Vec<_> = block
             .descendants_pruned(|k| k == N::Item)
@@ -46,7 +46,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, m
     }
 }
 
-fn check<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
+fn check<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
     arithmetic::risky(body, n, out);
     let Some([left, operator, right]) = binary(n) else {
         comparisons::asserted(body, n, out);
@@ -98,24 +98,17 @@ fn check<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
     arithmetic::rounded(body, &o, out);
 }
 
-/// The types of two numbers, also behind references. An open one, such as a literal, takes the type of the other one.
-fn numbers(body: &Body<'_, '_, '_>, [a, b]: [Node<'_>; 2]) -> Option<[&'static str; 2]> {
-    let (a, b) = (body.typed.number(a)?, body.typed.number(b)?);
-    let open = |ty: &str| ty.starts_with('{');
-    Some([if open(a) { b } else { a }, if open(b) { a } else { b }])
+/// The types of two numbers, also behind references.
+fn numbers(body: &Body<'_, '_>, [a, b]: [Node<'_>; 2]) -> Option<[&'static str; 2]> {
+    Some([body.typed.number(a)?, body.typed.number(b)?])
 }
 
 fn integral(ty: &str) -> bool {
-    ty == "{integer}" || INTEGERS.contains(&ty)
+    INTEGERS.contains(&ty)
 }
 
 fn floating(ty: &str) -> bool {
-    ty.starts_with('f') || ty == "{float}"
-}
-
-/// The name of a type that is not open.
-fn closed(ty: &'static str) -> Option<&'static str> {
-    Some(ty).filter(|t| !t.starts_with('{'))
+    ty.starts_with('f')
 }
 
 /// The operator of the same comparison with its sides exchanged.
@@ -131,16 +124,16 @@ fn turned(sign: &str) -> &str {
 
 /// Whether a number can be a constant whose value is unknown here: it names no local and no constant parameter, and it
 /// holds no call and no cast.
-fn hidden(body: &Body<'_, '_, '_>, n: Node<'_>) -> bool {
+fn hidden(body: &Body<'_, '_>, n: Node<'_>) -> bool {
     let read = |c: Node<'_>| match c.kind() {
         N::Path => {
             let local = src(c) == "self" || body.typed.locals().at(c.range().start).is_some();
-            !local && body.typed.generic(c).is_none()
+            !local && !body.typed.parameter(c)
         }
         N::Binary => binary(c).is_none_or(|[_, o, _]| src(o) != "as"),
         N::Postfix => !src(c).ends_with([')', '?']),
         N::Expression => false,
         _ => true,
     };
-    body.typed.number(n).is_some() && n.descendants().all(read) && body.typed.evaluated(n, None).is_none()
+    body.typed.number(n).is_some() && n.descendants().all(read) && body.typed.evaluated(n).is_none()
 }

@@ -166,17 +166,10 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
             Some(("iter_mut().nth", MACHINE, "get_mut")),
         ),
     ];
-    if native {
-        for hit in &mut findings {
-            if hit.rule == LAST.0
-                || hit.rule == next.0
-                || hit.range == span(111, "s.get(/* retain */ 0)")
-                || hit.range == span(126, "s.get(0)")
-                || hit.range == span(160, "s.get(/* keep */ 0)")
-                || hit.range == span(164, "s.get(0)")
-            {
-                hit.edits.clear();
-            }
+    // The native edit must keep each comment.
+    for hit in findings.iter_mut().filter(|_| native) {
+        if hit.range == span(111, "s.get(/* retain */ 0)") || hit.range == span(160, "s.get(/* keep */ 0)") {
+            hit.edits.clear();
         }
     }
     findings

@@ -34,7 +34,13 @@ fn signature_origins() {
         .iter()
         .map(|h| {
             let m = &h.finding;
-            (h.occurrence, h.level, m.rule, m.range.clone(), m.related.clone())
+            (
+                h.occurrence,
+                h.level,
+                m.rule,
+                m.range.clone(),
+                m.related.as_ref().map(|(r, text)| (r.clone(), &**text)),
+            )
         })
         .collect();
     assert_eq!(

@@ -2,7 +2,13 @@ use super::*;
 use std::collections::BTreeMap;
 
 // `wanted` tells which of the two optional rules for a missing `#[must_use]` or a missing reason are on.
-pub(super) fn run(root: Node<'_>, out: &mut Output, wanted: [bool; 2], exports: Exports<'_>, config: &ClippyConfig) {
+pub(super) fn run<'a>(
+    root: Node<'a>,
+    out: &mut Output,
+    wanted: [bool; 2],
+    exports: Exports<'a>,
+    config: &ClippyConfig,
+) {
     let arguments = config.integer("too-many-arguments-threshold").unwrap_or(7);
     let max_lines = config.integer("too-many-lines-threshold").unwrap_or(100);
     let large = config.integer("large-error-threshold").unwrap_or(128);

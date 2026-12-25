@@ -648,6 +648,7 @@ pub fn expanded_identity(
     cancel: impl Fn() -> bool,
 ) -> Result<Option<ExpressionMatch>, ExpressionError> {
     use ExpressionError as E;
+    use rsc_analysis::store::Store;
     use rsc_resolve::expand::Contribution;
     let view = facts.expansion().ok_or(E::Coverage)?;
     if view.source(path) != Some(current) {
@@ -676,7 +677,8 @@ pub fn expanded_identity(
     let mut checks = Vec::new();
     let mut level = None;
     let mut keep = None;
-    let types = rsc_analysis::Types::new(facts);
+    let code = rsc_analysis::Source::new(facts);
+    let types = rsc_analysis::Types::new(facts, &code, Store::standard());
     for copy in view.uses(path, id, range.start) {
         if cancel() {
             return Err(E::Cancelled);
@@ -763,7 +765,8 @@ pub fn expanded_identity(
             _ => E::Coverage,
         })?;
         let fresh = next.facts();
-        let after = rsc_analysis::Types::new(&fresh);
+        let code = rsc_analysis::Source::new(&fresh);
+        let after = rsc_analysis::Types::new(&fresh, &code, Store::standard());
         let mut copies = next.uses(path, id, range.start);
         if view.same_except(&next, path, end..range.end)
             && checks.iter().all(|(index, ty, _, _)| {

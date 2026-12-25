@@ -51,7 +51,7 @@ fn overflows(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>) -> bool {
 }
 
 // The primitive type of an expression.
-fn integer_of(typed: &Typed<'_, '_>, e: Node<'_>) -> Option<&'static str> {
+fn integer_of(typed: &Typed<'_>, e: Node<'_>) -> Option<&'static str> {
     match typed.ty(e)? {
         Ty::Std(name, args) if args.is_empty() => Some(name),
         _ => None,

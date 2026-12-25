@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl<'a> Body<'_, '_, 'a> {
+impl<'a> Body<'_, 'a> {
     /// The pinned `is_expr_identity_function`: `identity`, or a closure that gives back its parameter. The answer tells
     /// whether the function states its type. `input` is the type of the parameter.
     pub(super) fn identity(&self, f: Node<'a>, input: &Ty) -> Option<bool> {
@@ -49,45 +49,12 @@ impl<'a> Body<'_, '_, 'a> {
         self.gives(pattern, at, input).then_some(stated)
     }
 
-    // Whether the value that a closure gives back keeps its type. The place of the call can dereference a reference and
-    // make a trait object of an owner.
-    fn kept(&self, call: &Call<'a>, input: Option<&Ty>) -> bool {
-        if call.args.last().is_some_and(|f| !closure(unwrapped(*f))) {
-            return true;
-        }
-        let number = |c: Constructed<'a>| c.value.is_some_and(|v| self.typed.digits(v).is_some());
-        let input = input.filter(|ty| certain(ty));
-        // The closure of `map_or` borrows a reference again for the type of the other value.
-        if call.name.starts_with("map_or") && matches!(input, Some(Ty::Ref(..))) {
-            return false;
-        }
-        match input {
-            Some(Ty::Ref(..) | Ty::Std("Box" | "Rc" | "Arc", _)) | None => {}
-            Some(_) => return true,
-        }
-        if self.constructed(call.receiver).is_some_and(number) {
-            return true;
-        }
-        let around = ancestors(self.function, call.node);
-        let parent = around.iter().rev().find(|p| bare(**p).range() == p.range());
-        match self.typed.expected(call.node) {
-            Some(place) if call.name.starts_with("map_or") => Some(&place.ty) == input,
-            Some(place) => self.typed.ty(call.receiver).filter(certain) == Some(place.ty),
-            // No type reaches the value of a statement, of a `let` without a type and of a receiver.
-            None => parent.is_some_and(|p| match p.kind() {
-                N::Statement => child(*p, N::Type).is_none() && src(*p).ends_with(';'),
-                N::Postfix => ident(*p).is_some(),
-                _ => false,
-            }),
-        }
-    }
-
-    // Whether an expression gives back the value that a pattern takes apart. The parts of a reference are references, so
-    // a pattern with parts needs a type that is none.
+    // Whether an expression gives back the value that a pattern takes apart, and the compiler adjusts no part of it. The
+    // parts of a reference are references, so a pattern with parts needs a type that is none.
     fn gives(&self, pattern: Node<'a>, value: Node<'a>, ty: &Ty) -> bool {
         let value = unwrapped(value);
         if let Some(name) = named(pattern) {
-            return names(value, name);
+            return names(value, name) && self.typed.coerces(value) == Some(false);
         }
         let (left, right): (Vec<_>, Vec<_>) = (pattern.child_nodes().collect(), value.child_nodes().collect());
         let same = |types: &dyn Fn(usize) -> Ty| {
@@ -136,20 +103,15 @@ impl<'a> Body<'_, '_, 'a> {
 }
 
 /// The pinned `map_identity`, `flat_map_identity` and `filter_map_identity`.
-pub(super) fn adapter<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn adapter<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let own = body.typed.ty(call.receiver);
-    let (input, kept) = match &own {
-        Some(Ty::Std("Option", args)) if call.name == "map" => (args.first(), body.kept(call, args.first())),
-        Some(Ty::Std("Result", args)) if call.name.starts_with("map") => {
-            let part = args.get(usize::from(call.name == "map_err"));
-            (part, body.kept(call, part))
-        }
-        _ => (
-            own.as_ref().and_then(|ty| ty.peeled().items()),
-            body.iterates(call.receiver, call.name),
-        ),
+    let input = match &own {
+        Some(Ty::Std("Option", args)) if call.name == "map" => args.first(),
+        Some(Ty::Std("Result", args)) if call.name.starts_with("map") => args.get(usize::from(call.name == "map_err")),
+        _ if body.iterates(call) => own.as_ref().and_then(|ty| ty.peeled().items()),
+        _ => return,
     };
-    let Some(stated) = body.identity(f, input.unwrap_or(&Ty::Unknown)).filter(|_| kept) else {
+    let Some(stated) = body.identity(f, input.unwrap_or(&Ty::Unknown)) else {
         return;
     };
     let message = format!("use of `{}` with an identity function", call.name);
@@ -184,13 +146,12 @@ pub(super) fn adapter<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>,
 
 /// The pinned `map_or_identity`, `unnecessary_option_map_or_else` and `unnecessary_result_map_or_else`: a default value
 /// and a function that gives back the value.
-pub(super) fn default<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, [other, f]: [Node<'a>; 2], out: &mut Output) {
+pub(super) fn default<'a>(body: &Body<'_, 'a>, call: &Call<'a>, [other, f]: [Node<'a>; 2], out: &mut Output) {
     let ty = body.typed.ty(call.receiver);
     let Some(Ty::Std(owner @ ("Option" | "Result"), args)) = ty.as_ref().map(Ty::peeled) else {
         return;
     };
-    let input = args.first();
-    if !body.kept(call, input) || body.identity(f, input.unwrap_or(&Ty::Unknown)).is_none() {
+    if body.identity(f, args.first().unwrap_or(&Ty::Unknown)).is_none() {
         return;
     }
     let (rule, message, method) = if call.name == "map_or" {

@@ -53,7 +53,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
     }
 }
 
-fn visit<'a>(n: Node<'a>, typed: &Typed<'_, '_>, checks: &mut Vec<Check<'a>>, out: &mut Output) {
+fn visit<'a>(n: Node<'a>, typed: &Typed<'_>, checks: &mut Vec<Check<'a>>, out: &mut Output) {
     // The driver reads each item and each closure on its own.
     if n.kind() == N::Item {
         return;
@@ -99,7 +99,7 @@ fn collect<'a>(
     invert: bool,
     (branch, inverted): (Node<'a>, bool),
     whole: Option<usize>,
-    typed: &Typed<'_, '_>,
+    typed: &Typed<'_>,
     found: &mut Vec<Check<'a>>,
 ) {
     let test = bare(test);
@@ -141,11 +141,11 @@ fn collect<'a>(
 }
 
 // A local or a field of a local. A static and the result of a call have another value at each use.
-fn local(n: Node<'_>, typed: &Typed<'_, '_>) -> bool {
+fn local(n: Node<'_>, typed: &Typed<'_>) -> bool {
     place(n) && (src(n).split('.').next() == Some("self") || typed.locals().at(n.range().start).is_some())
 }
 
-fn report(n: Node<'_>, typed: &Typed<'_, '_>, checks: &[Check<'_>], out: &mut Output) {
+fn report(n: Node<'_>, typed: &Typed<'_>, checks: &[Check<'_>], out: &mut Output) {
     let Some(name @ ("unwrap" | "expect" | "unwrap_err")) = method_name(n) else {
         return;
     };
@@ -225,7 +225,7 @@ fn fields_of(n: Node<'_>) -> Vec<&str> {
 }
 
 // The code can change the place or a value that holds it. A change of another field does not count.
-pub(super) fn mutated(code: Node<'_>, place: Node<'_>, typed: &Typed<'_, '_>) -> bool {
+pub(super) fn mutated(code: Node<'_>, place: Node<'_>, typed: &Typed<'_>) -> bool {
     let own = fields_of(place);
     let holds = |n: Node<'_>| {
         let parts = fields_of(n);

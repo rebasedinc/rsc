@@ -6,7 +6,7 @@ use super::*;
 const ASSERTIONS: [&str; 4] = ["assert_eq", "assert_ne", "debug_assert_eq", "debug_assert_ne"];
 
 /// The pinned `eq_op`: `a == a`.
-pub(super) fn same(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn same(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     if !matches!(o.sign, "+" | "*" | "%" | "<<" | ">>") && equal::typed(body, o.left, o.right) {
         let message = format!("equal expressions as operands to `{}`", o.sign);
         out.add("clippy::eq_op", message, o.span.clone());
@@ -14,7 +14,7 @@ pub(super) fn same(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output)
 }
 
 /// The pinned `eq_op` and `float_cmp_const` on an assertion: `assert_eq!(a, a)`.
-pub(super) fn asserted(body: &Body<'_, '_, '_>, n: Node<'_>, out: &mut Output) {
+pub(super) fn asserted(body: &Body<'_, '_>, n: Node<'_>, out: &mut Output) {
     let Some(name) = called(n).filter(|name| ASSERTIONS.contains(name)) else {
         return;
     };
@@ -41,7 +41,7 @@ pub(super) fn asserted(body: &Body<'_, '_, '_>, n: Node<'_>, out: &mut Output) {
 }
 
 /// Whether an expression is an array of floats, or none when it is no float.
-fn float(body: &Body<'_, '_, '_>, n: Node<'_>) -> Option<bool> {
+fn float(body: &Body<'_, '_>, n: Node<'_>) -> Option<bool> {
     if body.typed.number(n).is_some_and(floating) {
         return Some(false);
     }
@@ -52,7 +52,7 @@ fn float(body: &Body<'_, '_, '_>, n: Node<'_>) -> Option<bool> {
 
 /// Whether a comparison with a float is strict: a value that only the function decides gives `true`, and a constant of
 /// another item `false`. A zero and an infinity have an exact value.
-fn compared(body: &Body<'_, '_, '_>, n: Node<'_>) -> Option<bool> {
+fn compared(body: &Body<'_, '_>, n: Node<'_>) -> Option<bool> {
     fn exact(value: &Value) -> bool {
         match value {
             Value::Float(number) => *number == 0.0 || number.is_infinite(),
@@ -60,7 +60,7 @@ fn compared(body: &Body<'_, '_, '_>, n: Node<'_>) -> Option<bool> {
             _ => false,
         }
     }
-    match body.typed.evaluated(n, None) {
+    match body.typed.evaluated(n) {
         Some(value) if exact(&value) => None,
         Some(_) => Some(body.typed.fixed(n)),
         None => (!hidden(body, n)).then_some(true),
@@ -68,7 +68,7 @@ fn compared(body: &Body<'_, '_, '_>, n: Node<'_>) -> Option<bool> {
 }
 
 /// The pinned `float_cmp` and `float_cmp_const`: `a == b` on floats.
-pub(super) fn floats(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn floats(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     let sides = [o.left, o.right];
     let Some(array) = float(body, o.left).filter(|_| matches!(o.sign, "==" | "!=")) else {
         return;
@@ -113,7 +113,7 @@ pub(super) fn floats(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outpu
 }
 
 /// The pinned `float_equality_without_abs`: `a - b < f32::EPSILON`.
-pub(super) fn difference(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn difference(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     let (value, limit) = match o.sign {
         "<" => (o.left, o.right),
         ">" => (o.right, o.left),
@@ -138,7 +138,7 @@ pub(super) fn difference(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut O
 }
 
 /// The pinned `double_comparisons`: `x == y || x < y`.
-pub(super) fn doubled(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn doubled(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
     let (Some([a, first, b]), Some([x, second, y])) = (binary(unwrapped(o.left)), binary(unwrapped(o.right))) else {
         return;
     };
@@ -152,7 +152,10 @@ pub(super) fn doubled(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outp
         _ => return,
     };
     // The pinned rule also gives `a != b` for floats, where a NaN is neither less nor greater but not equal.
-    let total = || operands(body, [a, b]).is_some_and(|sides| sides.iter().all(|t| ordered(body, t)));
+    let total = || {
+        let ordered = |t: &Ty| body.typed.holds(t, "cmp::Ord") == Some(true);
+        operands(body, [a, b]).is_some_and(|sides| sides.iter().all(ordered))
+    };
     if (sign != "!=" || total()) && equal::typed(body, a, x) && equal::typed(body, b, y) {
         let text = format!("{} {sign} {}", src(a), src(b));
         let grouped = o.span != o.node.range();
@@ -165,48 +168,14 @@ pub(super) fn doubled(body: &Body<'_, '_, '_>, o: &Operation<'_>, out: &mut Outp
     }
 }
 
-/// Whether each two values of a type that has `<` are equal, or one is less. Of the types of the library, only a float
-/// and a type that holds one have another order.
-fn ordered(body: &Body<'_, '_, '_>, ty: &Ty) -> bool {
-    match ty {
-        Ty::Ref(_, item) | Ty::Slice(item) | Ty::Array(item, _) => ordered(body, item),
-        Ty::Std(name, _) if floating(name) => false,
-        Ty::Std(_, parts) | Ty::Tuple(parts) => parts.iter().all(|t| ordered(body, t)),
-        Ty::Local(..) => body.exports.types.is_some_and(|types| types.implements(ty, "cmp::Ord")),
-        Ty::Param(name) => body.typed.bounded(name, "cmp::Ord"),
-        Ty::Unknown => false,
-    }
-}
-
-/// The type of an operand. A number whose type the code leaves open takes the type `other`, or the one that Rust gives
-/// it.
-fn known(body: &Body<'_, '_, '_>, n: Node<'_>, other: Option<&'static str>) -> Option<Ty> {
-    fn filled(ty: Ty, name: &'static str) -> Ty {
-        match ty {
-            Ty::Ref(mutable, inner) => Ty::Ref(mutable, Box::new(filled(*inner, name))),
-            _ => Ty::Std(name, Vec::new()),
-        }
-    }
-    let ty = body.typed.ty(n);
-    if ty.as_ref().is_some_and(certain) {
-        return ty;
-    }
-    let name = match body.typed.number(n)? {
-        "{integer}" => other.unwrap_or("i32"),
-        "{float}" => other.unwrap_or("f64"),
-        name => name,
-    };
-    Some(filled(ty.unwrap_or(Ty::Unknown), name))
-}
-
 /// The types of both operands.
-pub(super) fn operands(body: &Body<'_, '_, '_>, [a, b]: [Node<'_>; 2]) -> Option<[Ty; 2]> {
-    let name = |n| body.typed.number(n).and_then(closed);
-    Some([known(body, a, name(b))?, known(body, b, name(a))?])
+pub(super) fn operands(body: &Body<'_, '_>, [a, b]: [Node<'_>; 2]) -> Option<[Ty; 2]> {
+    let known = |n| body.typed.ty(n).filter(certain);
+    Some([known(a)?, known(b)?])
 }
 
 /// The pinned `op_ref`: `&a == &b`, where the operator also takes the values.
-pub(super) fn borrowed<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn borrowed<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
     let sides = [o.left, o.right];
     let literal = |n: &Node<'_>| unwrapped(*n).kind() == N::Literal;
     let target = |n| {
@@ -235,7 +204,7 @@ pub(super) fn borrowed<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut
         return;
     }
     let compares = path.starts_with("cmp::");
-    let fits = |a: &Ty, b: &Ty| types.operates(a, path, b) == Some(true);
+    let fits = |a: &Ty, b: &Ty| body.typed.operates(a, path, b) == Some(true);
     let copies = [&value, &other].map(|t| body.typed.copy(t));
     let (message, kept) = match (targets, copies) {
         ([Some(_), Some(_)], _) if (compares || copies == [true, true]) && fits(&value, &other) => {
@@ -265,7 +234,7 @@ pub(super) fn borrowed<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut
 }
 
 /// The argument of a call that gives an owned value: `x.to_string()`, `x.to_owned()` or `String::from(x)`.
-fn created<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>) -> Option<Node<'a>> {
+fn created<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> Option<Node<'a>> {
     if matches!(method_name(n), Some("to_string" | "to_owned")) {
         let receiver = n.method_receiver().filter(|_| arg(n).is_none())?;
         let ty = body.typed.ty(receiver)?;
@@ -288,7 +257,7 @@ fn created<'a>(body: &Body<'_, '_, 'a>, n: Node<'a>) -> Option<Node<'a>> {
 }
 
 /// Whether the last name of a path names a function of a trait of the library, and not one of the type before it.
-fn library<'a>(body: &Body<'_, '_, 'a>, path: Node<'a>) -> bool {
+fn library<'a>(body: &Body<'_, 'a>, path: Node<'a>) -> bool {
     let name = leaf(path).unwrap_or_default();
     match body.typed.qualifier(path) {
         Ty::Std(owner, _) => !(owner == "str" && name == "from_str"),
@@ -301,11 +270,11 @@ fn library<'a>(body: &Body<'_, '_, 'a>, path: Node<'a>) -> bool {
 }
 
 /// The pinned `cmp_owned`: `x.to_string() == y`, where the value itself compares with `y`.
-pub(super) fn owned<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn owned<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
     let compares = operation(o.sign).is_some_and(|path| path.starts_with("cmp::"));
-    let Some(types) = body.exports.types.filter(|_| compares) else {
+    if !compares {
         return;
-    };
+    }
     for (call, other, left) in [(o.left, o.right, true), (o.right, o.left, false)] {
         let Some(value) = created(body, unwrapped(call)) else {
             continue;
@@ -313,7 +282,7 @@ pub(super) fn owned<'a>(body: &Body<'_, '_, 'a>, o: &Operation<'a>, out: &mut Ou
         let Some([ty, to]) = operands(body, [value, other]) else {
             continue;
         };
-        let fits = |a: &Ty, b: &Ty| types.operates(a, "cmp::PartialEq", b) == Some(true);
+        let fits = |a: &Ty, b: &Ty| body.typed.operates(a, "cmp::PartialEq", b) == Some(true);
         let implemented = |ty: &Ty| (fits(ty, &to), fits(&to, ty));
         let under = match &ty {
             Ty::Ref(_, inner) => implemented(inner),

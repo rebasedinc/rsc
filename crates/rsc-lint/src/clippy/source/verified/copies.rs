@@ -34,7 +34,7 @@ enum Step<'a> {
     Continue,
 }
 
-fn steps<'a>(n: Node<'a>, parent: Option<Node<'a>>, typed: &Typed<'_, '_>, out: &mut Vec<Step<'a>>) {
+fn steps<'a>(n: Node<'a>, parent: Option<Node<'a>>, typed: &Typed<'_>, out: &mut Vec<Step<'a>>) {
     let all = |out: &mut Vec<Step<'a>>, parent| n.child_nodes().for_each(|c| steps(c, parent, typed, out));
     match n.kind() {
         N::Path => {
@@ -146,14 +146,14 @@ fn borrowed(n: Node<'_>) -> Option<Node<'_>> {
         .map(|(_, v)| v)
 }
 
-fn names(n: Node<'_>, local: usize, typed: &Typed<'_, '_>) -> bool {
+fn names(n: Node<'_>, local: usize, typed: &Typed<'_>) -> bool {
     let n = bare(n);
     n.kind() == N::Path && typed.locals().within(n.range()).next().is_some_and(|(_, l)| l == local)
 }
 
 // The locals that each pass of a loop body increments once, without a later use: the pinned `IncrementVisitor`.
 // It does not enter a closure.
-fn increments(body: Node<'_>, typed: &Typed<'_, '_>) -> Vec<usize> {
+fn increments(body: Node<'_>, typed: &Typed<'_>) -> Vec<usize> {
     let mut all = Vec::new();
     steps(body, None, typed, &mut all);
     let mut states: BTreeMap<usize, Option<bool>> = BTreeMap::new();
@@ -199,7 +199,7 @@ fn initial<'a>(
     block: Node<'a>,
     looped: Node<'_>,
     local: usize,
-    typed: &Typed<'_, '_>,
+    typed: &Typed<'_>,
 ) -> Option<(Node<'a>, Option<Node<'a>>)> {
     let mut all = Vec::new();
     steps(block, None, typed, &mut all);
@@ -241,7 +241,7 @@ fn initial<'a>(
 }
 
 /// Compare the `for` loop `n` with the pinned `manual_memcpy`, `manual_slice_fill` and `explicit_counter_loop`.
-pub(super) fn check(f: Node<'_>, n: Node<'_>, typed: &Typed<'_, '_>, out: &mut Output) -> Copies {
+pub(super) fn check(f: Node<'_>, n: Node<'_>, typed: &Typed<'_>, out: &mut Output) -> Copies {
     let (Some(pattern), Some(source), Some(body)) = (first(n), arg(n), child(n, N::Block)) else {
         return Copies::No;
     };
@@ -337,7 +337,7 @@ fn copy(
     source: Node<'_>,
     body: Node<'_>,
     counters: &[Counter<'_>],
-    typed: &Typed<'_, '_>,
+    typed: &Typed<'_>,
     out: &mut Output,
 ) -> Copies {
     let Some([start, sign, end]) = binary(source).filter(|_| source.kind() == N::Range) else {
@@ -430,7 +430,7 @@ fn copy(
             return Copies::No;
         };
         // Both sides have the same element type.
-        let method = if typed.literals(left) || typed.literals(right) || typed.copy(&item) || typed.copy(&other) {
+        let method = if typed.copy(&item) || typed.copy(&other) {
             Some("copy")
         } else {
             [&item, &other].iter().any(|t| **t != Ty::Unknown).then_some("clone")
@@ -507,12 +507,12 @@ fn only(n: Node<'_>) -> Node<'_> {
     n
 }
 
-fn fill(whole: Span, pattern: Node<'_>, source: Node<'_>, body: Node<'_>, typed: &Typed<'_, '_>, out: &mut Output) {
+fn fill(whole: Span, pattern: Node<'_>, source: Node<'_>, body: Node<'_>, typed: &Typed<'_>, out: &mut Output) {
     let Some((place, value)) = assigned(only(body), "=") else {
         return;
     };
-    let [(name, _)] = &bound(pattern)[..] else { return };
-    let Some((_, var)) = typed.locals().within(name.clone()).next() else {
+    // A pattern that takes the item apart leaves the rest of it.
+    let Some((_, var)) = maps::named(pattern).and_then(|(name, ..)| typed.locals().within(name).next()) else {
         return;
     };
     let uses = |e: Node<'_>| typed.locals().within(e.range()).any(|(_, l)| l == var);
@@ -520,11 +520,8 @@ fn fill(whole: Span, pattern: Node<'_>, source: Node<'_>, body: Node<'_>, typed:
         return;
     }
     // A slice has no `Clone`, so the pinned rule needs an array or a `Vec`.
-    let sequence = |seq: Node<'_>, ty: Option<Ty>| {
-        ty.is_some_and(|ty| {
-            matches!(ty, Ty::Array(..) | Ty::Std("Vec", _)) && (typed.literals(seq) || typed.cloneable(&ty))
-        })
-    };
+    let sequence =
+        |ty: Option<Ty>| ty.is_some_and(|ty| matches!(ty, Ty::Array(..) | Ty::Std("Vec", _)) && typed.cloneable(&ty));
     let path = |e: Node<'_>| e.kind() == N::Path && names(e, var, typed);
     let filled = if let Some((start, end)) = op(source, "..").filter(|_| source.kind() == N::Range) {
         indexed(place)
@@ -533,14 +530,14 @@ fn fill(whole: Span, pattern: Node<'_>, source: Node<'_>, body: Node<'_>, typed:
                     && path(*i)
                     && seq.kind() == N::Path
                     && method(end, "len").is_some_and(|r| r.kind() == N::Path && src(r) == src(*seq))
-                    && sequence(*seq, typed.ty(*seq))
+                    && sequence(typed.ty(*seq))
             })
             .map(|(seq, _)| seq)
     } else if prefix(place).is_some_and(|(o, v)| o == "*" && path(v)) {
         match borrowed(source) {
-            Some(seq) if seq.kind() == N::Path => Some(seq).filter(|s| sequence(*s, typed.ty(*s))),
+            Some(seq) if seq.kind() == N::Path => Some(seq).filter(|s| sequence(typed.ty(*s))),
             _ => Some(source).filter(|s| match typed.ty(*s) {
-                Some(Ty::Ref(true, inner)) => sequence(*s, Some(*inner)),
+                Some(Ty::Ref(true, inner)) => sequence(Some(*inner)),
                 _ => false,
             }),
         }
@@ -555,7 +552,7 @@ fn fill(whole: Span, pattern: Node<'_>, source: Node<'_>, body: Node<'_>, typed:
 }
 
 // The iterator that a loop makes of its value, as the pinned `make_iterator_snippet` writes it.
-pub(super) fn iterator(source: Node<'_>, typed: &Typed<'_, '_>) -> Option<String> {
+pub(super) fn iterator(source: Node<'_>, typed: &Typed<'_>) -> Option<String> {
     let enclosed = |n: Node<'_>| {
         if matches!(n.kind(), N::Binary | N::Range | N::Prefix) {
             format!("({})", src(n))
@@ -592,7 +589,7 @@ fn counter(
     name: &str,
     (pattern, source): (Node<'_>, Node<'_>),
     (value, stated): (Node<'_>, Option<Node<'_>>),
-    typed: &Typed<'_, '_>,
+    typed: &Typed<'_>,
     out: &mut Output,
 ) {
     let literal = value.kind() == N::Literal && typed.value(value).is_some();
@@ -614,8 +611,7 @@ fn counter(
         hit.replace(REVIEW, format!("{label}for ({name}, {pat}) in {items}.enumerate()"));
         return;
     }
-    let bare_literal = literal && typed.ty(value).is_none();
-    let from = match own.filter(|_| bare_literal) {
+    let from = match own.filter(|_| numbers::unsuffixed(value)) {
         Some(t) => format!("{}_{t}", src(value)),
         None => written(value).into_owned(),
     };

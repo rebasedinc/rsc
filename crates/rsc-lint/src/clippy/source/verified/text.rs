@@ -21,7 +21,7 @@ pub(super) enum Text<'a> {
 
 impl<'a> Text<'a> {
     /// Without `typed`, the negation of an ordering keeps the ordering in parentheses.
-    pub(super) fn of(n: Node<'a>, typed: Option<&Typed<'_, '_>>) -> Self {
+    pub(super) fn of(n: Node<'a>, typed: Option<&Typed<'_>>) -> Self {
         let value = unwrapped(n);
         let own = value.range() == n.range();
         match value.kind() {
@@ -90,7 +90,7 @@ impl fmt::Display for Text<'_> {
 
 // Only a total order turns around: for a NaN `!(a < b)` holds and `a >= b` does not. An unknown type can have such a
 // value too. The library requires that `!=` is the opposite of `==`.
-fn opposite(operator: &str, sides: [Node<'_>; 2], typed: Option<&Typed<'_, '_>>) -> Option<&'static str> {
+fn opposite(operator: &str, sides: [Node<'_>; 2], typed: Option<&Typed<'_>>) -> Option<&'static str> {
     let ordered = |ty: Ty| match ty.peeled() {
         Ty::Std(name, _) => {
             rsc_analysis::INTEGERS.contains(name) || matches!(*name, "bool" | "char" | "str" | "String")

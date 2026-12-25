@@ -34,7 +34,11 @@ fn inner(ty: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
 fn score(ty: SyntaxNode<'_>) -> u64 {
     let mut ends = Vec::new();
     let mut score = 0u64;
+    let mut parameter = 0;
     for node in ty.descendants().filter(|n| n.kind() == N::Type) {
+        if node.range().start < parameter {
+            continue;
+        }
         while ends.last().is_some_and(|end| *end <= node.range().start) {
             ends.pop();
         }
@@ -68,8 +72,9 @@ fn score(ty: SyntaxNode<'_>) -> u64 {
             continue;
         }
         let nest = u64::try_from(ends.len() + 1).expect("type depth fits the syntax index");
-        // As the pinned visitor: `impl Trait` and `!` add nothing, and a trait object without lifetime parameters adds
-        // 20 at its own depth. Lifetime parameters, also the implicit ones of `&` in `Fn(..)`, make it a function type.
+        // As the pinned visitor: `!` adds nothing, and a trait object without lifetime parameters adds 20 at its own
+        // depth. Lifetime parameters, also the implicit ones of `&` in `Fn(..)`, make it a function type. `impl Trait` in
+        // an argument is a type parameter, so its parts do not count.
         let sugar = [b"Fn(".as_slice(), b"FnMut(", b"FnOnce("]
             .iter()
             .any(|f| text.windows(f.len()).any(|w| w == *f));
@@ -78,7 +83,10 @@ fn score(ty: SyntaxNode<'_>) -> u64 {
             score += 1;
         } else if text.starts_with(b"dyn ") && !bound {
             score += 20 * nest;
-        } else if !text.starts_with(b"impl ") && text != b"!" {
+        } else if text != b"!" {
+            if text.starts_with(b"impl ") {
+                parameter = node.range().end;
+            }
             let function = [b"fn(".as_slice(), b"unsafe fn(", b"extern \"Rust\" fn(", b"for<"]
                 .iter()
                 .any(|f| text.starts_with(f));

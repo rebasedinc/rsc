@@ -58,17 +58,6 @@ pub fn method(owner: &str, name: &str) -> Option<Stable> {
     )
 }
 
-// Whether an implementation in the library gives the standard type `owner` the method or the associated item `name`.
-pub(crate) fn inherent(owner: &str, name: &str) -> bool {
-    let holds = |o: &str| match o.strip_prefix('@') {
-        Some("uint") => owner.starts_with('u') && crate::INTEGERS.contains(&owner),
-        Some("int") => owner.starts_with('i') && crate::INTEGERS.contains(&owner),
-        Some("$") => crate::INTEGERS.contains(&owner),
-        found => found == Some(owner),
-    };
-    rows().get(name).is_some_and(|all| all.iter().any(|(o, _)| holds(o)))
-}
-
 /// The stability of the item at `path` below `std`, `core` or `alloc`, such as `std::io::PipeReader`. A re-export
 /// keeps the stability of its definition, which stands in the module of the path or below it. An intrinsic of
 /// `core::arch` can also stand in a module that several architectures share.

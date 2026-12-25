@@ -138,7 +138,7 @@ pub enum Group<'a> {
         limit: usize,
         /// Resolved import path and required local name.
         rename: (&'a str, &'a str),
-        /// The external crates of the package, by the names that the code uses. `std`, `core` and `alloc` always count.
+        /// The external crates of the package, by the names that the code uses. The library always counts.
         crates: &'a [&'a str],
     },
     /// Token origin, character boundaries, escape spelling, scripts, package thresholds and module ownership.
@@ -279,6 +279,10 @@ impl Report {
         self.since = minor;
         self
     }
+    fn proved(&mut self, safe: bool) -> &mut Self {
+        self.finding.proved = safe;
+        self
+    }
     fn also(&mut self, span: Span) -> &mut Self {
         self.locations.push(span);
         self
@@ -341,10 +345,15 @@ impl<'a> Exports<'a> {
 
     /// The same facts with the definitions of the crate, which a host builds once for all files.
     #[must_use]
-    pub fn with_types(self, types: &'a rsc_analysis::Types<'a>) -> Self {
-        Self {
+    pub fn with_types<'b>(self, types: &'b rsc_analysis::Types<'b>) -> Exports<'b>
+    where
+        'a: 'b,
+    {
+        Exports {
+            facts: self.facts,
+            file: self.file,
             types: Some(types),
-            ..self
+            levels: self.levels,
         }
     }
 
@@ -358,14 +367,8 @@ impl<'a> Exports<'a> {
     }
 
     // The types of the expressions of a function of the file.
-    fn typed(self, f: Node<'_>) -> Option<rsc_analysis::Typed<'a, 'a>> {
+    fn typed(self, f: Node<'_>) -> Option<rsc_analysis::Typed<'a>> {
         rsc_analysis::Typed::of(self.types?, self.file, &f.range())
-    }
-
-    // The types that the syntax of a function of the file states.
-    fn declared<'n>(self, root: Node<'n>, f: Node<'n>) -> rsc_analysis::Declared<'n> {
-        let locals = rsc_analysis::Locals::in_crate(f, self.facts, self.file);
-        rsc_analysis::Declared::of(root, f, locals)
     }
 
     fn item(self, n: Node<'_>) -> Option<rsc_resolve::Item> {
@@ -495,7 +498,7 @@ impl<'a> Exports<'a> {
 // The types of the function that a rule reads last. A rule asks for them when the syntax matches.
 struct Inferred<'a> {
     exports: Exports<'a>,
-    last: Option<(Span, Option<rsc_analysis::Typed<'a, 'a>>)>,
+    last: Option<(Span, Option<rsc_analysis::Typed<'a>>)>,
 }
 
 impl<'a> Inferred<'a> {
@@ -503,7 +506,7 @@ impl<'a> Inferred<'a> {
         Self { exports, last: None }
     }
 
-    fn of(&mut self, f: Node<'_>) -> Option<&rsc_analysis::Typed<'a, 'a>> {
+    fn of(&mut self, f: Node<'_>) -> Option<&rsc_analysis::Typed<'a>> {
         if self.last.as_ref().is_none_or(|(range, _)| *range != f.range()) {
             self.last = Some((f.range(), self.exports.typed(f)));
         }
@@ -518,7 +521,7 @@ fn certain(ty: &rsc_analysis::Ty) -> bool {
         Ty::Unknown => false,
         Ty::Ref(_, inner) | Ty::Slice(inner) | Ty::Array(inner, _) => certain(inner),
         Ty::Tuple(parts) | Ty::Std(_, parts) | Ty::Local(_, _, parts) => parts.iter().all(certain),
-        Ty::Param(_) => true,
+        Ty::Param(_) | Ty::Other(_) => true,
     }
 }
 
@@ -567,11 +570,11 @@ fn marked(root: Node<'_>, exported: bool) -> Vec<&str> {
 ///
 /// # Errors
 /// Return the source range for invalid UTF-8.
-pub fn check_with(
-    root: SyntaxNode<'_>,
+pub fn check_with<'a>(
+    root: SyntaxNode<'a>,
     group: Group<'_>,
     enabled: impl Fn(&'static str) -> bool,
-    exports: Option<Exports<'_>>,
+    exports: Option<Exports<'a>>,
 ) -> Result<Vec<Report>, Range<usize>> {
     check_configured(root, group, enabled, exports, &ClippyConfig::default())
 }
@@ -582,11 +585,11 @@ pub fn check_with(
 ///
 /// # Errors
 /// Return the source range for invalid UTF-8.
-pub fn check_configured(
-    root: SyntaxNode<'_>,
+pub fn check_configured<'a>(
+    root: SyntaxNode<'a>,
     mut group: Group<'_>,
     enabled: impl Fn(&'static str) -> bool,
-    exports: Option<Exports<'_>>,
+    exports: Option<Exports<'a>>,
     config: &ClippyConfig,
 ) -> Result<Vec<Report>, Range<usize>> {
     if let Some(minor) = group.minor() {
@@ -596,25 +599,20 @@ pub fn check_configured(
 }
 
 // The same comparison for the minimum version of the group.
-fn compare(
-    root: SyntaxNode<'_>,
+fn compare<'a>(
+    root: SyntaxNode<'a>,
     group: Group<'_>,
     enabled: impl Fn(&'static str) -> bool,
-    exports: Option<Exports<'_>>,
+    exports: Option<Exports<'a>>,
     config: &ClippyConfig,
 ) -> Result<Vec<Report>, Range<usize>> {
     str::from_utf8(root.source()).map_err(|_| 0..root.source().len())?;
-    let own;
-    let exports = match exports {
-        Some(exports) => exports,
-        None => {
-            own = alone(root);
-            Exports::new(&own, 0)
-        }
+    let Some(exports) = exports else {
+        let own = alone(root);
+        return compare(root, group, enabled, Some(Exports::new(&own, 0)), config);
     };
     // The rules of these groups read the types of the crate. A host passes them once for all files.
-    let types;
-    let exports = if exports.types.is_none()
+    if exports.types.is_none()
         && matches!(
             group,
             Group::Spans
@@ -642,12 +640,12 @@ fn compare(
                 | Group::Futures { .. }
                 | Group::Methods(_)
                 | Group::Settings(_)
-        ) {
-        types = rsc_analysis::Types::new(exports.facts);
-        exports.with_types(&types)
-    } else {
-        exports
-    };
+        )
+    {
+        let source = rsc_analysis::Source::new(exports.facts);
+        let types = rsc_analysis::Types::new(exports.facts, &source, rsc_analysis::store::Store::standard());
+        return compare(root, group, enabled, Some(exports.with_types(&types)), config);
+    }
     let mut out = Output::default();
     match configure(group, config) {
         Group::Imports { limit, rename, crates } => imports::run(root, &mut out, limit, rename, crates, exports),
@@ -768,7 +766,7 @@ fn compare(
                 Change::Alternatives(_, choices) => choices.iter().flatten().any(|(r, t)| lost(r, &[t.as_str()])),
                 _ => false,
             } {
-                hit.change = Change::None;
+                (hit.change, hit.proved) = (Change::None, false);
             }
         }
     }

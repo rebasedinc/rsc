@@ -132,7 +132,7 @@ fn final_blocks(owner: Node<'_>) -> Vec<Node<'_>> {
 }
 
 // Only a function, closure or async block returns its last value to the same caller as `return`.
-fn return_guards(owner: Node<'_>, typed: Option<&Typed<'_, '_>>, exports: Exports<'_>, found: &mut Vec<Report>) {
+fn return_guards(owner: Node<'_>, typed: Option<&Typed<'_>>, exports: Exports<'_>, found: &mut Vec<Report>) {
     match owner.kind() {
         N::Item if word(owner, "fn") => {}
         N::Expression if word(owner, "|") || word(owner, "async") => {}
@@ -144,7 +144,7 @@ fn return_guards(owner: Node<'_>, typed: Option<&Typed<'_, '_>>, exports: Export
     found.extend(guards);
 }
 
-fn return_guard(block: Node<'_>, typed: Option<&Typed<'_, '_>>, exports: Exports<'_>) -> Option<Report> {
+fn return_guard(block: Node<'_>, typed: Option<&Typed<'_>>, exports: Exports<'_>) -> Option<Report> {
     let [before, Some(guard), Some(tail)] = block.child_nodes().fold([None; 3], |[_, a, b], c| [a, b, Some(c)]) else {
         return None;
     };
@@ -432,7 +432,7 @@ fn stable(item: Node<'_>, receiver: Node<'_>, exports: Exports<'_>, config: &Cli
         match ty {
             Ty::Ref(mutable, inner) => !mutable && frozen(inner, ignored),
             Ty::Slice(inner) | Ty::Array(inner, _) => frozen(inner, ignored),
-            Ty::Local(..) | Ty::Param(_) | Ty::Unknown | Ty::Std("*mut", _) => false,
+            Ty::Local(..) | Ty::Param(_) | Ty::Other(_) | Ty::Unknown | Ty::Std("*mut", _) => false,
             Ty::Std(name @ ("Cell" | "RefCell"), _) if cell("cell", name) => false,
             Ty::Std(name @ ("Mutex" | "RwLock"), _) if cell("sync", name) => false,
             Ty::Tuple(parts) | Ty::Std(_, parts) => parts.iter().all(|p| frozen(p, ignored)),
@@ -459,7 +459,7 @@ fn conditional(
     (test, yes, no): (Node<'_>, Node<'_>, Option<Node<'_>>),
     place: Place,
     chains: bool,
-    typed: Option<&Typed<'_, '_>>,
+    typed: Option<&Typed<'_>>,
     out: &mut Output,
 ) {
     let binding = matches!(test.kind(), N::Let | N::LetChain);
@@ -598,19 +598,9 @@ fn conditional(
                 "boolean to int conversion using if",
                 spanned(item, n),
             );
-            // An integer literal takes its type from its place. `let _ = ..` leaves the default type.
-            let stated = |t: &Typed<'_, '_>| t.expected(n).map(|e| e.ty).or_else(|| t.ty(a));
-            let discarded = || {
-                let above = ancestors(item, n);
-                let place = above.iter().rev().find(|p| branches(**p).is_none());
-                let wildcard = |s: Node<'_>| child(s, N::Pattern).is_some_and(|p| src(p) == "_");
-                place.is_some_and(|s| word(*s, "let") && wildcard(*s) && child(*s, N::Type).is_none())
-            };
-            let name = match typed.and_then(stated) {
-                Some(Ty::Std(name, _)) => Some(name).filter(|t| INTEGERS.contains(t)),
-                _ => discarded().then_some("i32"),
-            };
-            if let Some(name) = name {
+            if let Some(Ty::Std(name, _)) = typed.and_then(|t| t.ty(a))
+                && INTEGERS.contains(&name)
+            {
                 replace_value(hit, test, || place.value(format_args!("{name}::from({c})")));
             }
         }
@@ -637,7 +627,7 @@ fn literals(
     n: Node<'_>,
     (test, yes, other): (Node<'_>, Node<'_>, Node<'_>),
     place: Place,
-    typed: Option<&Typed<'_, '_>>,
+    typed: Option<&Typed<'_>>,
     out: &mut Output,
 ) {
     let text = |positive: bool| {

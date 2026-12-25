@@ -1,22 +1,39 @@
 //! Compares each type that rsc-analysis states with the type that the pinned rustc gives.
-//! `cargo xtask compare-types` starts this program in place of rustc for the crates of a workspace.
+//! `cargo xtask compare-types` starts this program in place of rustc for `library.rs`, then for the crates of a workspace
+//! and each crate that they use. `TYPE_ORACLE` names a directory for the results of this run.
 //!
-//! Each wrong type is a warning at its expression. The file that `TYPE_ORACLE` names gets one row for each crate: its
-//! name, then the number of expressions with an exact type, a type with an unknown part, no type and a wrong type.
+//! The first crate gives `library.types`, the record of the standard library. Each other library writes its record
+//! beside its metadata. rsc-analysis makes it from the source, as it does for a user.
+//!
+//! Each wrong type is a warning at its expression. `rows.tsv` gets one row for each crate of the workspace: its name, then
+//! the number of expressions with an exact type, a type with an unknown part, no type and a wrong type.
 
 #![feature(rustc_private)]
 
+extern crate rustc_attr_ir;
 extern crate rustc_driver;
 extern crate rustc_hir;
 extern crate rustc_interface;
 extern crate rustc_middle;
 extern crate rustc_span;
+extern crate rustc_structures;
 
-use std::{collections::BTreeMap, env, fs, io::Write as _, path::PathBuf};
+mod record;
 
-use rsc_analysis::{Ty, Typed, Types};
-use rsc_resolve::{Crate, Input};
-use rsc_syntax::{Edition, NodeKind};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+};
+
+use record::Writer;
+use rsc_analysis::{
+    store::{K, NO, Store, T},
+    typed::{Source, Types, record},
+};
+use rsc_resolve::{Crate, Input, expand::Expanded};
+use rsc_syntax::Edition;
 use rustc_driver::{Callbacks, Compilation};
 use rustc_hir::{
     self as hir,
@@ -26,17 +43,18 @@ use rustc_hir::{
 use rustc_interface::interface::Compiler;
 use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::{FileName, Span, Symbol, edition};
+use rustc_structures::CrateType;
 
-const ROWS: &str = "TYPE_ORACLE";
+const RUN: &str = "TYPE_ORACLE";
 
-/// The expressions of each file by their first and their last byte, also of a file that the crate facts do not hold.
+/// The expressions of each file by their first and their last byte, with the types that rustc gives to their copies, each
+/// before and after its adjustments.
 type Rows<'tcx> = BTreeMap<PathBuf, BTreeMap<(usize, usize), Row<'tcx>>>;
 
-/// What rustc and rsc-analysis state for one expression.
 struct Row<'tcx> {
     span: Span,
-    rustc: ty::Ty<'tcx>,
-    own: Option<Ty>,
+    owner: DefId,
+    types: Vec<[ty::Ty<'tcx>; 2]>,
 }
 
 struct Oracle;
@@ -44,21 +62,31 @@ struct Oracle;
 impl Callbacks for Oracle {
     fn after_expansion(&mut self, compiler: &Compiler, _: TyCtxt<'_>) -> Compilation {
         // Cargo checks the crate again when the value of this variable changes.
-        let value = env::var(ROWS).ok().map(|v| Symbol::intern(&v));
+        let value = env::var(RUN).ok().map(|v| Symbol::intern(&v));
         let read = &compiler.sess.env_depinfo;
-        read.borrow_mut().insert((Symbol::intern(ROWS), value));
+        read.borrow_mut().insert((Symbol::intern(RUN), value));
         Compilation::Continue
     }
 
     fn after_analysis(&mut self, _: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
-        if let Err(e) = compare(tcx) {
+        let run = env::var_os(RUN)
+            .map(PathBuf::from)
+            .ok_or("TYPE_ORACLE names no directory");
+        if let Err(e) = run.map_err(String::from).and_then(|run| compare(tcx, &run)) {
             tcx.dcx().err(e);
         }
         Compilation::Continue
     }
 }
 
-fn compare(tcx: TyCtxt<'_>) -> Result<(), String> {
+fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
+    let write = |to: &Path, bytes: Vec<u8>| fs::write(to, bytes).map_err(|e| format!("{}: {e}", to.display()));
+    let mut writer = Writer::new(tcx);
+    let library = run.join("library.types");
+    if !library.exists() {
+        writer.record();
+        return write(&library, writer.store.export(0).map_err(|e| e.to_string())?);
+    }
     let root = tcx.sess.local_crate_source_file();
     let root = root
         .as_ref()
@@ -82,61 +110,90 @@ fn compare(tcx: TyCtxt<'_>) -> Result<(), String> {
         crates: &crates,
         cfg: &cfg,
     };
-    let facts = Crate::read(name, &input, &mut |path| Some(fs::read(base.join(path)).ok()?.leak()));
+    let mut load = |path: &str| Some(&*fs::read(base.join(path)).ok()?.leak());
+    let expanded = Expanded::read("crate", name, input, &mut load, || false);
+    let (facts, code) = match &expanded {
+        Ok(expanded) => (expanded.written(), Some(expanded.facts())),
+        Err(_) => (Crate::read(name, &input, &mut load), None),
+    };
+    let source = Source::new(code.as_ref().unwrap_or(&facts));
+    let library = fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+    let mut store = Store::read(&library).map_err(|e| e.to_string())?;
+    for (name, entry) in tcx.sess.opts.externs.iter() {
+        let path = entry.files().and_then(|mut files| files.next());
+        let path = path.map(|p| p.canonicalized().with_extension("types"));
+        // A crate of procedural macros has no record.
+        let root = path.map(|p| store.load(&p.to_string_lossy(), &mut |p| fs::read(p).ok()));
+        if let Some(Ok(root)) = root {
+            store.know(&format!("crate {name}"), root);
+        }
+    }
+    let name = tcx.crate_name(LOCAL_CRATE);
+    if tcx.crate_types().contains(&CrateType::Rlib)
+        && let Some(out) = &tcx.sess.io.output_dir
+    {
+        let bytes = record(name.as_str(), &source, store.clone()).map_err(|e| e.to_string())?;
+        let file = format!("lib{name}{}.types", tcx.sess.opts.cg.extra_filename);
+        write(&out.join(file), bytes)?;
+    }
+    if env::var_os("CARGO_PRIMARY_PACKAGE").is_none() {
+        return Ok(());
+    }
+    let types = Types::new(&facts, &source, store);
+
     let mut rows = Rows::new();
-    for owner in tcx.hir_body_owners().filter(|d| !tcx.is_typeck_child(d.to_def_id())) {
+    // A derive gives its code the places of the fields.
+    let written = |d: DefId| !tcx.is_typeck_child(d) && !tcx.opt_parent(d).is_some_and(|up| tcx.is_builtin_derived(up));
+    for owner in tcx.hir_body_owners().filter(|d| written(d.to_def_id())) {
         let mut body = Body {
             tcx,
+            owner: owner.to_def_id(),
             types: tcx.typeck(owner),
             rows: &mut rows,
+            around: None,
         };
         body.visit_body(tcx.hir_body_owned_by(owner));
     }
-    let types = Types::new(&facts);
-    let paths: Vec<_> = facts.files().map(|(path, _)| base.join(path)).collect();
-    for (file, (_, tree)) in facts.files().enumerate() {
-        let Some(rows) = rows.get_mut(&paths[file]) else {
-            continue;
-        };
-        for item in tree.root().descendants().filter(|n| n.kind() == NodeKind::Item) {
-            let Some(typed) = Typed::of(&types, file, &item.range()) else {
+    let mut counts = [0; 4];
+    for (path, rows) in &rows {
+        let path = path.strip_prefix(base).unwrap_or(path);
+        let path = path
+            .iter()
+            .map(|part| part.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        for (&(lo, hi), row) in rows {
+            let own = types.at(&path, lo as u32, hi as u32).filter(|[t, _]| *t != NO);
+            let Some(own) = own else {
+                counts[2] += 1;
                 continue;
             };
-            for node in item.descendants() {
-                if let Some(row) = rows.get_mut(&(node.range().start, node.range().end)) {
-                    row.own = row.own.take().or_else(|| typed.ty(node));
+            let store = types.store();
+            let mut class = 0;
+            for (i, (own, t)) in row.types.iter().flat_map(|t| own.into_iter().zip(*t)).enumerate() {
+                let rustc = writer.ty(t, row.owner);
+                match verdict((&store, own), (&writer.store, rustc)) {
+                    Some(exact) if i % 2 == 0 => class = class.max(usize::from(!exact)),
+                    None if class < 3 => {
+                        let own = store.show(own, &|d| store.path_of(d));
+                        let after = if i % 2 == 0 { "" } else { " after its adjustment" };
+                        let text = format!("rsc-analysis gives `{own}`{after}, and rustc `{t}`");
+                        tcx.dcx().span_warn(row.span, text);
+                        class = 3;
+                    }
+                    _ => {}
                 }
             }
+            counts[if store.t.kind(own[0]) == K::Error { 2 } else { class }] += 1;
         }
     }
-
-    let judge = Judge {
-        tcx,
-        types: &types,
-        paths: &paths,
-    };
-    let mut counts = [0; 4];
-    for row in rows.values().flat_map(BTreeMap::values) {
-        let class = match row.own.as_ref().map(|own| judge.verdict(own, row.rustc)) {
-            Some(Some(true)) => 0,
-            Some(Some(false)) => 1,
-            None => 2,
-            Some(None) => {
-                let text = format!("rsc-analysis gives `{:?}`, and rustc `{}`", row.own, row.rustc);
-                tcx.dcx().span_warn(row.span, text);
-                3
-            }
-        };
-        counts[class] += 1;
-    }
-    let out = env::var_os(ROWS).ok_or("TYPE_ORACLE names no file")?;
     let mut out = fs::File::options()
         .create(true)
         .append(true)
-        .open(out)
+        .open(run.join("rows.tsv"))
         .map_err(|e| e.to_string())?;
     let counts = counts.map(|n: usize| n.to_string()).join("\t");
-    out.write_all(format!("{}\t{counts}\n", tcx.crate_name(LOCAL_CRATE)).as_bytes())
+    out.write_all(format!("{name}\t{counts}\n").as_bytes())
         .map_err(|e| e.to_string())
 }
 
@@ -151,11 +208,36 @@ fn place(tcx: TyCtxt<'_>, span: Span) -> Option<(PathBuf, (usize, usize))> {
     Some((name.local_path()?.to_owned(), (at(span.lo()), at(span.hi()))))
 }
 
+/// Whether an answer is the type of rustc in full. An answer with an unknown part gives false, a wrong one none.
+fn verdict((own, a): (&Store, T), (rustc, b): (&Store, T)) -> Option<bool> {
+    if own.t.kind(a) == K::Error {
+        return Some(false);
+    }
+    let head = |s: &Store, t: T| s.head(t, &|d| s.path_of(d));
+    // The clauses of a `dyn` type have the order of their definitions, which differs between the stores.
+    let parts = |s: &Store, t: T| {
+        let mut parts = s.t.args(t).to_vec();
+        if s.t.kind(t) == K::Dyn {
+            parts.sort_by_key(|p| head(s, *p));
+        }
+        parts
+    };
+    let (x, y) = (parts(own, a), parts(rustc, b));
+    let same = own.t.kind(a) == rustc.t.kind(b) && x.len() == y.len() && head(own, a) == head(rustc, b);
+    let mut pairs = x.into_iter().zip(y);
+    pairs.try_fold(same.then_some(true)?, |exact, (a, b)| {
+        Some(verdict((own, a), (rustc, b))? && exact)
+    })
+}
+
 /// Collects the type of each expression of one body.
 struct Body<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
+    owner: DefId,
     types: &'tcx ty::TypeckResults<'tcx>,
     rows: &'a mut Rows<'tcx>,
+    /// The place of the expression around the current one.
+    around: Option<(PathBuf, (usize, usize))>,
 }
 
 impl<'tcx> Visitor<'tcx> for Body<'_, 'tcx> {
@@ -167,95 +249,54 @@ impl<'tcx> Visitor<'tcx> for Body<'_, 'tcx> {
     fn visit_anon_const(&mut self, _: &'tcx hir::AnonConst) {}
 
     fn visit_expr(&mut self, e: &'tcx hir::Expr<'tcx>) {
+        // `(a, b) = c` gives an assignment of a new name to `a` at the place of `a`.
+        if let hir::ExprKind::Assign(to, ..) = e.kind
+            && to.span == e.span
+        {
+            return self.visit_expr(to);
+        }
+        let text = || self.tcx.sess.source_map().span_to_snippet(e.span).unwrap_or_default();
         let made = match e.kind {
-            // rustc adds a closure at the body of an `async` function.
+            // rustc adds a closure at the body of an `async` function, and its own names.
             hir::ExprKind::Closure(c) => matches!(c.kind, hir::ClosureKind::Coroutine(_)),
+            hir::ExprKind::DropTemps(_) => true,
             // The value of `line!()` in a macro has the place of the call of that macro.
-            hir::ExprKind::Lit(_) => {
-                let text = self.tcx.sess.source_map().span_to_snippet(e.span);
-                text.is_ok_and(|t| t.ends_with([')', ']', '}']))
+            hir::ExprKind::Lit(_) => text().ends_with([')', ']', '}']),
+            // `#[async_trait]` replaces the body of a function by a call that has the place of the word `async`.
+            hir::ExprKind::Block(block, _) => {
+                let tail = block.expr.map(|tail| tail.span.source_callsite());
+                tail.is_some_and(|tail| !e.span.contains(tail))
             }
+            hir::ExprKind::Call(..) => !text().ends_with(')'),
             _ => false,
         };
-        if let Some((path, range)) = place(self.tcx, e.span).filter(|_| !made)
-            && let Some(rustc) = self.types.node_type_opt(e.hir_id)
+        let place = place(self.tcx, e.span).filter(|_| !made);
+        // An operator such as `?` gives several expressions at one place. The outer one is the one in the source.
+        if place.is_some()
+            && place != self.around
+            && let Some((path, range)) = place.clone()
+            && let Some(ty) = self.types.node_type_opt(e.hir_id)
         {
-            let row = Row {
+            let row = self.rows.entry(path).or_default().entry(range).or_insert(Row {
                 span: e.span,
-                rustc,
-                own: None,
-            };
-            self.rows.entry(path).or_default().entry(range).or_insert(row);
+                owner: self.owner,
+                types: Vec::new(),
+            });
+            let types = [ty, self.types.expr_ty_adjusted_opt(e).unwrap_or(ty)];
+            if !row.types.contains(&types) {
+                row.types.push(types);
+            }
         }
+        let around = place.or_else(|| self.around.clone());
+        let around = std::mem::replace(&mut self.around, around);
         intravisit::walk_expr(self, e);
-    }
-}
-
-struct Judge<'a, 'tcx> {
-    tcx: TyCtxt<'tcx>,
-    types: &'a Types<'a>,
-    /// The path of each file of the crate facts.
-    paths: &'a [PathBuf],
-}
-
-impl<'tcx> Judge<'_, 'tcx> {
-    /// Whether an answer is the type of rustc in full. An answer with an unknown part gives false, a wrong one none.
-    fn verdict(&self, own: &Ty, rustc: ty::Ty<'tcx>) -> Option<bool> {
-        let all = |own: &[Ty], rustc: &[ty::Ty<'tcx>]| {
-            let mut parts = own.iter().zip(rustc);
-            parts.try_fold(own.len() <= rustc.len(), |exact, (a, b)| {
-                Some(self.verdict(a, *b)? && exact)
-            })
-        };
-        match (own, rustc.kind()) {
-            // `Iterator` stands for each iterator of the standard library.
-            (Ty::Unknown | Ty::Std("Iterator", _), _) => Some(false),
-            (Ty::Ref(mutable, a), ty::Ref(_, b, m)) if *mutable == m.is_mut() => self.verdict(a, *b),
-            (Ty::Std("*mut", a), ty::RawPtr(b, m)) if m.is_mut() => all(a, &[*b]),
-            (Ty::Std("*const", a), ty::RawPtr(b, m)) if m.is_not() => all(a, &[*b]),
-            (Ty::Slice(a), ty::Slice(b)) => self.verdict(a, *b),
-            (Ty::Array(a, length), ty::Array(b, n)) => {
-                let exact = self.verdict(a, *b)?;
-                match (length, n.try_to_target_usize(self.tcx)) {
-                    (Some(a), Some(b)) => (*a == u128::from(b)).then_some(exact),
-                    _ => Some(false),
-                }
-            }
-            (Ty::Tuple(a), ty::Tuple(b)) if a.len() == b.len() => all(a, b),
-            (Ty::Param(name), ty::Param(p)) => (name == p.name.as_str()).then_some(true),
-            (Ty::Std(_, a) | Ty::Local(_, _, a), ty::Adt(adt, args)) if self.names(own, adt.did()) => {
-                // An answer leaves out an argument that has its default.
-                let stated = self
-                    .tcx
-                    .generics_of(adt.did())
-                    .own_args_no_defaults(self.tcx, args.as_slice());
-                let stated = stated.iter().filter(|a| a.as_type().is_some()).count();
-                let args: Vec<_> = args.types().collect();
-                Some(all(a, &args)? && a.len() >= stated)
-            }
-            (Ty::Std(name, _), _) if rustc.is_primitive_ty() || rustc.is_str() => {
-                (rustc.to_string() == *name).then_some(true)
-            }
-            _ => None,
-        }
-    }
-
-    /// Whether an answer names this struct, enum or union.
-    fn names(&self, own: &Ty, id: DefId) -> bool {
-        if let Some((file, item)) = self.types.declaration(own) {
-            let name = self.tcx.def_ident_span(id).and_then(|s| place(self.tcx, s));
-            return name.is_some_and(|(path, (start, _))| path == self.paths[file] && item.range().contains(&start));
-        }
-        let below = |path: &str| path.split_once("::").map(|(_, path)| path.to_owned());
-        !id.is_local()
-            && own
-                .path()
-                .is_some_and(|p| below(&p) == below(&self.tcx.def_path_str(id)))
+        self.around = around;
     }
 }
 
 fn main() {
-    // Cargo gives the path of rustc first.
-    let args: Vec<String> = env::args().take(1).chain(env::args().skip(2)).collect();
+    // Cargo gives the path of rustc first. The lints of a crate do not matter here.
+    let args = env::args().take(1).chain(env::args().skip(2));
+    let args: Vec<String> = args.chain(["--cap-lints".into(), "warn".into()]).collect();
     rustc_driver::compiler_entrypoint(&args, &mut Oracle)
 }

@@ -40,9 +40,12 @@ To select an edition per file, pass `--manifest FILE` after `compare-parse`. Eac
 The comparator verifies source coverage, acceptance, and the first error range. An acceptance difference fails the command.
 The local gate compares the committed parser seeds in all four editions.
 
-Compare types with `cargo xtask compare-types DIRECTORY...`. Each directory holds a Cargo workspace.
+Compare types with `cargo xtask compare-types DIRECTORY...`. Each directory holds a Cargo workspace. The gate compares this one.
 The table counts the exact, partial, missing and wrong types of each crate.
 A wrong type gives a warning at its expression and fails the command.
+Add the reduced case to the [type tests](crates/rsc-analysis/tests/inferred.rs) with the type that rustc prints.
+
+After a change of the pin, run `cargo xtask std-types` and `cargo xtask std-stability`. They write the facts of the standard library for [`rsc-analysis`](docs/content/clippy.md#types-of-the-crate).
 
 ## Formatter comparison
 
@@ -83,12 +86,9 @@ Use the [pinned fixtures](xtask/src/compare.rs) and independent expected results
 | [Attributes](crates/rsc-lint/tests/fixtures/stock/attributes.rs) | Compare [spans, labels and placeholders](crates/rsc-lint/tests/fixtures/attributes.rs). Keep a warning when its edit would remove a comment. |
 | [Source](crates/rsc-lint/tests/fixtures/stock/spelling.rs) | Check [spelling](crates/rsc-lint/tests/fixtures/spelling.rs) and [structure](crates/rsc-lint/tests/fixtures/structure.rs) alone and together in Rust 2021 and 2024. Verify both ranges of a split bound and each part of a [replacement](docs/content/clippy.md#compare-a-group-of-source-rules). |
 | [Expansion](crates/rsc-lint/tests/clippy/expansion.rs) | Check forwarded items, generated modules, both suggestion spans, repeated input, directive offsets and incomplete evidence. |
-| [Methods](crates/rsc-lint/tests/fixtures/stock/methods.rs) | Verify [iterator origins](docs/content/clippy.md#string-and-iterator-calls), both findings on `skip(0).next()` and [binding notes](crates/rsc-lint/tests/fixtures/methods.rs). Identical calls to local methods must stay silent. |
+| [Methods](crates/rsc-lint/tests/fixtures/stock/methods.rs) | Verify [proved edits](docs/content/clippy.md#proved-edits), both findings on `skip(0).next()` and [binding notes](crates/rsc-lint/tests/fixtures/methods.rs). Identical calls to local methods must stay silent. |
 | [Container types](crates/rsc-lint/tests/fixtures/batches.rs) | Supply the [export and element size](crates/rsc-lint/tests/clippy/batches.rs) of each type. A boxed element at the size limit stays boxed. |
 | [Probe crates](crates/rsc-lint/tests/fixtures/probes) | Check whole crates through `verified::check_crate`. A native finding that the driver does not give fails the test. |
-
-Run `cargo xtask test -p rsc-analysis` for aliases, reference order, shadowing and stale revisions.
-Record compiler definitions and adjustments independently. [Function facts](docs/content/clippy.md#semantic-inputs) cannot establish project coverage.
 
 The [configured groups](docs/content/clippy.md#compare-configured-source-groups) use compiler metadata. They run no example program.
 The automatic check reports unavailable targets separately. Native tests still run on each host.
@@ -155,7 +155,7 @@ An incomplete capture fails. Full builds and host decisions need separate eviden
 
 ## Fuzz targets
 
-1. Select `lexer`, `parser`, `reparse`, `formatter`, `lint_rules`, `lint_config`, `lint_catalog`, or `lint` for TARGET.
+1. Select `lexer`, `parser`, `reparse`, `formatter`, `lint_rules`, `lint_config`, `lint_catalog`, `lint`, or `record` for TARGET.
 2. Run `cargo xtask fuzz TARGET --build` to build the target with libFuzzer, AddressSanitizer, debug assertions and overflow checks.
 3. For an approved campaign, run `cargo xtask fuzz TARGET --runs COUNT --seed SEED` with positive integers.
 4. Reproduce the failure from `fuzz/artifacts/TARGET/`. Copy the input into `fuzz/corpus/TARGET/` after the fix.

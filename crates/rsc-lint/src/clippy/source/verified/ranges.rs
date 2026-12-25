@@ -120,7 +120,7 @@ fn mentions(n: Node<'_>, name: &str) -> bool {
 }
 
 // Whether a method takes its receiver as `&mut self`. `None` when the walk cannot tell.
-fn exclusive(typed: &Typed<'_, '_>, receiver: Option<Ty>, name: &str) -> Option<bool> {
+fn exclusive(typed: &Typed<'_>, receiver: Option<Ty>, name: &str) -> Option<bool> {
     let receiver = receiver?;
     if let Some(kind) = typed.inherent(&receiver, name) {
         return Some(kind == SelfKind::Exclusive);
@@ -146,7 +146,7 @@ fn exclusive(typed: &Typed<'_, '_>, receiver: Option<Ty>, name: &str) -> Option<
 }
 
 // The pinned `VarVisitor::visit_expr`. With `mutable`, the place is mutable.
-fn visit(typed: &Typed<'_, '_>, var: usize, w: &mut Walk, e: Node<'_>, mutable: bool, depth: usize) {
+fn visit(typed: &Typed<'_>, var: usize, w: &mut Walk, e: Node<'_>, mutable: bool, depth: usize) {
     let Some(depth) = depth.checked_sub(1) else {
         w.unknown = true;
         return;
@@ -238,7 +238,7 @@ fn visit(typed: &Typed<'_, '_>, var: usize, w: &mut Walk, e: Node<'_>, mutable: 
 // The pinned `VarVisitor::check` for the index expression `seq[idx]`. `false` when it takes the index whole, so the
 // walk does not enter it.
 fn index(
-    typed: &Typed<'_, '_>,
+    typed: &Typed<'_>,
     var: usize,
     w: &mut Walk,
     (e, seq, idx): (Node<'_>, Node<'_>, Node<'_>),
@@ -331,7 +331,7 @@ fn index(
 /// sequence in another way. The sequence is a local declared before the loop, a constant or a static, with a type that
 /// has an `iter` method, and the body uses it nowhere else. The edit needs the length of an array and the mutability
 /// of each place.
-pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, out: &mut Output) {
+pub(super) fn check(typed: &Typed<'_>, f: Node<'_>, n: Node<'_>, out: &mut Output) {
     let (Some(p), Some(v), Some(body)) = (first(n), arg(n), child(n, N::Block)) else {
         return;
     };

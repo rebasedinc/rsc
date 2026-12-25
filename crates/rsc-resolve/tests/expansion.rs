@@ -1075,6 +1075,31 @@ fn captured_definition() {
     assert_eq!(gaps, [("m", &Error::Ambiguous)]);
 }
 
+/// Each call of `both` defines its own helpers, and one helper calls the other. The pin compiles this code. Without the
+/// ancestors of the call, the second `one` is ambiguous, so the crate misses its items.
+#[test]
+fn repeated_helpers() {
+    let src = "
+        macro_rules! both { ($a:ident, $b:ident) => {
+            macro_rules! one { ($n:ident) => { pub const $n: u8 = 1; } }
+            macro_rules! two { ($n:ident) => { one!($n); } }
+            two!($a);
+            two!($b);
+        } }
+        both!(A, B);
+        both!(C, D);
+    ";
+    let view = expand(src, Edition::E2021);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let root = facts.files().next().expect("root").1.root();
+    let last = root.child_nodes().last().expect("the last constant");
+    for name in ["A", "B", "C", "D"] {
+        let found = facts.named(0, last.range().start, &[name], true);
+        assert!(matches!(found, Some(Named::Local(0, _))), "{name}");
+    }
+}
+
 /// An attribute joins the call of a captured item, and the output replaces the whole group.
 /// Without its closing delimiter, the group stops the request, as in the `cfg_if!` items of the pinned `libc`.
 #[test]
