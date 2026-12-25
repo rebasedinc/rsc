@@ -3,6 +3,7 @@
 use crate::guard;
 use alloc::vec::Vec;
 use core::ops::Range;
+use rsc_syntax::ast::Ast;
 use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode, SyntaxTree, lex, parse};
 
 /// The passes behind the first one that a layout can need. Some rules read the line breaks of their input.
@@ -26,23 +27,28 @@ pub(crate) enum Stop {
 /// The layout that `pass` leaves unchanged and that holds the program of its source. An item without such a layout keeps
 /// its source, and its reason comes back. `pass` has nothing for a source without a layout.
 pub(crate) fn stable(
-    tree: &SyntaxTree<'_>,
-    pass: impl Fn(&SyntaxTree<'_>) -> Option<Vec<u8>>,
+    tree: SyntaxTree<'_>,
+    pass: impl Fn(Ast<'_>) -> Option<Vec<u8>>,
 ) -> Result<(Vec<u8>, Vec<Stop>), Stop> {
-    let mut out = pass(tree).ok_or(Stop::Source)?;
-    if out == tree.source() {
+    let (source, edition) = (tree.source(), tree.edition());
+    let ast = Ast::new(&tree);
+    // A check of a formatted source needs the tree no more.
+    drop(tree);
+    let mut out = ast.and_then(&pass).ok_or(Stop::Source)?;
+    if out == source {
         return Ok((out, Vec::new()));
     }
+    let tree = &parse(source, edition);
     let mut kept = Kept {
         tree,
         items: Vec::new(),
     };
     let mut more = MORE_PASSES;
     for _ in 0..MOST_PASSES {
-        let again = parse(&out, tree.edition());
+        let again = parse(&out, edition);
         let is_rust = !again.diagnostics().iter().any(|d| d.rejects_parse());
         let next = if is_rust {
-            kept.put(pass(&again).ok_or(Stop::Source)?)
+            kept.put(Ast::new(&again).and_then(&pass).ok_or(Stop::Source)?)
         } else {
             out.clone()
         };
@@ -55,7 +61,7 @@ pub(crate) fn stable(
             kept.unstable(&out, &next)?;
         } else if let Some(at) = guard::difference(tree, &again) {
             let item = innermost(&items(tree), at.start);
-            kept.add(item, Stop::Changed(row(tree.source(), at.start)))?;
+            kept.add(item, Stop::Changed(row(source, at.start)))?;
         } else if is_rust {
             return Ok((out, kept.items.into_iter().map(|(_, stop)| stop).collect()));
         } else {
@@ -191,8 +197,8 @@ mod tests {
     /// The result for a pass that replaces texts. The first replacement is a correct layout, and the others are defects.
     fn run(source: &str, defects: &[(&str, &str)]) -> Result<(String, Vec<Stop>), Stop> {
         let tree = parse(source.as_bytes(), Edition::E2021);
-        let (text, kept) = stable(&tree, |tree| {
-            let mut text = String::from_utf8(tree.source().to_owned()).expect("UTF-8");
+        let (text, kept) = stable(tree, |ast| {
+            let mut text = String::from_utf8(ast.src.to_owned()).expect("UTF-8");
             for (from, to) in [("fn  ", "fn ")].iter().chain(defects) {
                 text = text.replace(from, to);
             }

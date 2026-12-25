@@ -1,4 +1,4 @@
-//! Formats a borrowed Rust syntax tree with an explicit style edition.
+//! Formats a Rust syntax tree with an explicit style edition.
 //!
 //! The default profiles are under qualification. The caller retains control of all source edits.
 //!
@@ -331,14 +331,14 @@ pub struct Layout<'a> {
     pub text: Cow<'a, [u8]>,
     /// The reason for each item that keeps its source, in the order of the items. Only a defect of the formatter gives one.
     /// Its range is the row without a layout.
-    pub kept: Vec<FormatError<'a>>,
+    pub kept: Vec<FormatError>,
 }
 
 /// The reason the formatter cannot issue an edit for a file or for one of its items.
 #[derive(Debug, Eq, PartialEq)]
-pub enum FormatError<'a> {
+pub enum FormatError {
     /// The input tree contains a syntax error. Its range refers to the original bytes.
-    Syntax(&'a ParseDiagnostic),
+    Syntax(ParseDiagnostic),
     /// The formatter lacks a qualified layout for this source range. It is one row when the layout of that row changes in
     /// each pass, and the complete source otherwise.
     Unqualified(Range<usize>),
@@ -351,7 +351,8 @@ const LONGEST: usize = 1 << 27;
 
 /// Formats a complete file or returns a reason to retain the original source.
 ///
-/// The caller can share the tree with other readers. An error discards every proposed edit.
+/// The layout starts when the tree is no longer in memory. A caller with other uses for the tree gives a clone, which
+/// copies no table of an editable tree. An error discards every proposed edit.
 /// An unchanged result borrows the original bytes. A changed result is stable: formatting it again changes nothing.
 /// It also has the structure, the macro input and the comments of its source. A comparison of both trees checks that.
 /// An item whose layout fails one of these checks keeps its source, and [`Layout::kept`] names it. The file has an error
@@ -359,25 +360,29 @@ const LONGEST: usize = 1 << 27;
 ///
 /// A source with more than 255 nested expressions or types is [`FormatError::Unqualified`]. Each other source needs a
 /// stack of at most 2 MiB in an optimized build, and of at most 8 MiB in a build without optimization.
-pub fn format<'a>(tree: &'a SyntaxTree<'_>, options: Options) -> Result<Layout<'a>, FormatError<'a>> {
+pub fn format(tree: SyntaxTree<'_>, options: Options) -> Result<Layout<'_>, FormatError> {
     let (source, edition) = (tree.source(), tree.edition());
     if options.disable_all_formatting {
         let (text, kept) = (Cow::Borrowed(source), Vec::new());
         return Ok(Layout { text, kept });
     }
     if let Some(error) = tree.diagnostics().iter().find(|error| error.rejects_parse()) {
-        return Err(FormatError::Syntax(error));
+        return Err(FormatError::Syntax(error.clone()));
     }
     let error = |stop| match stop {
         Stop::Source => FormatError::Unqualified(0..source.len()),
         Stop::Unstable(row) => FormatError::Unqualified(row_range(source, row)),
         Stop::Changed(row) => FormatError::Changed(row_range(source, row)),
     };
-    let pass = |tree: &SyntaxTree<'_>| pass(tree, options);
+    // Nothing when the engine used its budget.
+    let pass = |ast: Ast<'_>| Engine::new(&ast, Cfg::new(options), edition).format_file();
     let (layout, kept) = match line_ends::plain(source, edition) {
         _ if source.len() > LONGEST => Err(Stop::Source),
         Cow::Borrowed(_) => stable(tree, pass),
-        Cow::Owned(plain) => stable(&parse(&plain, edition), pass),
+        Cow::Owned(plain) => {
+            drop(tree);
+            stable(parse(&plain, edition), pass)
+        }
     }
     .map_err(error)?;
     let out = line_ends::restore(layout, source, edition, options.newline_style);
@@ -397,10 +402,4 @@ fn row_range(source: &[u8], row: usize) -> Range<usize> {
     let start = rows.by_ref().take(row).map(<[u8]>::len).sum::<usize>();
     let code = rows.next().unwrap_or_default().trim_ascii_end();
     start + code.len() - code.trim_ascii_start().len()..start + code.len()
-}
-
-/// One pass over a source without `\r\n` and without a syntax error. Nothing when the source is too deep, or when the
-/// engine used its budget.
-fn pass(tree: &SyntaxTree<'_>, options: Options) -> Option<Vec<u8>> {
-    Engine::new(&Ast::new(tree)?, Cfg::new(options), tree.edition()).format_file()
 }

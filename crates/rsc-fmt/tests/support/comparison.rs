@@ -21,12 +21,12 @@ pub(crate) struct Check {
 }
 
 /// The layout of a file in which no item keeps its source. Only a defect of the formatter keeps one.
-pub(crate) fn format<'a>(tree: &'a SyntaxTree<'_>, options: Options) -> Result<Cow<'a, [u8]>, FormatError<'a>> {
-    let Layout { text, kept } = rsc_fmt::format(tree, options)?;
+pub(crate) fn format<'a>(tree: &SyntaxTree<'a>, options: Options) -> Result<Cow<'a, [u8]>, FormatError> {
+    let Layout { text, kept } = rsc_fmt::format(tree.clone(), options)?;
     kept.into_iter().next().map_or(Ok(text), Err)
 }
 
-pub(crate) fn check<'a>(tree: &'a SyntaxTree<'_>, options: Options, expected: &[u8]) -> Result<Check, FormatError<'a>> {
+pub(crate) fn check(tree: &SyntaxTree<'_>, options: Options, expected: &[u8]) -> Result<Check, FormatError> {
     Ok(judge(tree, options, &format(tree, options)?, expected))
 }
 

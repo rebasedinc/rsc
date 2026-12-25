@@ -212,7 +212,7 @@ fn format_source(name: &str, options: Options, check: bool) -> Result<(), String
     let failed = |e: io::Error| format!("{name}: {e}");
     let source = fs::read(&path).map_err(failed)?;
     let tree = rsc_syntax::parse(&source, Edition::E2024);
-    let layout = rsc_fmt::format(&tree, options).map_err(|e| format!("{name}: {e:?}"))?;
+    let layout = rsc_fmt::format(tree, options).map_err(|e| format!("{name}: {e:?}"))?;
     match layout.text {
         _ if !layout.kept.is_empty() => Err(format!("{name}: rsc-fmt has no layout for {:?}", layout.kept)),
         Cow::Owned(_) if check => Err(format!("{name}: run `cargo xtask fmt`")),

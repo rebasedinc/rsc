@@ -513,7 +513,7 @@ fn lit_class(kind: Option<Kind>) -> u32 {
 impl<'a> Ast<'a> {
     /// The tree of a file, also after [`SyntaxTree::open`]. Nothing when more than 256 expressions and types nest.
     #[must_use]
-    pub fn new(tree: &'a SyntaxTree<'a>) -> Option<Self> {
+    pub fn new(tree: &SyntaxTree<'a>) -> Option<Self> {
         let mut ast = Self {
             src: tree.source(),
             root: NONE,

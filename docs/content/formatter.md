@@ -9,7 +9,7 @@ use rsc_syntax::{Edition, parse};
 
 let tree = parse(b"fn answer()->i32{42}", Edition::E2021);
 let options = Options::new(StyleEdition::E2024);
-let layout = format(&tree, options).expect("supported layout");
+let layout = format(tree, options).expect("supported layout");
 assert_eq!(layout.text.as_ref(), b"fn answer() -> i32 {\n    42\n}\n");
 ```
 
@@ -57,7 +57,7 @@ use rsc_fmt::{Options, StyleEdition, edits, format};
 use rsc_syntax::{Edition, parse};
 
 let tree = parse(b"fn a()  {}\nfn b()  {}\n", Edition::E2021);
-let layout = format(&tree, Options::new(StyleEdition::E2024)).expect("supported layout");
+let layout = format(tree.clone(), Options::new(StyleEdition::E2024)).expect("supported layout");
 let cursor = 12..12; // In the second row.
 assert_eq!(edits(&tree, &layout.text, cursor), [(11..22, 10..20)]);
 ```

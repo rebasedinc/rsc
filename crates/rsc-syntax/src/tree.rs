@@ -147,7 +147,7 @@ pub(crate) struct Record {
 const _: () = assert!(size_of::<Leaf>() <= 6 && size_of::<Record>() <= 13);
 
 /// The source, compact lexical leaves, syntax nodes, and diagnostics for one parse.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SyntaxTree<'s> {
     pub(crate) source: &'s [u8],
     pub(crate) tables: Tables,

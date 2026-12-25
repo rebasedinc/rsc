@@ -16,8 +16,8 @@ fn check(source: &[u8], expected: &[u8], edition: Edition, style_edition: StyleE
 }
 
 /// The layout of a file in which no item keeps its source.
-fn layout<'a>(tree: &'a SyntaxTree<'_>, options: Options) -> Cow<'a, [u8]> {
-    let layout = format(tree, options).expect("supported formatting");
+fn layout<'a>(tree: &SyntaxTree<'a>, options: Options) -> Cow<'a, [u8]> {
+    let layout = format(tree.clone(), options).expect("supported formatting");
     assert_eq!(layout.kept, []);
     layout.text
 }
@@ -542,8 +542,8 @@ fn syntax_error_retains_the_complete_file() {
         .expect("delimiter diagnostic");
     for style_edition in STYLES {
         assert_eq!(
-            format(&tree, Options::new(style_edition)),
-            Err(FormatError::Syntax(diagnostic))
+            format(tree.clone(), Options::new(style_edition)),
+            Err(FormatError::Syntax(diagnostic.clone()))
         );
         assert_eq!(tree.source(), original);
     }
@@ -592,7 +592,7 @@ fn deep_nesting_keeps_the_source() {
         let source = format!("fn f() {{\n    {open}1{close}\n}}\n");
         let tree = parse(source.as_bytes(), Edition::E2021);
         assert!(tree.diagnostics().is_empty());
-        let [older, newer] = STYLES.map(|style| match format(&tree, Options::new(style)) {
+        let [older, newer] = STYLES.map(|style| match format(tree.clone(), Options::new(style)) {
             Err(FormatError::Unqualified(range)) => range == (0..source.len()),
             _ => false,
         });
@@ -14169,7 +14169,7 @@ fn a_layout_that_changes_the_program_keeps_the_source_of_its_item() {
         for style in STYLES {
             for (input, start) in [(&source, start), (&expected, start - 2)] {
                 let tree = parse(input.as_bytes(), Edition::E2021);
-                let result = format(&tree, Options::new(style)).expect("a layout of the other items");
+                let result = format(tree, Options::new(style)).expect("a layout of the other items");
                 assert_eq!(result.text, expected.as_bytes());
                 assert_eq!(result.kept, [FormatError::Changed(start..start + 21)]);
             }
@@ -14229,7 +14229,7 @@ fn an_item_whose_layout_never_settles_keeps_its_source() {
     for input in [&source, &expected] {
         let start = input.find(call).expect("the row of the arm");
         let tree = parse(input.as_bytes(), Edition::E2021);
-        let result = format(&tree, options).expect("a layout of the other items");
+        let result = format(tree, options).expect("a layout of the other items");
         assert_eq!(result.text, expected.as_bytes());
         assert_eq!(result.kept, [FormatError::Unqualified(start..start + call.len())]);
     }

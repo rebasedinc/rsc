@@ -75,19 +75,19 @@ pub(crate) fn input(source: &[u8]) {
             for options in [Options::new(style_edition), setting] {
                 let first_error = tree.diagnostics().iter().find(|e| e.rejects_parse());
                 if let Some(error) = first_error {
-                    assert_eq!(format(&tree, options), Err(FormatError::Syntax(error)));
+                    assert_eq!(format(tree.clone(), options), Err(FormatError::Syntax(error.clone())));
                     continue;
                 }
-                let is_row = |error: &FormatError<'_>| match error {
+                let is_row = |error: &FormatError| match error {
                     FormatError::Unqualified(range) => range.start <= range.end && range.end <= source.len(),
                     FormatError::Syntax(_) | FormatError::Changed(_) => false,
                 };
-                match format(&tree, options) {
+                match format(tree.clone(), options) {
                     Ok(Layout { text, kept }) => {
                         assert!(kept.iter().all(is_row), "{kept:?}");
                         let again = parse(&text, edition);
                         assert!(again.diagnostics().iter().all(|e| !e.rejects_parse()));
-                        assert!(matches!(format(&again, options), Ok(second) if second.text == text));
+                        assert!(matches!(format(again, options), Ok(second) if second.text == text));
                         let cursor = mix % (source.len() + 1);
                         let [all, some] = [0..source.len(), cursor..cursor].map(|range| {
                             let mut mixed = source.to_vec();
