@@ -134,7 +134,7 @@ pub struct FormatArgs {
 pub struct TokenBuffer {
     bytes: Vec<u8>,
     leaves: Vec<Leaf>,
-    items: Option<super::Tables>,
+    tables: Option<super::Tables>,
     starts: Vec<usize>,
     origins: Vec<Origin>,
     edition: Edition,
@@ -150,7 +150,7 @@ impl TokenBuffer {
             edition,
             bytes: Vec::new(),
             leaves: Vec::new(),
-            items: None,
+            tables: None,
             starts: Vec::new(),
             origins: Vec::new(),
         };
@@ -257,29 +257,32 @@ impl TokenBuffer {
         parser
     }
 
-    /// Parse this immutable stream once for repeated module reads.
+    /// Parse this immutable stream once, as the content of one place: items, statements, a type, a pattern or an expression.
     /// Keep the classified leaves and their origins available to other grammar entries.
-    pub fn with_items(mut self) -> Self {
-        if self.items.is_none() {
-            let leaves = Records::New(core::mem::take(&mut self.leaves));
-            self.items = Some(parse_tree(self.parser(), leaves, Grammar::Items, None).tables);
-        }
+    pub fn parsed(mut self, place: Fragment) -> Self {
+        let grammar = match place {
+            Fragment::Item => Grammar::Items,
+            Fragment::Stmt => Grammar::Statements,
+            Fragment::Ty => Grammar::Type,
+            Fragment::Pat => Grammar::Pattern,
+            _ => Grammar::Expression,
+        };
+        let leaves = core::mem::take(&mut self.leaves);
+        let leaves = self.tables.take().map_or(leaves, |tables| tables.leaves.to_vec());
+        self.tables = Some(parse_tree(self.parser(), Records::New(leaves), grammar, None).tables);
         self
     }
 
     fn leaves(&self) -> &[Leaf] {
-        self.items.as_ref().map_or(&self.leaves, |t| &t.leaves)
+        self.tables.as_ref().map_or(&self.leaves, |t| &t.leaves)
     }
 
-    /// Parse a complete module or crate. Share the tables prepared by [`Self::with_items`].
-    pub fn items(&self) -> SyntaxTree<'_> {
-        if let Some(tables) = &self.items {
-            return SyntaxTree {
-                source: &self.bytes,
-                tables: tables.clone(),
-            };
-        }
-        parse_tree(self.parser(), Records::New(self.leaves.clone()), Grammar::Items, None)
+    /// The tree of [`Self::parsed`]. It shares the tables of this stream.
+    pub fn tree(&self) -> Option<SyntaxTree<'_>> {
+        Some(SyntaxTree {
+            source: &self.bytes,
+            tables: self.tables.clone()?,
+        })
     }
 
     /// Parse one complete expression.

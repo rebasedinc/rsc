@@ -344,11 +344,11 @@ impl<'s> Project<'s> {
     ) -> Result<Binding, Error> {
         let view = self.view(key).ok_or_else(|| Error::Graph(key.into()))?;
         let loaded = view.loaded();
-        let (name, tree) = loaded.files.get(file).ok_or(Error::Definition)?;
+        let (_, tree) = loaded.files.get(file).ok_or(Error::Definition)?;
         if path.kind() != N::Path || !std::ptr::eq(path.source(), tree.source()) {
             return Err(Error::Definition);
         }
-        let model = loaded.model(&view.input, true, Some(view), true);
+        let model = loaded.model(&view.input, true, Some(view));
         let scope = model
             .defs
             .iter()
@@ -366,7 +366,7 @@ impl<'s> Project<'s> {
         {
             view.macro_binding(&loaded, &model, site)?
         } else {
-            let (scope, origin) = view.lookup(&model, name, path.range(), scope)?;
+            let (scope, origin) = view.lookup(&model, view.id(&loaded.files, file), path.range(), scope)?;
             model.bound(scope, &parts, path.text().starts_with(b"::"), ns, origin)?
         };
         let (unit, _, interface) = self.units.get(address.unit).ok_or(Error::Definition)?;
@@ -399,7 +399,7 @@ impl Expanded<'_> {
             if let DefKind::Macro(kind) = def.kind
                 && kind.transparency == collect::Transparency::Opaque
             {
-                let span = self.span(self.files[&loaded.files[def.file].0].id, def.node);
+                let span = self.span(self.id(&loaded.files, def.file), def.node);
                 model
                     .definitions
                     .insert((span.unit, span.file, span.range.start, span.context), def.at);
@@ -417,7 +417,7 @@ impl Expanded<'_> {
         for import in &mut model.imports {
             if import.path.first() == Some(&"crate") {
                 let d = &model.defs[import.def];
-                import.root = self.crate_root(&loaded.files[d.file].0, d.node.range())
+                import.root = self.crate_root(self.id(&loaded.files, d.file), d.node.range())
             }
         }
         // The compiler adds this import to each crate. A written `#[prelude_import]` replaces it.
@@ -450,8 +450,8 @@ impl Expanded<'_> {
         }
     }
 
-    pub(super) fn crate_root(&self, path: &str, range: Range<usize>) -> Option<usize> {
-        let stream = self.streams.get(&self.file(path)?)?;
+    fn crate_root(&self, id: usize, range: Range<usize>) -> Option<usize> {
+        let stream = self.stream(id)?;
         let tokens = &stream.pieces[stream.buffer.indices(range)];
         tokens
             .iter()
@@ -462,15 +462,14 @@ impl Expanded<'_> {
 
     fn interface(&self) -> Result<Interface, Error> {
         let loaded = self.loaded();
-        let model = loaded.model(&self.input, true, Some(self), true);
+        let model = loaded.model(&self.input, true, Some(self));
         let mut symbols = Vec::with_capacity(model.defs.len());
         for def in &model.defs {
-            let file = self.files[&loaded.files[def.file].0].id;
             symbols.push(Symbol {
                 module: model.scopes[def.module].def,
                 file: def.file,
                 range: def.node.range(),
-                source: self.span(file, def.node),
+                source: self.span(self.id(&loaded.files, def.file), def.node),
                 rules: None,
             });
         }
@@ -502,8 +501,7 @@ impl Expanded<'_> {
                             && !model.builtins.contains_key(&def)
                             && symbols[def].rules.is_none()
                         {
-                            let file = self.files[&loaded.files[item.file].0].id;
-                            symbols[def].rules = Some(self.rule_tokens(file, item)?);
+                            symbols[def].rules = Some(self.rule_tokens(self.id(&loaded.files, item.file), item)?);
                         }
                         Ok(Address { unit: self.slot(), def })
                     }

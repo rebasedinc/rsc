@@ -1,4 +1,5 @@
 //! Expansion in immutable project views. Each round uses the module loader and import resolver.
+//! A round reads the output of a call at once, as rustc does. Only a new file, import or host input needs the next round.
 
 mod assertion;
 mod format;
@@ -12,7 +13,7 @@ pub use project::{Binding, Failure, Host, Link, Project, Read, Role, Unit};
 
 use crate::{Crate, Input, Loaded, collect};
 pub use origins::{Anchor, Call, Capture, Contribution, Definition, Observation, Occurrence, Step};
-use origins::{File, Piece, Stream, word};
+use origins::{Arena, File, OUTPUT, Output, Piece, Stream, word};
 use rsc_syntax::stream::{Fragment, Invisible, Spacing, Span};
 use rsc_syntax::{Kind, Literal, NodeKind as N, ParseError, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +35,18 @@ pub enum Form {
     Pattern,
 }
 
+impl Form {
+    fn grammar(self) -> Fragment {
+        match self {
+            Self::Item => Fragment::Item,
+            Self::Statement => Fragment::Stmt,
+            Self::Expression => Fragment::Expr,
+            Self::Type => Fragment::Ty,
+            Self::Pattern => Fragment::Pat,
+        }
+    }
+}
+
 pub(crate) struct Site<'t> {
     pub file: usize,
     pub node: SyntaxNode<'t>,
@@ -47,6 +60,10 @@ pub(crate) struct Site<'t> {
     pub scope: usize,
     pub form: Form,
     pub textual: Option<usize>,
+    /// The place in the textual scope for the macros of the output.
+    pub binds: Option<usize>,
+    /// The trait or implementation that holds the call, and the scope of a trait.
+    pub member: Option<(usize, Option<usize>)>,
     pub parts: Vec<&'t str>,
     pub global: bool,
     pub owners: Vec<&'t str>,
@@ -200,15 +217,9 @@ pub struct Expanded<'s> {
     files: BTreeMap<String, File<'s>>,
     streams: BTreeMap<usize, Stream>,
     calls: Vec<Call>,
+    /// The calls of the running round. A complete view has none.
+    round: Arena<Output>,
     gaps: Vec<Gap>,
-}
-
-// Definition indices in the local model can change after each round. A dependency
-// interface stays fixed. A local range is valid only until its stream changes.
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-enum RuleKey {
-    Local { file: usize, start: usize, end: usize },
-    Imported(Address),
 }
 
 #[derive(Clone, Debug)]
@@ -221,88 +232,28 @@ struct Compiled {
     span: Span,
     transparency: collect::Transparency,
     edition: Option<rsc_syntax::Edition>,
-    imported: Option<Address>,
-    rules: Result<matcher::Rules, Error>,
-    // Reuse only a declarative refusal, with this exact definition, call stream,
-    // grammar and recursion limit. Host reads and unresolved names never enter here.
-    refused: BTreeMap<(usize, usize, usize, Form, usize), Error>,
+    rules: matcher::Rules,
 }
 
 enum Callee<'a> {
-    Rules(&'a mut Compiled),
+    Rules(Address, &'a Compiled),
     // The operation and the unit of its declaration. `$crate` in the result names that unit.
     // A declaration without `edition_panic` gives its edition to each panic call of its expansion.
     Builtin(&'a str, usize, Option<rsc_syntax::Edition>),
 }
 
 #[derive(Default)]
-struct Matches {
-    rules: BTreeMap<RuleKey, Compiled>,
-}
-
-impl Matches {
-    fn get(
-        &mut self,
-        key: RuleKey,
-        budget: &mut Budget,
-        load: impl FnOnce() -> Result<(Span, RuleSource), Error>,
-    ) -> Result<&mut Compiled, Error> {
-        use std::collections::btree_map::Entry;
-        match self.rules.entry(key) {
-            Entry::Occupied(entry) => Ok(entry.into_mut()),
-            Entry::Vacant(entry) => {
-                let (span, source) = load()?;
-                budget.charge(interior(&source.tokens)?.len())?;
-                let transparency = source.kind.transparency;
-                let edition = (!source.kind.edition_panic).then_some(span.edition);
-                let rules = matcher::Rules::compile(source, span.edition);
-                Ok(entry.insert(Compiled {
-                    span,
-                    transparency,
-                    edition,
-                    imported: match key {
-                        RuleKey::Local { .. } => None,
-                        RuleKey::Imported(address) => Some(address),
-                    },
-                    rules,
-                    refused: BTreeMap::new(),
-                }))
-            }
-        }
-    }
-
-    fn invalidate(&mut self, changes: &BTreeMap<usize, Vec<Change>>) {
-        self.rules.retain(|key, definition| {
-            if let RuleKey::Local { file, .. } = key
-                && changes.contains_key(file)
-            {
-                return false;
-            }
-            definition.refused.retain(|(file, ..), _| !changes.contains_key(file));
-            true
-        });
-    }
-}
-
-struct Change {
-    range: Range<usize>,
-    output: Vec<Piece>,
-}
-
-#[derive(Default)]
 struct Round {
-    changes: BTreeMap<usize, Vec<Change>>,
-    pending: Vec<Call>,
+    edits: origins::Edits,
     files: BTreeMap<String, bool>,
     env: BTreeSet<String>,
     gaps: Vec<Gap>,
-    rescan: BTreeSet<usize>,
     recursion_limit: usize,
 }
 
 impl Round {
     fn complete(&self) -> bool {
-        self.changes.is_empty() && self.files.is_empty() && self.env.is_empty()
+        self.edits.is_empty() && self.files.is_empty() && self.env.is_empty()
     }
 }
 
@@ -334,6 +285,7 @@ impl<'s> Expanded<'s> {
             files: BTreeMap::new(),
             streams: BTreeMap::new(),
             calls: Vec::new(),
+            round: Arena::default(),
             gaps: Vec::new(),
         }
     }
@@ -368,7 +320,6 @@ impl<'s> Expanded<'s> {
             tokens: 0,
             bytes: 64 << 20,
         };
-        let mut matches = Matches::default();
         let mut source_tokens = 0usize;
         let mut source_bytes = 0usize;
         for iteration in 1..=256 {
@@ -392,7 +343,7 @@ impl<'s> Expanded<'s> {
                     return Ok(None);
                 }
                 if let Some(stream) = self.streams.get(&file.id) {
-                    return Ok(Some(stream.buffer.items()));
+                    return Ok(stream.buffer.tree());
                 }
                 let Some(source) = file.source else { return Ok(None) };
                 if !file.counted {
@@ -418,7 +369,7 @@ impl<'s> Expanded<'s> {
                 return Err(Error::Unsupported(format!("multiple inclusions of {path}")));
             }
             budget.ceiling = source_tokens.saturating_mul(64).min(4_194_304);
-            let round = self.round(&loaded, &input, &mut budget, &mut matches)?;
+            let round = self.round(&loaded, &input, &mut budget)?;
             if round.complete() {
                 drop(loaded);
                 self.gaps = round.gaps;
@@ -428,19 +379,13 @@ impl<'s> Expanded<'s> {
                 }
                 return Ok(self);
             }
-            matches.invalidate(&round.changes);
             // Only the first change of a file reads its source tokens. Each later change moves its stream.
-            let mut updates = Vec::new();
-            for (id, edits) in round.changes {
-                let mut source = Vec::new();
-                if !self.streams.contains_key(&id) {
-                    let mut trees = loaded.files.iter();
-                    let (_, tree) = trees
-                        .find(|(path, _)| self.files[path].id == id)
-                        .ok_or(Error::Definition)?;
-                    source = origins::physical(self.slot(), id, tree.root())?;
+            let mut sources = BTreeMap::new();
+            for (path, tree) in &loaded.files {
+                let id = self.files[path].id;
+                if round.edits.contains_key(&id) && !self.streams.contains_key(&id) && !sources.contains_key(&id) {
+                    sources.insert(id, origins::physical(self.slot(), id, tree.root())?);
                 }
-                updates.push((id, source, edits));
             }
             drop(loaded);
             for name in round.env {
@@ -465,19 +410,44 @@ impl<'s> Expanded<'s> {
                 }
                 self.files.insert(path, file);
             }
-            self.calls.extend(round.pending);
-            for (id, source, edits) in updates {
-                let stream = Stream::replace(self.streams.remove(&id), source, input.edition, edits)?;
-                self.streams.insert(id, stream);
-            }
+            self.splice(round.edits, sources)?;
         }
         Err(Error::RoundLimit)
     }
 
-    pub(crate) fn opaque(&self, mut context: usize) -> Option<usize> {
+    /// The number of a tree in a model as the number of its tokens. The output of a call has the same number in both.
+    pub(crate) fn id(&self, files: &[(String, rsc_syntax::SyntaxTree<'_>)], file: usize) -> usize {
+        files.get(file).map_or(file, |(path, _)| self.files[path].id)
+    }
+
+    /// The structural loader selects the branches of `cfg_if!` and `cfg_select!`.
+    pub(crate) fn structural(&self) -> bool {
+        !self.observed
+    }
+
+    fn call(&self, index: usize) -> Option<&Call> {
+        match index.checked_sub(self.calls.len()) {
+            None => self.calls.get(index),
+            Some(index) => Some(&self.round.get(index)?.call),
+        }
+    }
+
+    fn stream(&self, id: usize) -> Option<&Stream> {
+        match id.checked_sub(OUTPUT) {
+            None => self.streams.get(&id),
+            Some(index) => Some(&self.round.get(index)?.stream),
+        }
+    }
+
+    /// The mark of the name at a byte of a tree. Only an opaque template gives one.
+    pub(crate) fn mark(&self, id: usize, at: usize) -> Option<usize> {
+        self.opaque(self.token(id, at)?.span.context)
+    }
+
+    fn opaque(&self, mut context: usize) -> Option<usize> {
         let limit = context;
         for _ in 0..limit {
-            let call = self.calls.get(context.checked_sub(1)?)?;
+            let call = self.call(context.checked_sub(1)?)?;
             if call.transparency == collect::Transparency::Opaque {
                 return Some(context);
             }
@@ -491,12 +461,12 @@ impl<'s> Expanded<'s> {
     fn lookup(
         &self,
         model: &collect::Model<'_>,
-        path: &str,
+        id: usize,
         range: Range<usize>,
         caller: usize,
     ) -> Result<(usize, crate::resolve::Origin), Error> {
         let mut origin = crate::resolve::Origin::default();
-        let Some(stream) = self.streams.get(&self.files[path].id) else {
+        let Some(stream) = self.stream(id) else {
             return Ok((caller, origin));
         };
         let mut words = stream.pieces[stream.buffer.indices(range)]
@@ -513,7 +483,7 @@ impl<'s> Expanded<'s> {
         let same = words
             .next_back()
             .is_none_or(|p| self.opaque(p.span.context) == Some(mark));
-        let call = &self.calls[mark - 1];
+        let call = self.call(mark - 1).ok_or(Error::Definition)?;
         if let Some(address) = call.imported {
             let module = self.links.parent(address).ok_or(Error::Definition)?;
             origin.module = Some(module);
@@ -536,8 +506,8 @@ impl<'s> Expanded<'s> {
         model: &collect::Model<'t>,
         site: &Site<'t>,
     ) -> Result<Address, Error> {
-        let path = &loaded.files[site.file].0;
-        let (scope, origin) = self.lookup(model, path, site.path.clone(), site.scope)?;
+        let id = self.id(&loaded.files, site.file);
+        let (scope, origin) = self.lookup(model, id, site.path.clone(), site.scope)?;
         if !site.global
             && let [name] = site.parts.as_slice()
         {
@@ -547,12 +517,12 @@ impl<'s> Expanded<'s> {
                 // An authored declaration can shadow either one.
                 let context = |d: usize| {
                     let item = &model.defs[d];
-                    self.span(self.files[&loaded.files[item.file].0].id, item.node).context
+                    self.span(self.id(&loaded.files, item.file), item.node).context
                 };
                 if let Some(previous) = names.next()
                     && let current = context(def)
                     && current != 0
-                    && current != self.site_span(self.files[path].id, site).context
+                    && current != self.site_span(id, site).context
                     && current != context(previous)
                 {
                     return Err(Error::Ambiguous);
@@ -575,13 +545,7 @@ impl<'s> Expanded<'s> {
         Ok(RuleSource { kind, tokens })
     }
 
-    fn round(
-        &self,
-        loaded: &Loaded<'_>,
-        input: &Input<'_>,
-        budget: &mut Budget,
-        matches: &mut Matches,
-    ) -> Result<Round, Error> {
+    fn round(&self, loaded: &Loaded<'_>, input: &Input<'_>, budget: &mut Budget) -> Result<Round, Error> {
         let mut round = Round {
             recursion_limit: loaded
                 .files
@@ -600,181 +564,88 @@ impl<'s> Expanded<'s> {
                 });
             }
         }
+        let trees = Arena::default();
+        let mut collector = loaded.collect(input, true, Some(self));
         // A round reads only the macros and the modules of the model.
-        let model = loaded.model(input, true, Some(self), false);
-        for &(file, node, name) in &model.attributes {
-            let id = self.files[&loaded.files[file].0].id;
+        collector.model.resolve_imports(false);
+        for &(file, node, name) in &collector.model.attributes {
             round.gaps.push(Gap {
-                site: Some(self.span(id, node)),
+                site: Some(self.span(self.id(&loaded.files, file), node)),
                 output: None,
                 name: name.to_owned(),
                 reason: Error::Unsupported(name.to_owned()),
             });
         }
-        let mut closed = BTreeMap::new();
-        for outer in &model.sites {
-            let mut site = outer;
-            if !round.rescan.is_empty()
-                && std::iter::successors(Some(site.scope), |&s| model.scopes[s].parent)
-                    .take(model.scopes.len())
-                    .any(|s| round.rescan.contains(&s))
-            {
-                continue;
-            }
+        let mut definitions = BTreeMap::new();
+        let mut outputs = 0;
+        let mut sites = std::mem::take(&mut collector.model.sites);
+        sites.reverse();
+        // The first call of the source is the last one here. The calls in an output come before the calls after it.
+        while let Some(mut site) = sites.pop() {
             if (budget.cancel)() {
                 return Err(Error::Cancelled);
             }
             budget.site = None;
-            budget.calls = self.calls.len() + round.pending.len();
+            budget.calls = self.calls.len() + outputs;
             budget.charge(1)?;
             if budget.calls + round.gaps.len() >= 65_536 {
                 return Err(Error::Limit);
             }
-            let path = &loaded.files[site.file].0;
-            let id = self.files[path].id;
-            let item = |d: usize| {
-                let def = &model.defs[d];
-                (self.files[&loaded.files[def.file].0].id, def.node)
-            };
-            let mut operand;
-            let mut remaining = collect::DEPTH;
-            let (definition, operation) = loop {
-                let resolved = self.macro_binding(loaded, &model, site);
-                let operation = match &resolved {
-                    Ok(address) if address.unit == self.slot() => model.builtins.get(&address.def).map(|&op| {
-                        let (file, node) = item(address.def);
-                        (op, model.panic_edition(address.def, self.span(file, node).edition))
-                    }),
-                    Ok(address) => self.links.builtin(*address),
-                    Err(Error::Unresolved(_)) => {
-                        let prelude = model.library.is_some() && model.preludes.is_empty();
-                        site.fallback(prelude).map(|op| (op, None))
+            let id = self.id(&loaded.files, site.file);
+            collector.model.settle(site.textual);
+            let features = &collector.model.features;
+            let output = self
+                .callee(loaded, &collector.model, &mut site, &mut definitions, budget)
+                .and_then(|callee| self.invoke((id, &site), &callee, input, features, budget, &mut round));
+            match output {
+                Ok(output) => {
+                    let output = self.round.set(outputs, output)?;
+                    let edits = round.edits.entry(id).or_default();
+                    edits.push((site.replaced.clone(), outputs));
+                    if let Some(tree) = output.stream.buffer.tree() {
+                        collector.output(&site, OUTPUT + outputs, trees.set(outputs, tree)?.root());
                     }
-                    _ => None,
-                };
-                // Only the selected operation can request an eager operand. An alias can hide its name.
-                let invisible = |at: usize| {
-                    let stream = self.streams.get(&id);
-                    stream.is_some_and(|s| {
-                        s.pieces[s.buffer.indices(at..at + 1)]
-                            .iter()
-                            .any(|p| p.invisible.is_some())
-                    })
-                };
-                if let Some((op, _)) = operation
-                    && (self.observed && eager(op) || formats(op))
-                    && let Some(child) = site.operand(site.group, formats(op), &invisible)
-                {
-                    remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
-                    operand = child;
-                    site = &operand;
-                    continue;
+                    outputs += 1;
+                    if collector.unread {
+                        break;
+                    }
+                    sites.extend(std::mem::take(&mut collector.model.sites).into_iter().rev());
                 }
-                break (resolved, operation);
-            };
-            let location = self.site_span(id, site);
-            budget.site = Some(location.clone());
-            let gap = |reason| Gap {
-                site: Some(location.clone()),
-                output: Some((site.file, site.range.clone())),
-                name: site.parts.join("::"),
-                reason,
-            };
-            let callee = match definition {
-                _ if let Some((op, edition)) = operation => Callee::Builtin(
-                    op,
-                    definition.as_ref().map_or_else(|_| self.slot(), |address| address.unit),
-                    edition,
-                ),
-                Ok(addr) if addr.unit == self.slot() => {
-                    let (file, node) = item(addr.def);
-                    let Range { start, end } = node.range();
-                    Callee::Rules(matches.get(RuleKey::Local { file, start, end }, budget, || {
-                        Ok((self.span(file, node), self.rule_tokens(file, &model.defs[addr.def])?))
-                    })?)
-                }
-                Ok(addr) => Callee::Rules(matches.get(RuleKey::Imported(addr), budget, || {
-                    let (span, source) = self.links.rules(addr)?;
-                    let mut source = source.clone();
-                    // rustc checks metavariable syntax again when it loads an exported rule.
-                    let gates = &mut source.kind.features;
-                    gates.macro_metavar_expr &= model.features.contains("macro_metavar_expr");
-                    gates.macro_metavar_expr_concat &= model.features.contains("macro_metavar_expr_concat");
-                    Ok((span.clone(), source))
-                })?),
-                Err(Error::Unresolved(_)) => {
-                    round.gaps.push(gap(Error::Unresolved(site.parts.join("::"))));
-                    continue;
-                }
-                Err(reason) => {
-                    round.gaps.push(gap(reason));
-                    continue;
-                }
-            };
-            let call = (id, site.range.start, site.range.end, site.form, round.recursion_limit);
-            if let Callee::Rules(def) = &callee
-                && let Some(reason) = def.refused.get(&call)
-            {
-                round.gaps.push(gap(reason.clone()));
-                continue;
-            }
-            let gaps = round.gaps.len();
-            self.invoke((id, site), &callee, input, &model.features, budget, &mut round)?;
-            if let Some(gap) = round.gaps.get(gaps) {
-                if let Callee::Rules(def) = callee {
-                    def.refused.insert(call, gap.reason.clone());
-                }
-                continue;
-            }
-            let change = round
-                .changes
-                .get(&id)
-                .and_then(|edits| edits.last())
-                .ok_or(Error::Definition)?;
-            let local = definition
-                .ok()
-                .filter(|addr| addr.unit == self.slot())
-                .map(|addr| addr.def);
-            if let Some(scope) = rescan(&model, site, local, &change.output, &mut closed)? {
-                round.rescan.insert(scope);
-            }
-            // Only a macro-use module can introduce a textual binding to its parent.
-            let mut scope = site.scope;
-            while round.rescan.contains(&scope) && model.scopes[scope].macro_use {
-                let parent = model.scopes[scope].parent.ok_or(Error::Definition)?;
-                if parent >= scope {
-                    return Err(Error::Definition);
-                }
-                round.rescan.insert(parent);
-                scope = parent;
-            }
-            if round.rescan.contains(&0) {
-                break;
+                Err(e @ (Error::Limit | Error::Cancelled | Error::MatcherLimit { .. })) => return Err(e),
+                Err(reason) => round.gaps.push(Gap {
+                    site: Some(self.site_span(id, &site)),
+                    output: Some((site.file, site.range)),
+                    name: site.parts.join("::"),
+                    reason,
+                }),
             }
         }
+        // The next round reads each file again. Only the last round reports what is missing.
+        if !round.complete() {
+            return Ok(round);
+        }
+        let model = collector.finish();
         // A later expansion can discard a captured item. Only the final configured tree owns its gate.
-        if round.complete() {
-            for (file, (path, tree)) in loaded.files.iter().enumerate() {
-                let mut conditions = None;
-                for d in tree.diagnostics() {
-                    let Some(feature) = d.post_expansion_feature() else {
-                        continue;
-                    };
-                    if model.features.contains(feature) {
-                        continue;
-                    }
-                    let inactive = conditions.get_or_insert_with(|| collect::conditions(tree, input.cfg));
-                    budget.charge(inactive.len() + 1)?;
-                    if inactive.iter().any(|(r, _)| r.contains(&d.range.start)) {
-                        continue;
-                    }
-                    round.gaps.push(Gap {
-                        site: Some(self.span_at(self.files[path].id, tree.root(), d.range.clone())),
-                        output: Some((file, d.range.clone())),
-                        name: feature.to_owned(),
-                        reason: Error::Feature(feature),
-                    });
+        for (file, (path, tree)) in loaded.files.iter().enumerate() {
+            let mut conditions = None;
+            for d in tree.diagnostics() {
+                let Some(feature) = d.post_expansion_feature() else {
+                    continue;
+                };
+                if model.features.contains(feature) {
+                    continue;
                 }
+                let inactive = conditions.get_or_insert_with(|| collect::conditions(tree, input.cfg));
+                budget.charge(inactive.len() + 1)?;
+                if inactive.iter().any(|(r, _)| r.contains(&d.range.start)) {
+                    continue;
+                }
+                round.gaps.push(Gap {
+                    site: Some(self.span_at(self.files[path].id, tree.root(), d.range.clone())),
+                    output: Some((file, d.range.clone())),
+                    name: feature.to_owned(),
+                    reason: Error::Feature(feature),
+                });
             }
         }
         if let Some(reason) = loaded.partial.or(model.partial) {
@@ -793,11 +664,10 @@ impl<'s> Expanded<'s> {
             for import in &model.imports {
                 if let Some(reason) = model.import_issue(import) {
                     let def = &model.defs[import.def];
-                    let id = self.files[&loaded.files[def.file].0].id;
                     // The source of the crate does not contain the import of its prelude.
                     let written = import.def != 0;
                     round.gaps.push(Gap {
-                        site: written.then(|| self.span(id, def.node)),
+                        site: written.then(|| self.span(self.id(&loaded.files, def.file), def.node)),
                         output: written.then(|| (def.file, def.node.range())),
                         name: import.binding.into(),
                         reason,
@@ -816,6 +686,84 @@ impl<'s> Expanded<'s> {
         Ok(round)
     }
 
+    /// The macro that a call names. An eager operand of a compiler operation takes the place of the call.
+    fn callee<'a, 't>(
+        &'a self,
+        loaded: &Loaded<'_>,
+        model: &'a collect::Model<'t>,
+        site: &mut Site<'t>,
+        definitions: &'a mut BTreeMap<Address, Result<Compiled, Error>>,
+        budget: &mut Budget,
+    ) -> Result<Callee<'a>, Error> {
+        let id = self.id(&loaded.files, site.file);
+        for _ in 0..collect::DEPTH {
+            let resolved = self.macro_binding(loaded, model, site);
+            let operation = match &resolved {
+                Ok(address) if address.unit == self.slot() => model.builtins.get(&address.def).map(|&op| {
+                    let def = &model.defs[address.def];
+                    let edition = self.span(self.id(&loaded.files, def.file), def.node).edition;
+                    (op, model.panic_edition(address.def, edition))
+                }),
+                Ok(address) => self.links.builtin(*address),
+                Err(Error::Unresolved(_)) => {
+                    let prelude = model.library.is_some() && model.preludes.is_empty();
+                    site.fallback(prelude).map(|op| (op, None))
+                }
+                _ => None,
+            };
+            let Some((op, edition)) = operation else {
+                let address = resolved?;
+                let compiled: &'a Result<_, _> = definitions
+                    .entry(address)
+                    .or_insert_with(|| self.compile(loaded, model, address, budget));
+                return match compiled {
+                    Ok(rules) => Ok(Callee::Rules(address, rules)),
+                    Err(error) => Err(error.clone()),
+                };
+            };
+            // Only the selected operation can request an eager operand. An alias can hide its name.
+            let invisible = |at: usize| self.token(id, at).is_some_and(|p| p.invisible.is_some());
+            if (self.observed && eager(op) || formats(op))
+                && let Some(operand) = site.operand(site.group, formats(op), &invisible)
+            {
+                *site = operand;
+                continue;
+            }
+            let unit = resolved.map_or_else(|_| self.slot(), |address| address.unit);
+            return Ok(Callee::Builtin(op, unit, edition));
+        }
+        Err(Error::Limit)
+    }
+
+    fn compile(
+        &self,
+        loaded: &Loaded<'_>,
+        model: &collect::Model<'_>,
+        address: Address,
+        budget: &mut Budget,
+    ) -> Result<Compiled, Error> {
+        let (span, source) = if address.unit == self.slot() {
+            let def = &model.defs[address.def];
+            let id = self.id(&loaded.files, def.file);
+            (self.span(id, def.node), self.rule_tokens(id, def)?)
+        } else {
+            let (span, source) = self.links.rules(address)?;
+            let mut source = source.clone();
+            // rustc checks metavariable syntax again when it loads an exported rule.
+            let gates = &mut source.kind.features;
+            gates.macro_metavar_expr &= model.features.contains("macro_metavar_expr");
+            gates.macro_metavar_expr_concat &= model.features.contains("macro_metavar_expr_concat");
+            (span.clone(), source)
+        };
+        budget.charge(source.tokens.len())?;
+        Ok(Compiled {
+            transparency: source.kind.transparency,
+            edition: (!source.kind.edition_panic).then_some(span.edition),
+            rules: matcher::Rules::compile(source, span.edition)?,
+            span,
+        })
+    }
+
     fn invoke(
         &self,
         (id, site): (usize, &Site<'_>),
@@ -824,92 +772,73 @@ impl<'s> Expanded<'s> {
         features: &BTreeSet<&str>,
         budget: &mut Budget,
         round: &mut Round,
-    ) -> Result<(), Error> {
+    ) -> Result<Output, Error> {
         let at = self.pieces_at(id, site.node, site.path.clone())?;
         let group = self.pieces(id, site.group)?;
-        let Some(head) = at.first() else {
-            return Err(Error::Definition);
-        };
-        let name = site.parts.join("::");
+        let head = at.first().ok_or(Error::Definition)?;
+        let location = self.site_span(id, site);
+        budget.site = Some(location.clone());
         let parent = head.step.as_ref().map(|s| s.call);
-        let depth = parent.map_or(1, |p| self.calls[p].depth + 1);
-        let location = budget.site.clone().ok_or(Error::Definition)?;
+        let depth = parent.and_then(|p| self.call(p)).map_or(1, |call| call.depth + 1);
+        if depth > round.recursion_limit {
+            return Err(Error::Recursion(round.recursion_limit));
+        }
         let args = interior(&group)?;
-        let index = budget.calls;
-        let result = match callee {
-            _ if depth > round.recursion_limit => Err(Error::Recursion(round.recursion_limit)),
-            Callee::Rules(def) => def.rules.as_ref().map_err(Clone::clone).and_then(|rules| {
+        let call = (self.slot(), budget.calls);
+        let mut matched = match callee {
+            Callee::Rules(_, definition) => {
                 budget.charge(args.len())?;
-                rules.expand(args, (self.slot(), index), features, budget)
-            }),
-            Callee::Builtin("cfg_select", ..) if self.observed => self.select(args, site.form, index, input, budget),
-            Callee::Builtin("assert", unit, _) => self.assert(args, head, (self.slot(), index), *unit, input, budget),
+                definition.rules.expand(args, call, features, budget)
+            }
+            Callee::Builtin("cfg_select", ..) if self.observed => self.select(args, site.form, call, input, budget),
+            Callee::Builtin("assert", unit, _) => self.assert(args, head, call, *unit, input, budget),
             Callee::Builtin(op @ ("core_panic" | "std_panic" | "unreachable"), unit, _) => {
                 let name = self.panic_name(*op == "unreachable", head, input.edition);
-                assertion::panic(name, args, head, (self.slot(), index), *unit, budget)
+                assertion::panic(name, args, head, call, *unit, budget)
             }
             Callee::Builtin(op, ..) if formats(op) => {
-                let newline = *op == "format_args_nl";
-                self.format(newline, args, head, (self.slot(), index), input, budget)
+                self.format(*op == "format_args_nl", args, head, call, input, budget)
             }
             Callee::Builtin(op, ..) if self.observed && eager(op) => {
                 self.observe(op, site.form, head, args, budget, round)
             }
-            Callee::Builtin(op, ..) => builtin(op, args, head, (self.slot(), index), input, budget),
-        };
-        let mut matched = match result {
-            Ok(m) => m,
-            Err(e @ (Error::Limit | Error::Cancelled | Error::MatcherLimit { .. })) => return Err(e),
-            Err(reason) => {
-                round.gaps.push(Gap {
-                    site: Some(location),
-                    output: Some((site.file, site.range.clone())),
-                    name,
-                    reason,
-                });
-                return Ok(());
-            }
-        };
-        if site.form == Form::Expression {
-            let buffer = origins::buffer(&matched.output, input.edition)?;
-            let expression = buffer.expression();
-            if let Some(error) = expression.diagnostics().iter().find(|d| d.rejects_parse()) {
-                round.gaps.push(Gap {
-                    site: Some(location),
-                    output: Some((site.file, site.range.clone())),
-                    name,
-                    reason: Error::Syntax(error.reason),
-                });
-                return Ok(());
-            }
-            for open in [true, false] {
-                let mut p = Piece::marker(head, Invisible::Expression, open);
-                p.derive((self.slot(), index), 0, &[], None);
-                budget.emit(&p)?;
-                if open {
-                    matched.output.insert(0, p)
-                } else {
-                    matched.output.push(p)
-                }
-            }
-        }
+            Callee::Builtin(op, ..) => builtin(op, args, head, call, input, budget),
+        }?;
         if site.ended && matched.output.last().is_some_and(|p| p.text() != ";") {
             let (kind, spacing) = (Kind::Punct(b';'), Spacing::Alone);
             let end = assertion::Part::Word(kind, ";", spacing, Contribution::Boundary);
-            let end = assertion::write(vec![end], head, (self.slot(), index), budget)?;
-            matched.output.extend(end.output);
+            matched
+                .output
+                .extend(assertion::write(vec![end], head, call, budget)?.output);
         }
-        let (def_span, arm, transparency, imported, edition) = match callee {
-            Callee::Rules(def) => (
+        // Only these words can add a call, or a name for a later call.
+        let adds = |p: &Piece| matches!(p.text(), "!" | "macro" | "use" | "extern" | "mod");
+        let read = site.form == Form::Expression || matched.output.iter().any(adds);
+        let stream = Stream::new(matched.output, input.edition, read.then(|| site.form.grammar()))?;
+        let mut group = None;
+        if site.form == Form::Expression {
+            let tree = stream.buffer.tree().ok_or(Error::Definition)?;
+            if let Some(error) = tree.diagnostics().iter().find(|d| d.rejects_parse()) {
+                return Err(Error::Syntax(error.reason));
+            }
+            let markers = [true, false].map(|open| {
+                let mut marker = Piece::marker(head, Invisible::Expression, open);
+                marker.derive(call, 0, &[], None);
+                marker
+            });
+            markers.iter().try_for_each(|marker| budget.emit(marker))?;
+            group = Some(markers);
+        }
+        let (definition, transparency, imported, edition) = match callee {
+            Callee::Rules(address, def) => (
                 Some(def.span.clone()),
-                Some(matched.arm),
                 def.transparency,
-                def.imported,
+                Some(*address).filter(|address| address.unit != self.slot()),
                 def.edition,
             ),
-            Callee::Builtin(_, _, edition) => (None, None, collect::Transparency::SemiOpaque, None, *edition),
+            Callee::Builtin(_, _, edition) => (None, collect::Transparency::SemiOpaque, None, *edition),
         };
-        let anchor = self.anchor(site, head);
+        let arm = definition.is_some().then_some(matched.arm);
         let operands = if matches!(callee, Callee::Builtin(op, ..) if eager(op)) {
             args.iter()
                 .filter_map(|p| p.step.as_ref())
@@ -939,31 +868,26 @@ impl<'s> Expanded<'s> {
             operands,
             observation: matched.observation,
             includes_source: matches!(callee, Callee::Builtin("include", ..)),
-            anchor: Some(anchor),
+            anchor: Some(self.anchor(site, head)),
             site: location,
-            definition: def_span,
+            definition,
             depth,
             edition,
             parent,
-            name,
+            name: site.parts.join("::"),
             form: site.form,
             arm,
             captures: matched.captures,
             inputs: args.iter().map(|p| p.span.clone()).collect(),
         };
-        round.changes.entry(id).or_default().push(Change {
-            range: site.replaced.clone(),
-            output: matched.output,
-        });
-        round.pending.push(call);
-        Ok(())
+        Ok(Output { call, stream, group })
     }
 
     fn select(
         &self,
         args: &[Piece],
         form: Form,
-        call: usize,
+        call: (usize, usize),
         input: &Input<'_>,
         budget: &mut Budget,
     ) -> Result<matcher::Match, Error> {
@@ -973,7 +897,7 @@ impl<'s> Expanded<'s> {
         let slot = selected.start;
         let mut output = args[selected].to_vec();
         for token in &mut output {
-            token.derive((self.slot(), call), slot, &[], Some("branch"));
+            token.derive(call, slot, &[], Some("branch"));
             budget.emit(token)?;
         }
         Ok(matcher::Match {
@@ -994,7 +918,7 @@ impl<'s> Expanded<'s> {
                 return Err(error);
             }
             Ok(match self.streams.get(&file.id) {
-                Some(stream) => Some(stream.buffer.items()),
+                Some(stream) => stream.buffer.tree(),
                 None => file.revision.as_ref().map(rsc_syntax::ParseRevision::snapshot),
             })
         })
@@ -1078,152 +1002,6 @@ impl<'s> Expanded<'s> {
     }
 }
 
-// A declarative macro can only forward tokens or take them from its template.
-// An argument with a call or a binding can change the effect of a template.
-// `extern` binds a name only before `crate`. A template can take that word from a capture.
-fn scope_token(text: &str, next: &str) -> bool {
-    match text {
-        "extern" => matches!(next, "crate" | "$"),
-        _ => matches!(
-            text,
-            "!" | "use" | "macro" | "macro_rules" | "macro_use" | "macro_export" | "mod"
-        ),
-    }
-}
-
-fn unique_macro<'t>(model: &collect::Model<'t>, scope: Option<usize>, owner: usize, name: &'t str) -> Option<usize> {
-    let item = &model.defs[owner];
-    let collect::DefKind::Macro(kind) = item.kind else {
-        return None;
-    };
-    let def = if kind.transparency == collect::Transparency::Opaque {
-        // A literal helper in an opaque template must name an item at the definition.
-        // Imports and implicit names need the next round's namespace tables.
-        let collect::Decl::Def(d) = model.first(item.at, name, crate::Namespace::Macro, None)? else {
-            return None;
-        };
-        d
-    } else {
-        let mut names = model.textual(scope, name);
-        let d = names.next()?;
-        if names.next().is_some() {
-            return None;
-        }
-        d
-    };
-    (!model.builtins.contains_key(&def)).then_some(def)
-}
-
-// Check all arms, including recursive helpers, in each template's scope.
-// Only a literal, unqualified call with no call inside its arguments can continue
-// the proof. A dynamic name, path, unknown binding or other use of `!` stops it.
-fn closed_rules(model: &collect::Model<'_>, scope: Option<usize>, root: usize) -> bool {
-    let mut pending = vec![root];
-    let mut seen = BTreeSet::from([root]);
-    // Each definition enters the work list at most once.
-    while let Some(def) = pending.pop() {
-        let Some(body) = model.defs[def]
-            .node
-            .child_nodes()
-            .filter(|n| n.kind() == N::TokenTree)
-            .last()
-        else {
-            return false;
-        };
-        let words = collect::tokens(body);
-        let mut argument = 0usize;
-        let mut words_iter = words.iter().enumerate();
-        while let Some((i, &(text, _))) = words_iter.next() {
-            if argument > 0 {
-                match text {
-                    "(" | "[" | "{" => argument += 1,
-                    ")" | "]" | "}" => argument -= 1,
-                    _ => {}
-                }
-            }
-            if text == "!" {
-                if argument != 0
-                    || i < 2
-                    || !matches!(words[i - 2].0, "{" | "(" | ";" | "}")
-                    || !matches!(words_iter.next(), Some((_, ("{" | "(" | "[", _))))
-                {
-                    return false;
-                }
-                let Some(child) = unique_macro(model, scope, def, words[i - 1].0) else {
-                    return false;
-                };
-                if seen.insert(child) {
-                    pending.push(child);
-                }
-                argument = 1;
-            } else if scope_token(text, words.get(i + 1).map_or("", |t| t.0)) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-fn rescan(
-    model: &collect::Model<'_>,
-    site: &Site<'_>,
-    local: Option<usize>,
-    output: &[Piece],
-    closed: &mut BTreeMap<(Option<usize>, usize), bool>,
-) -> Result<Option<usize>, Error> {
-    let mut nesting = 0usize;
-    // The input of a call can reach the scope of its siblings. The body of an item cannot.
-    let mut input = false;
-    let mut child = false;
-    let mut uncertain = false;
-    let mut binding = false;
-    for (i, token) in output.iter().enumerate() {
-        // A captured item stays a sibling.
-        let item = matches!(
-            token.invisible,
-            Some((Invisible::MetaVar(Fragment::Item | Fragment::Stmt), _))
-        );
-        if token.open() && !item {
-            if nesting == 0 {
-                input = i > 0 && output[i - 1].text() == "!";
-            }
-            nesting += 1;
-        }
-        if token.close() && !item {
-            nesting = nesting.checked_sub(1).ok_or(Error::Definition)?;
-        }
-        match token.text() {
-            "macro_export" => return Ok(Some(0)),
-            "macro_use" => binding = true,
-            "use" | "macro_rules" | "macro" if nesting == 0 => binding = true,
-            "!" if nesting == 0 && site.form == Form::Item => {
-                child = true;
-                if uncertain || i == 0 || i > 1 && output[i - 2].text() == ":" {
-                    uncertain = true;
-                    continue;
-                }
-                let helper = &output[i - 1];
-                let target = local
-                    .filter(|_| {
-                        helper
-                            .step
-                            .as_ref()
-                            .is_some_and(|s| s.contribution == Contribution::Definition)
-                    })
-                    .and_then(|owner| unique_macro(model, site.textual, owner, helper.text()));
-                uncertain = target.is_none_or(|d| {
-                    !*closed
-                        .entry((site.textual, d))
-                        .or_insert_with(|| closed_rules(model, site.textual, d))
-                });
-            }
-            text if nesting > 0 && input && scope_token(text, word(output, i + 1)) => uncertain = true,
-            _ => {}
-        }
-    }
-    Ok((binding || child && uncertain).then_some(site.scope))
-}
-
 /// The structural loader can add only a written item group. Keep its original file coordinates.
 pub(crate) fn selected_item<'t>(group: SyntaxNode<'t>, cfg: collect::Cfg<'_>) -> Option<SyntaxNode<'t>> {
     let mut pieces = origins::physical(0, 0, group).ok()?;
@@ -1240,16 +1018,9 @@ fn select_branch(
     edition: rsc_syntax::Edition,
     cfg: collect::Cfg<'_>,
 ) -> Result<Range<usize>, Error> {
-    let context = match form {
-        Form::Item => Fragment::Item,
-        Form::Statement => Fragment::Stmt,
-        Form::Expression => Fragment::Expr,
-        Form::Type => Fragment::Ty,
-        Form::Pattern => Fragment::Pat,
-    };
     let buffer = origins::buffer(args, edition)?;
     let mut selected = None;
-    for arm in buffer.cfg_select(context).map_err(|e| Error::Syntax(e.reason))? {
+    for arm in buffer.cfg_select(form.grammar()).map_err(|e| Error::Syntax(e.reason))? {
         let words: Vec<_> = args[arm.predicate]
             .iter()
             .filter(|p| p.invisible.is_none())

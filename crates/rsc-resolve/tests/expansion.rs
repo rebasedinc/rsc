@@ -1013,6 +1013,22 @@ fn shared_definition() {
     assert_eq!(view.calls()[leaf.step.call].arm, Some(1));
 }
 
+/// Contract: the round that expands a call also reads its output, as rustc does.
+/// Catches one round for each level of a recursive macro. The pinned `object` has 600 levels in one crate.
+#[test]
+fn deep_calls() {
+    // The number of the source tokens limits the tokens of all levels.
+    let src = format!(
+        "#![recursion_limit = \"512\"] const ROOM: &[u8] = &[{}];
+        macro_rules! walk {{ () => {{}}; ($i:ident $($t:tt)*) => {{ walk!($($t)*); }} }} walk!({});",
+        "0, ".repeat(500),
+        "x ".repeat(300)
+    );
+    let view = expand(&src, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    assert_eq!(view.calls().len(), 301);
+}
+
 /// A failed substitution remains a gap. Repeating its partial output during unrelated work exhausted the token budget.
 #[test]
 fn rejected_output() {
@@ -1041,64 +1057,6 @@ fn rejected_output() {
     assert_eq!(gap.reason, Error::Repetition);
     assert_eq!(gap.name, "reject");
     assert_eq!(view.calls().last().expect("base case").arm, Some(0));
-}
-
-/// Generated sibling calls that cannot add macro bindings must not use one round per sibling.
-#[test]
-fn nested_siblings() {
-    use std::fmt::Write as _;
-    let mut src = String::from(
-        r#"
-        macro_rules! item {
-            (@impl $n:ident) => {fn $n(){}};
-            ($n:ident) => {item!(@impl $n);}
-        }
-        macro_rules! route { ($n:ident) => {item!($n);} }
-        macro_rules! wrap { ($n:ident) => {route!($n);} }
-    "#,
-    );
-    for n in 0..260 {
-        write!(src, "wrap!(f{n});").expect("call");
-    }
-    src.push_str("fn caller(){ f259(); }");
-    let view = expand(&src, Edition::E2024);
-    assert_eq!(view.gaps(), &[]);
-    let facts = view.facts();
-    let call = facts
-        .files()
-        .next()
-        .expect("root")
-        .1
-        .root()
-        .child_nodes()
-        .last()
-        .expect("caller");
-    assert!(matches!(
-        facts.named(0, call.range().start, &["f259"], true),
-        Some(Named::Local(0, _))
-    ));
-}
-
-/// Recursive item calls also share rounds when a type has `extern "C"` or an item body has a call.
-/// Neither can bind a macro for the next item. A stop at each one takes one round for each step, as in the pinned `libc`.
-#[test]
-fn body_siblings() {
-    let mut src = String::from(
-        r#"
-        macro_rules! body { () => { 7 } }
-        macro_rules! walk {
-            ($n:ident $t:ty;) => { pub fn $n(_: $t) -> u8 { body! {} } };
-            ($n:ident $t:ty; $head:ident $($tail:ident)*) => { walk! { $n $t; $($tail)* } };
-        }
-    "#,
-    );
-    for n in 0..17 {
-        let call = "walk! { fN extern \"C\" fn(); a b c d e f g h i j k l m n o p }";
-        src.push_str(&call.replace('N', &n.to_string()));
-    }
-    let view = expand(&src, Edition::E2024);
-    assert_eq!(view.gaps(), &[]);
-    assert_eq!(view.calls().len(), 17 * 18);
 }
 
 /// A call in a captured item can define a macro for the next item. The pin gives E0659 against the earlier `m`.
@@ -1361,27 +1319,6 @@ fn attribute_arrow() {
     let view = expand(src, Edition::E2024);
     assert_eq!(view.gaps(), &[]);
     assert_eq!(view.calls().len(), 4);
-}
-
-/// Independent recursive calls to an item macro share rounds. The caller's textual helper must not intercept them.
-#[test]
-fn declaration_siblings() {
-    let mut src = String::from(
-        r"
-        #![feature(decl_macro)]
-        mod defs {
-            pub macro walk {
-                () => {},
-                ($head:ident $($tail:ident)*) => { walk! { $($tail)* } },
-            }
-        }
-        macro_rules! walk { ($($t:tt)*)=>{missing!();} }
-    ",
-    );
-    src.push_str(&"defs::walk!(a b c d e f g h i j k l m n o p);".repeat(17));
-    let view = expand(&src, Edition::E2024);
-    assert_eq!(view.gaps(), &[]);
-    assert_eq!(view.calls().len(), 17 * 17);
 }
 
 /// A nullable repetition exposes its suffix. Checking only `$` rejects valid calls and can hide an invalid suffix.
@@ -1703,15 +1640,15 @@ fn assertion_tokens() {
         [
             ("verify", None, None),
             ("limit", None, Some(0)),
-            ("verify", None, None),
-            ("check", None, Some(0)),
             ("crate::verify", Some(1), None),
-            ("same", Some(2), Some(0)),
-            ("panic", Some(2), Some(0)),
-            ("verify", Some(3), None),
+            ("verify", None, None),
+            ("same", Some(3), Some(0)),
+            ("panic", Some(3), Some(0)),
+            ("check", None, Some(0)),
+            ("verify", Some(6), None),
         ]
     );
-    let call = &view.calls()[2];
+    let call = &view.calls()[3];
     let written = r#"verify!(same!(ok), "explicit")"#;
     let start = source.find(written).expect("call");
     assert_eq!(call.site.range, start..start + written.len());
@@ -1742,7 +1679,7 @@ fn assertion_tokens() {
     let usage = forwarded.range.start;
     assert!(facts.local_visible(0, text.find("ok: bool").expect("parameter"), usage));
     let generated = text.rfind("let ok").expect("generated binding") + 4;
-    assert_eq!(view.origin("lib.rs", generated).expect("template").step.call, 3);
+    assert_eq!(view.origin("lib.rs", generated).expect("template").step.call, 6);
     assert!(!facts.local_visible(0, generated, usage));
 }
 
@@ -1775,13 +1712,13 @@ fn format_operands() {
         calls.collect::<Vec<_>>(),
         [
             ("text", None),
+            ("next", Some(0)),
+            ("next", Some(0)),
             ("line", None),
             ("own", None),
+            ("text", Some(4)),
             ("pass", None),
-            ("next", Some(0)),
-            ("next", Some(0)),
-            ("text", Some(2)),
-            ("text", Some(3)),
+            ("text", Some(6)),
         ]
     );
     let facts = view.facts();

@@ -53,7 +53,7 @@ impl Expanded<'_> {
         round: &mut Round,
     ) -> Result<matcher::Match, Error> {
         let values = literals(args, name, budget)?;
-        let call = (self.slot(), self.calls.len() + round.pending.len());
+        let call = (self.slot(), budget.calls);
         let mut output = Vec::new();
         let mut observation = None;
         let mut emit = |kind: Kind, text: &str, spacing: Spacing| -> Result<(), Error> {

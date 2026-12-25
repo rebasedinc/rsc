@@ -156,6 +156,9 @@ impl<'t> Model<'t> {
                 Some(decl) => return Some(*decl),
                 None => {}
             }
+            if let Some(i) = s.open {
+                return Some(Decl::Glob(i, key));
+            }
             match (s.space, s.parent) {
                 (Space::Block, Some(parent)) => scope = parent,
                 _ => return None,

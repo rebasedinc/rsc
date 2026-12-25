@@ -168,6 +168,8 @@ pub(crate) struct Scope<'t> {
     pub(crate) shadowed: BTreeMap<Key<'t>, Decl<'t>>,
     /// The item definitions of the scope in source order.
     pub(crate) items: Vec<usize>,
+    /// A glob import of an output. Before the next round it can name each word that the scope does not bind.
+    pub(crate) open: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -266,10 +268,9 @@ pub(crate) struct Import<'t> {
     pub(crate) resolved: bool,
 }
 
+/// A macro of a textual scope, or a call. The output of a call can define macros for the code after it.
 struct Textual<'t> {
-    name: &'t str,
-    def: usize,
-    mark: Option<usize>,
+    rules: Option<(&'t str, usize, Option<usize>)>,
     previous: Option<usize>,
 }
 
@@ -289,9 +290,25 @@ impl Model<'_> {
         std::iter::successors(start, |&index| self.textual[index].previous)
             .take(self.textual.len())
             .filter_map(move |index| {
-                let binding = &self.textual[index];
-                (binding.name == name && binding.mark == mark).then_some(binding.def)
+                let (own, def, marked) = self.textual[index].rules?;
+                (own == name && marked == mark).then_some(def)
             })
+    }
+
+    /// Skip the calls that end at `start`. Each of them is complete, so each later lookup finds the macro before them.
+    pub(crate) fn settle(&mut self, start: Option<usize>) {
+        let mut end = start;
+        while let Some(call) = end
+            && self.textual[call].rules.is_none()
+        {
+            end = self.textual[call].previous;
+        }
+        let mut at = start;
+        while at != end
+            && let Some(call) = at
+        {
+            at = std::mem::replace(&mut self.textual[call].previous, end);
+        }
     }
 }
 
@@ -959,6 +976,8 @@ impl<'t> Site<'t> {
                         replaced: start?..group.range().end,
                         ended: false,
                         textual: self.textual,
+                        binds: None,
+                        member: None,
                         parts,
                         global,
                         owners: self.owners.clone(),
@@ -976,7 +995,7 @@ impl<'t> Site<'t> {
     }
 }
 
-struct Collector<'t, 'c> {
+pub(crate) struct Collector<'t, 'c> {
     files: &'t [(String, SyntaxTree<'t>)],
     view: Option<&'c crate::expand::Expanded<'c>>,
     links: &'c BTreeMap<(usize, usize), usize>,
@@ -985,7 +1004,7 @@ struct Collector<'t, 'c> {
     cfg: Cfg<'c>,
     /// The tools that the crate root registers.
     tools: Vec<&'t str>,
-    model: Model<'t>,
+    pub(crate) model: Model<'t>,
     /// Each item-level macro call: the macro name and its tokens.
     calls: Vec<(&'t str, SyntaxNode<'t>)>,
     /// The template or rule list of each local macro by name.
@@ -993,6 +1012,8 @@ struct Collector<'t, 'c> {
     expanding: bool,
     textual: Option<usize>,
     owners: Vec<&'t str>,
+    /// An output declares a `#[macro_use]` module in a file. The code after it can use the macros of that file.
+    pub(crate) unread: bool,
 }
 
 impl Model<'_> {
@@ -1003,14 +1024,14 @@ impl Model<'_> {
 }
 
 /// Collect the scopes, definitions and imports of the crate. Index 0 is the root file, its scope and its definition.
-pub(crate) fn collect<'t>(
+pub(crate) fn collect<'t, 'c>(
     files: &'t [(String, SyntaxTree<'_>)],
-    links: &BTreeMap<(usize, usize), usize>,
-    removed: &BTreeSet<(usize, usize)>,
-    input: &Input<'_>,
+    links: &'c BTreeMap<(usize, usize), usize>,
+    removed: &'c BTreeSet<(usize, usize)>,
+    input: &Input<'c>,
     expanding: bool,
-    view: Option<&crate::expand::Expanded<'_>>,
-) -> Model<'t> {
+    view: Option<&'c crate::expand::Expanded<'c>>,
+) -> Collector<'t, 'c> {
     let mut collector = Collector {
         files,
         view,
@@ -1021,6 +1042,7 @@ pub(crate) fn collect<'t>(
         expanding,
         textual: None,
         owners: Vec::new(),
+        unread: false,
         model: Model {
             textual: Vec::new(),
             features: BTreeSet::new(),
@@ -1048,7 +1070,7 @@ pub(crate) fn collect<'t>(
     };
     let Some((_, tree)) = files.first() else {
         collector.model.partial = Some("module file");
-        return collector.model;
+        return collector;
     };
     let root = tree.root();
     collector.scope(None, Space::Module, 0);
@@ -1068,7 +1090,7 @@ pub(crate) fn collect<'t>(
         None,
     );
     collector.module(0, root, 0);
-    collector.finish()
+    collector
 }
 
 impl<'t> Collector<'t, '_> {
@@ -1082,6 +1104,7 @@ impl<'t> Collector<'t, '_> {
             names: BTreeMap::new(),
             shadowed: BTreeMap::new(),
             items: Vec::new(),
+            open: None,
         });
         self.model.scopes.len() - 1
     }
@@ -1093,7 +1116,7 @@ impl<'t> Collector<'t, '_> {
             Element::Token(kind, range) if word(kind) && text(node, range.clone()) == name => Some(range.start),
             _ => None,
         })?;
-        view.opaque(view.origin(&self.files[file].0, at)?.span.context)
+        view.mark(view.id(self.files, file), at)
     }
 
     /// Add a definition and bind its name in its scope. Two items of one name in one namespace and one scope exist
@@ -1164,6 +1187,16 @@ impl<'t> Collector<'t, '_> {
             .map(|t| t.0)
             .collect();
         let global = path.text().starts_with(b"::");
+        let textual = self.textual;
+        // Only an item or a statement can define a macro for the code after it.
+        let binds = matches!(form, Form::Item | Form::Statement).then_some(self.model.textual.len());
+        if binds.is_some() {
+            self.textual = binds;
+            self.model.textual.push(Textual {
+                rules: None,
+                previous: textual,
+            });
+        }
         self.model.sites.push(Site {
             file,
             node,
@@ -1174,16 +1207,43 @@ impl<'t> Collector<'t, '_> {
             range: node.range(),
             replaced: whole.range().start..node.range().end,
             ended,
-            textual: self.textual,
+            textual,
+            binds,
+            member: None,
             parts,
             global,
             owners: self.owners.clone(),
         });
     }
 
+    /// Read the output of a call in the place of the call. Its macros come before the code after the call.
+    pub(crate) fn output(&mut self, call: &Site<'t>, file: usize, output: SyntaxNode<'t>) {
+        self.textual = call.textual;
+        self.owners.clone_from(&call.owners);
+        let mut scope = call.scope;
+        // A block without an item has no scope yet. The items of this output stay in the block.
+        if call.form == Form::Statement {
+            scope = self.scope(Some(scope), Space::Block, self.model.scopes[scope].def);
+        }
+        match call.member {
+            Some((owner, space)) => self.members(file, output, owner, space),
+            None => self.body(file, output, scope, &[]),
+        }
+        if let Some(binding) = call.binds {
+            self.model.textual[binding].previous = self.textual;
+        }
+    }
+
     /// Read an item-level macro call: a path, `!` and a token tree. A selected `cfg_if!` or `cfg_select!` branch adds
     /// its items to the scope. The output of another call can name each word in its tokens. `include!` is partial.
-    fn call(&mut self, file: usize, node: SyntaxNode<'t>, words: &[Token<'t>], scope: usize) -> bool {
+    fn call(
+        &mut self,
+        file: usize,
+        node: SyntaxNode<'t>,
+        words: &[Token<'t>],
+        scope: usize,
+        member: Option<(usize, Option<usize>)>,
+    ) -> bool {
         if words.first().is_none_or(|t| t.0 != "!") {
             return false;
         }
@@ -1194,6 +1254,12 @@ impl<'t> Collector<'t, '_> {
                 self.module(linked, files[linked].1.root(), scope);
             }
             None if self.removed.contains(&key) => {}
+            // The loader selects this branch in the next round.
+            None if file >= self.files.len()
+                && member.is_none()
+                && self.model.scopes[scope].space == Space::Module
+                && self.view.is_some_and(crate::expand::Expanded::structural)
+                && select(node, self.cfg).is_some() => {}
             _ => {
                 if let (Some(path), Some(tokens)) = (child(node, N::Path), child(node, N::TokenTree)) {
                     if last(path) == "include" {
@@ -1201,6 +1267,9 @@ impl<'t> Collector<'t, '_> {
                     }
                     if self.expanding {
                         self.site(file, node, scope, Form::Item);
+                        if let Some(site) = self.model.sites.last_mut() {
+                            site.member = member;
+                        }
                     }
                     self.calls.push((last(path), tokens));
                 }
@@ -1210,7 +1279,7 @@ impl<'t> Collector<'t, '_> {
     }
 
     /// Seed the tokens of each call and the body of each local macro that a call reaches, also through other bodies.
-    fn finish(mut self) -> Model<'t> {
+    pub(crate) fn finish(mut self) -> Model<'t> {
         let mut pending = Vec::new();
         for (called, tokens) in std::mem::take(&mut self.calls) {
             self.seed(tokens);
@@ -1380,7 +1449,7 @@ impl<'t> Collector<'t, '_> {
             None => return self.partial("cfg"),
         }
         let words = direct(node);
-        if self.call(file, node, &words, scope) {
+        if self.call(file, node, &words, scope, None) {
             return;
         }
         if let Some(name) = attrs.adds(&self.tools) {
@@ -1498,13 +1567,8 @@ impl<'t> Collector<'t, '_> {
                     }
                     if self.expanding && legacy {
                         let previous = self.textual.replace(self.model.textual.len());
-                        let mark = self.name_mark(file, node, name);
-                        self.model.textual.push(Textual {
-                            name,
-                            def: d,
-                            mark,
-                            previous,
-                        });
+                        let rules = Some((name, d, self.name_mark(file, node, name)));
+                        self.model.textual.push(Textual { rules, previous });
                     }
                 }
                 return;
@@ -1529,7 +1593,10 @@ impl<'t> Collector<'t, '_> {
                     let files = self.files;
                     self.module(linked, files[linked].1.root(), inner);
                 }
-                None => self.partial("module file"),
+                None => {
+                    self.partial("module file");
+                    self.unread |= file >= self.files.len() && attrs.macro_use.is_some();
+                }
             },
             DefKind::Struct | DefKind::Union => self.fields(file, node, d, None),
             DefKind::Enum(inner) => self.variants(file, node, d, inner),
@@ -1651,7 +1718,7 @@ impl<'t> Collector<'t, '_> {
                 }
             }
             let words = direct(member);
-            if self.call(file, member, &words, at) {
+            if self.call(file, member, &words, at, Some((owner, space))) {
                 continue;
             }
             if let Some(name) = attrs.adds(&self.tools) {
@@ -1764,11 +1831,20 @@ impl<'t> Collector<'t, '_> {
             } else {
                 None
             };
-            let anon = if leaf.anonymous {
-                self.model.imports.len() + 1
-            } else {
-                0
-            };
+            let i = self.model.imports.len();
+            let anon = if leaf.anonymous { i + 1 } else { 0 };
+            // The next round resolves an import of an output. Until then the import hides its name.
+            if self.model.defs[def].file >= self.files.len() {
+                let (scope, name) = (&mut self.model.scopes[scope], leaf.binding);
+                if leaf.name.is_none() {
+                    scope.open = Some(i);
+                } else {
+                    for ns in [Ns::Type, Ns::Macro] {
+                        let key = Key { name, ns, anon };
+                        scope.names.entry(key).or_insert(Decl::Single(i, ns));
+                    }
+                }
+            }
             self.model.imports.push(Import {
                 root: None,
                 textual,

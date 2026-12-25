@@ -1042,6 +1042,49 @@ fn prelude_scope() {
     );
 }
 
+/// Contract: a call in an output waits for the imports and the macro files of that output. Each of them comes before
+/// the prelude and before a dependency. Catches a call that takes the macro of the prelude, such as `assert_eq!` after
+/// `use super::*` in a generated test module.
+/// Oracle: the Rust reference (Names, Preludes; Macros By Example, Scoping).
+#[test]
+fn generated_names() {
+    let source = r#"
+        #![feature(decl_macro)]
+        mod standard { pub macro check() { "prelude" } pub mod tools { pub macro check() { "prelude" } } }
+        mod own { pub macro check() { "own" } }
+        #[prelude_import] use crate::standard::*;
+        macro_rules! modules { () => {
+            mod all { use crate::own::*; pub const V: &str = check!(); }
+            mod one { use crate::own::check; pub const V: &str = check!(); }
+            mod renamed { use crate::own as api; pub const V: &str = api::check!(); }
+            mod none { pub const V: &str = check!(); }
+        } }
+        modules!();
+        macro_rules! files { () => { #[macro_use] mod macros; pub const V: &str = check!(); } }
+        files!();
+    "#;
+    let files = Files(&[
+        ("lib.rs", source),
+        ("macros.rs", r#"macro_rules! check { () => { "file" } }"#),
+        (
+            "dependency.rs",
+            r#"#[macro_export] macro_rules! check { () => { "dependency" } }"#,
+        ),
+    ]);
+    let units = [unit("facade", "dependency.rs", &[]), unit("u", "lib.rs", API)];
+    let project = Project::read(&units, &files, || false).expect("project");
+    assert_eq!(project.view("u").expect("view").gaps(), &[]);
+    let values: Vec<_> = tokens(&project, "u")
+        .windows(3)
+        .filter(|w| w[0] == "=" && w[1] == "(")
+        .map(|w| w[2].clone())
+        .collect();
+    assert_eq!(
+        values,
+        [r#""own""#, r#""own""#, r#""own""#, r#""prelude""#, r#""file""#]
+    );
+}
+
 /// Diagnostic attributes leave rules intact. A compiler marker replaces the body with an operation.
 /// Compiling its documentation body would erase the assertion or use the wrong configuration.
 /// The generated call takes its text from the forwarded condition.
@@ -1081,9 +1124,9 @@ fn marked_macros() {
         calls,
         [
             ("probe", None, Some(0)),
-            ("verify", None, Some(0)),
             ("crate::cfg", Some(0), None),
-            ("crate::verify", Some(0), None)
+            ("crate::verify", Some(0), None),
+            ("verify", None, Some(0))
         ]
     );
     assert_eq!(view.gaps(), &[]);
@@ -1093,12 +1136,12 @@ fn marked_macros() {
         view.occurrences("lib.rs")
             .any(|o| o.step.call == call && &bytes[o.range] == value)
     };
-    assert!(produced(2, b"true"));
-    assert!(produced(1, b"9"));
-    assert!(produced(3, b"\"assertion failed: ok\""));
+    assert!(produced(1, b"true"));
+    assert!(produced(3, b"9"));
+    assert!(produced(2, b"\"assertion failed: ok\""));
     let input = source.find("ok);").expect("argument");
     let usage = view.uses("lib.rs", 0, input).next().expect("forwarded argument");
-    assert_eq!(usage.step.call, 3);
+    assert_eq!(usage.step.call, 2);
     assert_eq!(&bytes[usage.range], b"ok");
 }
 
@@ -1228,12 +1271,12 @@ fn format_strings() {
         [
             ("stringify", None),
             ("pass", None),
-            ("concat", None),
-            ("concat", None),
             ("pattern", Some(1)),
-            ("text", None),
+            ("concat", None),
+            ("concat", None),
             ("text", Some(1)),
-            ("concat", Some(5)),
+            ("text", None),
+            ("concat", Some(6)),
         ]
     );
     let body = tokens(&project, "u").join(" ");

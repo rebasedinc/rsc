@@ -78,19 +78,23 @@ impl Parser<'_> {
                     if inner_attributes {
                         p.inner_attrs();
                     }
-                    while !p.eof() && !p.closing() {
-                        let before = p.pos;
-                        p.statement();
-                        if p.pos == before {
-                            p.recover("statement");
-                        }
-                    }
+                    p.statements();
                 });
                 self.expect("}");
             }
             self.scope = scope;
         }
         self.finish(m, N::Block);
+    }
+
+    pub(super) fn statements(&mut self) {
+        while !self.eof() && !self.closing() {
+            let before = self.pos;
+            self.statement();
+            if self.pos == before {
+                self.recover("statement");
+            }
+        }
     }
 
     pub(super) fn statement(&mut self) {

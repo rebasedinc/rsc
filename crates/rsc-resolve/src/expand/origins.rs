@@ -1,11 +1,11 @@
 //! Token contributions and logical anchors. Offsets and file indices are local to one immutable view.
 
-use super::{Change, Error, Expanded, Form, Site};
-use rsc_syntax::stream::{InputToken, Invisible, Spacing, Span, TokenBuffer};
+use super::{Error, Expanded, Form, Site};
+use rsc_syntax::stream::{Fragment, InputToken, Invisible, Spacing, Span, TokenBuffer};
 use rsc_syntax::{Doc, Edition, Kind, SyntaxNode};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The structural key of an unambiguous call. A change to the selected definition invalidates the result independently.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -304,39 +304,145 @@ pub(super) struct Stream {
 }
 
 impl Stream {
-    /// Apply the changes of one round. Move each unchanged token from the previous stream or from `source`.
-    pub(super) fn replace(
-        old: Option<Self>,
-        source: Vec<Piece>,
-        edition: Edition,
-        mut changes: Vec<Change>,
-    ) -> Result<Self, Error> {
-        changes.sort_by_key(|c| c.range.start);
-        let (previous, tokens) = old.map_or((None, source), |stream| (Some(stream.buffer), stream.pieces));
-        let start = |at| tokens.partition_point(|t| t.span.range.start < at);
-        let replaced: Vec<_> = changes
-            .iter()
-            .map(|c| match &previous {
-                // An attribute before a captured call joins its node but not its group.
-                Some(buffer) => buffer.closed(buffer.indices(c.range.clone())),
-                None => start(c.range.start)..start(c.range.end),
-            })
-            .collect();
-        let mut pieces = Vec::with_capacity(tokens.len());
-        let mut tokens = tokens.into_iter();
-        let mut before = 0;
-        for (change, indices) in changes.into_iter().zip(replaced) {
-            let kept = indices.start.checked_sub(before).ok_or(Error::Definition)?;
-            pieces.extend(tokens.by_ref().take(kept));
-            pieces.extend(change.output);
-            tokens.by_ref().take(indices.len()).for_each(drop);
-            before = indices.end;
+    /// Without a place, the tokens get no tree.
+    pub(super) fn new(pieces: Vec<Piece>, edition: Edition, place: Option<Fragment>) -> Result<Self, Error> {
+        let mut buffer = buffer(&pieces, edition)?;
+        if let Some(place) = place {
+            buffer = buffer.parsed(place);
         }
-        pieces.extend(tokens);
-        Ok(Self {
-            buffer: buffer(&pieces, edition)?.with_items(),
-            pieces,
-        })
+        Ok(Self { buffer, pieces })
+    }
+}
+
+/// The first number of an output. A smaller number is a file.
+pub(super) const OUTPUT: usize = 1 << (usize::BITS - 1);
+
+/// A call of the running round with its output. The group makes one operand of an expression.
+#[derive(Debug)]
+pub(super) struct Output {
+    pub call: Call,
+    pub stream: Stream,
+    pub group: Option<[Piece; 2]>,
+}
+
+/// The calls of a round in each file and each output: the bytes of the call and the index of its own output.
+pub(super) type Edits = BTreeMap<usize, Vec<(Range<usize>, usize)>>;
+
+/// Values with a fixed address. Each block has twice the room of the block before it.
+#[derive(Debug)]
+pub(super) struct Arena<T>([OnceLock<Box<[OnceLock<T>]>>; 17]);
+
+impl<T> Default for Arena<T> {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| OnceLock::new()))
+    }
+}
+
+impl<T> Arena<T> {
+    fn place(index: usize) -> (usize, usize) {
+        let block = (index + 1).ilog2();
+        (block as usize, index + 1 - (1 << block))
+    }
+
+    pub(super) fn get(&self, index: usize) -> Option<&T> {
+        let (block, at) = Self::place(index);
+        self.0.get(block)?.get()?.get(at)?.get()
+    }
+
+    pub(super) fn set(&self, index: usize, value: T) -> Result<&T, Error> {
+        let (block, at) = Self::place(index);
+        let room = || (0..1usize << block).map(|_| OnceLock::new()).collect();
+        let values = self.0.get(block).ok_or(Error::Limit)?.get_or_init(room);
+        Ok(values[at].get_or_init(|| value))
+    }
+
+    fn into_values(self) -> impl Iterator<Item = T> {
+        let blocks = self.0.into_iter().filter_map(OnceLock::into_inner);
+        blocks.flatten().filter_map(OnceLock::into_inner)
+    }
+}
+
+/// The rest of a file or an output while its calls get their outputs.
+struct Frame {
+    tokens: std::vec::IntoIter<Piece>,
+    at: usize,
+    calls: std::vec::IntoIter<(Range<usize>, usize)>,
+    close: Option<Piece>,
+}
+
+impl Frame {
+    fn new(
+        buffer: Option<&TokenBuffer>,
+        tokens: Vec<Piece>,
+        mut calls: Vec<(Range<usize>, usize)>,
+        close: Option<Piece>,
+    ) -> Self {
+        for (range, _) in &mut calls {
+            *range = match buffer {
+                // An attribute before a captured call joins its node but not its group.
+                Some(buffer) => buffer.closed(buffer.indices(range.clone())),
+                None => {
+                    let index = |at| tokens.partition_point(|t| t.span.range.start < at);
+                    index(range.start)..index(range.end)
+                }
+            };
+        }
+        calls.sort_by_key(|(range, _)| range.start);
+        Self {
+            tokens: tokens.into_iter(),
+            at: 0,
+            calls: calls.into_iter(),
+            close,
+        }
+    }
+}
+
+impl Expanded<'_> {
+    /// Put each output of the round in the place of its call. `sources` has the tokens of each file without a stream.
+    pub(super) fn splice(&mut self, mut edits: Edits, mut sources: BTreeMap<usize, Vec<Piece>>) -> Result<(), Error> {
+        let mut outputs = Vec::new();
+        for output in std::mem::take(&mut self.round).into_values() {
+            self.calls.push(output.call);
+            outputs.push(Some((output.stream, output.group)));
+        }
+        let mut nested = edits.split_off(&OUTPUT);
+        for (id, calls) in edits {
+            let mut pieces = Vec::new();
+            let mut frames = vec![match self.streams.remove(&id) {
+                Some(stream) => Frame::new(Some(&stream.buffer), stream.pieces, calls, None),
+                None => Frame::new(None, sources.remove(&id).ok_or(Error::Definition)?, calls, None),
+            }];
+            // Each token moves once, at any depth of the calls.
+            while let Some(frame) = frames.last_mut() {
+                let Some((call, output)) = frame.calls.next() else {
+                    pieces.extend(frame.tokens.by_ref());
+                    pieces.extend(frame.close.take());
+                    frames.pop();
+                    continue;
+                };
+                let kept = call.start.checked_sub(frame.at).ok_or(Error::Definition)?;
+                pieces.extend(frame.tokens.by_ref().take(kept));
+                frame.tokens.by_ref().take(call.len()).for_each(drop);
+                frame.at = call.end;
+                let output_of = outputs.get_mut(output).and_then(Option::take);
+                let (stream, group) = output_of.ok_or(Error::Definition)?;
+                let (open, close) = group.map_or((None, None), |[open, close]| (Some(open), Some(close)));
+                pieces.extend(open);
+                let calls = nested.remove(&(OUTPUT + output)).unwrap_or_default();
+                frames.push(Frame::new(Some(&stream.buffer), stream.pieces, calls, close));
+            }
+            self.streams
+                .insert(id, Stream::new(pieces, self.input.edition, Some(Fragment::Item))?);
+        }
+        Ok(())
+    }
+
+    /// The token at the start byte `at` of a tree that the expansion wrote.
+    pub(super) fn token(&self, id: usize, at: usize) -> Option<&Piece> {
+        let stream = self.stream(id)?;
+        stream
+            .pieces
+            .get(stream.buffer.indices(at..at.saturating_add(1)).next()?)
     }
 }
 
@@ -346,7 +452,7 @@ impl Expanded<'_> {
     }
 
     pub(super) fn pieces_at(&self, id: usize, node: SyntaxNode<'_>, range: Range<usize>) -> Result<Vec<Piece>, Error> {
-        let mut pieces = match self.streams.get(&id) {
+        let mut pieces = match self.stream(id) {
             None => {
                 let mut tokens = physical(self.slot(), id, node)?;
                 tokens.retain(|p| range.contains(&p.span.range.start));
@@ -390,7 +496,7 @@ impl Expanded<'_> {
     }
 
     pub(super) fn span_at(&self, id: usize, node: SyntaxNode<'_>, range: Range<usize>) -> Span {
-        if let Some(stream) = self.streams.get(&id) {
+        if let Some(stream) = self.stream(id) {
             let tokens = &stream.pieces[stream.buffer.indices(range.clone())];
             if let (Some(first), Some(last)) = (tokens.first(), tokens.last()) {
                 let mut span = first.span.clone();
@@ -414,7 +520,7 @@ impl Expanded<'_> {
         let parent = head
             .step
             .as_ref()
-            .and_then(|s| Some((self.calls[s.call].anchor.clone()?, s.slot, s.repetition.clone())));
+            .and_then(|s| Some((self.call(s.call)?.anchor.clone()?, s.slot, s.repetition.clone())));
         Arc::new(Anchor {
             unit: self.unit.clone(),
             global: site.global,
@@ -516,15 +622,10 @@ impl Expanded<'_> {
     }
 
     pub(crate) fn local_visible(&self, path: &str, declaration: usize, usage: usize) -> bool {
-        let Some(stream) = self.file(path).and_then(|id| self.streams.get(&id)) else {
+        let Some(id) = self.file(path).filter(|id| self.streams.contains_key(id)) else {
             return true;
         };
-        let token = |at: usize| {
-            stream
-                .pieces
-                .get(stream.buffer.indices(at..at.saturating_add(1)).next()?)
-        };
-        let (Some(declared), Some(used)) = (token(declaration), token(usage)) else {
+        let (Some(declared), Some(used)) = (self.token(id, declaration), self.token(id, usage)) else {
             return false;
         };
         let mut context = used.span.context;

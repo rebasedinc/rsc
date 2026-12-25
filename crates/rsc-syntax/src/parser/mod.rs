@@ -22,7 +22,10 @@ const GROUP_LIMIT: usize = 4096;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Grammar {
     Items,
+    Statements,
     Expression,
+    Type,
+    Pattern,
     Group,
 }
 
@@ -167,15 +170,24 @@ fn parse_tree<'s>(
     let root = Mark { token: 0, node: 0 };
     match grammar {
         Grammar::Items => p.items(false),
-        Grammar::Expression | Grammar::Group => {
-            p.expr();
-            if !p.eof() {
-                let rest = p.mark();
-                p.diagnostic(E::Expected("end of expression"));
-                p.end = p.len();
-                p.finish(rest, N::Error);
-            }
+        Grammar::Statements => {
+            p.scope = Scope::Block;
+            p.statements();
         }
+        Grammar::Expression | Grammar::Group => p.expr(),
+        Grammar::Type => p.ty(),
+        Grammar::Pattern => p.pattern(true),
+    }
+    if grammar != Grammar::Items && !p.eof() {
+        let rest = p.mark();
+        p.diagnostic(E::Expected(match grammar {
+            Grammar::Statements => "end of statements",
+            Grammar::Type => "end of type",
+            Grammar::Pattern => "end of pattern",
+            _ => "end of expression",
+        }));
+        p.end = p.len();
+        p.finish(rest, N::Error);
     }
     if grammar != Grammar::Group || !p.tree.errors.is_empty() {
         p.end = p.len();
@@ -195,7 +207,7 @@ fn parse_tree<'s>(
         p.tree.errors.sort_by_key(|d| d.range.start);
     }
     p.tree.errors.shrink_to_fit();
-    let shared = p.points.is_some() || p.stream.is_some() && grammar == Grammar::Items;
+    let shared = p.points.is_some() || p.stream.is_some();
     if let Some(points) = points {
         let mut entries = p.points.expect("an editable parse records grammar entries");
         entries.compact();
