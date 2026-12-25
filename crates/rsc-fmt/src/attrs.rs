@@ -66,7 +66,7 @@ impl<'a> Engine<'a> {
             let Some(next) = attrs.first() else { break };
             let next_doc = next.role == Role::Doc;
             let gap = self.ast.text(a.hi, next.lo);
-            let comment = self.missing_comment(a.hi, next.lo, indent);
+            let comment = self.missing_comment(a.hi, next.lo, shape.with_max_width(self.cfg.max));
             let first = gap.iter().position(|b| *b == b'/').unwrap_or(gap.len());
             if !comment.is_empty() {
                 if is_doc && newlines(&gap[..first]) > 1 {

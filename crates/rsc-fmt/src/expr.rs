@@ -487,12 +487,11 @@ impl<'a> Engine<'a> {
 
     /// Parentheses around `inner`. The source between them is `lo..hi`.
     pub(crate) fn paren_around(&mut self, mut inner: Id, mut lo: u32, mut hi: u32, shape: Shape) -> R {
-        let indent = shape.indent;
         let (pre, post) = loop {
             let n = self.ast.get(inner);
             let start = self.ast.lo(inner);
-            let pre = self.missing_comment(lo, start, indent);
-            let post = self.missing_comment(n.hi, hi, indent);
+            let pre = self.missing_comment(lo, start, shape);
+            let post = self.missing_comment(n.hi, hi, shape);
             if n.kind == K::Paren
                 && !self.exact
                 && self.cfg.options.remove_nested_parens
@@ -517,9 +516,10 @@ impl<'a> Engine<'a> {
             return Some(self.buf.cat(&[P::S("("), P::T(pre), P::T(t), P::T(post), P::S(")")]));
         }
         let nested = shape.indent.deeper(self.cfg.tab);
-        let pre = self.missing_comment(lo, self.ast.lo(inner), nested);
-        let post = self.missing_comment(self.ast.get(inner).hi, hi, nested);
-        let t = self.expr(inner, Shape::indented(self.cfg.max, nested))?;
+        let at = Shape::indented(self.cfg.max, nested);
+        let pre = self.missing_comment(lo, self.ast.lo(inner), at);
+        let post = self.missing_comment(self.ast.get(inner).hi, hi, at);
+        let t = self.expr(inner, at)?;
         let mut out = vec![b'('];
         if !pre.is_empty() {
             row(&mut out, nested, self.cfg);
@@ -531,7 +531,7 @@ impl<'a> Engine<'a> {
             row(&mut out, nested, self.cfg);
             out.extend_from_slice(&post);
         }
-        row(&mut out, indent, self.cfg);
+        row(&mut out, shape.indent, self.cfg);
         out.push(b')');
         Some(self.buf.bytes(&out))
     }
@@ -1058,7 +1058,7 @@ impl<'a> Engine<'a> {
 
     /// `extract_comment`: a comment on its own rows, or empty.
     fn around_comment(&self, lo: u32, hi: u32, shape: Shape) -> Vec<u8> {
-        let text = self.missing_comment(lo, hi, shape.indent);
+        let text = self.missing_comment(lo, hi, shape);
         if text.is_empty() {
             return text;
         }

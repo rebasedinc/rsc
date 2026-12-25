@@ -75,7 +75,7 @@ impl<'a> Engine<'a> {
 
     /// `recover_missing_comment_in_span`.
     fn recover(&mut self, lo: u32, hi: u32, indent: Indent, used: usize) -> Text {
-        let comment = self.missing_comment(lo, hi, indent);
+        let comment = self.missing_comment(lo, hi, Shape::indented(self.cfg.max, indent));
         if comment.is_empty() {
             return Text::EMPTY;
         }
@@ -332,8 +332,8 @@ impl<'a> Engine<'a> {
         let block = shape.block().with_max_width(self.cfg.max);
         let clause = block.block_left(self.cfg.tab)?.sub_width(1)?;
         let first = ast.lo(kids[0]);
-        let front = self.missing_comment(before, lo, block.indent);
-        let behind = self.missing_comment(lo + 5, first, clause.indent);
+        let front = self.missing_comment(before, lo, block);
+        let behind = self.missing_comment(lo + 5, first, clause);
         let mut texts = Vec::with_capacity(kids.len());
         for p in kids {
             texts.push(self.pred(*p, clause));
@@ -468,8 +468,8 @@ impl<'a> Engine<'a> {
         let mut colon = self.buf.cat(&[P::S(": ")]);
         if self.ast.has_comment(lo, hi) {
             let at = self.after_byte(lo, b':');
-            let before = self.missing_comment(lo, at - 1, shape.indent);
-            let behind = self.missing_comment(at, hi, shape.indent);
+            let before = self.missing_comment(lo, at - 1, shape);
+            let behind = self.missing_comment(at, hi, shape);
             let (before, behind) = (self.buf.bytes(&before), self.buf.bytes(&behind));
             colon = self.buf.cat(&[
                 P::S(if before.is_empty() { "" } else { " " }),
@@ -717,7 +717,7 @@ impl<'a> Engine<'a> {
         let mut line = false;
         if it.preds == NONE {
             let end = if open == Open::None { hi } else { hi - 1 };
-            let comment = self.missing_comment(before, end, indent);
+            let comment = self.missing_comment(before, end, shape);
             if !comment.is_empty() {
                 let block = comment.ends_with(b"*/");
                 let comment = self.buf.bytes(&comment);
@@ -749,7 +749,7 @@ impl<'a> Engine<'a> {
     /// `format_empty_struct_or_tuple`.
     pub(crate) fn empty_body(&mut self, lo: u32, hi: u32, indent: Indent, r: Text, open: &str, close: &str) -> Text {
         let inner = indent.deeper(self.cfg.tab);
-        let comment = self.missing_comment(lo, hi, inner);
+        let comment = self.missing_comment(lo, hi, Shape::indented(self.cfg.max, inner));
         let over = self.used(r, indent.width()) + 3 > self.cfg.max;
         let multi = comment.contains(&b'\n');
         let row = !comment.is_empty() && (multi || first_line(&comment).windows(2).any(|w| w == b"//"));

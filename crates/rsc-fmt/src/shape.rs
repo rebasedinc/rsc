@@ -101,6 +101,14 @@ impl Shape {
         }
     }
 
+    /// The same space with rows that end at the column `end` at the latest.
+    pub(crate) fn until(self, end: usize) -> Self {
+        Self {
+            width: self.width.min(end.saturating_sub(self.indent.width())),
+            ..self
+        }
+    }
+
     pub(crate) fn visual_indent(self, n: usize) -> Self {
         let align = self.offset + n;
         Self {

@@ -169,10 +169,11 @@ impl<'a> Engine<'a> {
             out.push(b' ');
             Indent::of(self.buf.row_columns(last_line(out)), self.cfg.hard)
         };
+        let shape = Shape::indented(self.cfg.comment, at);
         if same_row {
-            first_row(out, text, at, self.cfg);
+            first_row(out, text, shape, self.cfg);
         } else {
-            out.extend_from_slice(&rows(text, at, self.cfg));
+            out.extend_from_slice(&rows(text, shape, self.cfg));
         }
         let next = s[part.hi..].iter().find(|b| !matches!(b, b' ' | b'\t'));
         let block = text.trim_ascii_end().ends_with(b"*/");
@@ -204,18 +205,23 @@ impl<'a> Engine<'a> {
                 let mut same = !between.contains(&b'\n');
                 let column = 1 + self.buf.row_columns(last_line(out)).max(at.width());
                 same &= self.cfg.e24 || column <= self.cfg.comment.max(at.width());
+                let shape = Shape::indented(self.cfg.comment, at);
                 if same && self.cfg.e24 {
                     out.push(b' ');
-                    first_row(out, text, at, self.cfg);
+                    first_row(out, text, shape, self.cfg);
                 } else if same {
                     out.push(b' ');
-                    out.extend_from_slice(&rows(text, at.plus(column - at.width()), self.cfg));
+                    out.extend_from_slice(&rows(
+                        text,
+                        Shape::indented(self.cfg.comment, at.plus(column - at.width())),
+                        self.cfg,
+                    ));
                 } else {
                     if newlines(between) >= 2 || extra {
                         out.push(b'\n');
                     }
                     row(out, at, self.cfg);
-                    out.extend_from_slice(&rows(text, at, self.cfg));
+                    out.extend_from_slice(&rows(text, shape, self.cfg));
                 }
             } else if text.iter().all(|b| b.is_ascii_whitespace() || *b == b';') {
                 extra = prev_newline && text.contains(&b'\n');
@@ -606,7 +612,7 @@ impl<'a> Engine<'a> {
         } else {
             Indent::of(column, self.cfg.hard)
         };
-        let comment = rows(s.trim_ascii(), at, self.cfg);
+        let comment = rows(s.trim_ascii(), Shape::indented(self.cfg.comment, at), self.cfg);
         let row = own_row || ends_in_line_comment(&comment);
         let comment = self.buf.bytes(&comment);
         let sep = if own_row { P::N(indent) } else { P::S(" ") };
@@ -706,14 +712,14 @@ fn gap_code(out: &mut Vec<u8>, text: &[u8], indent: Indent, cfg: Cfg) {
 }
 
 /// The first row of a comment as it is, the other rows at the indentation.
-fn first_row(out: &mut Vec<u8>, text: &[u8], indent: Indent, cfg: Cfg) {
+fn first_row(out: &mut Vec<u8>, text: &[u8], shape: Shape, cfg: Cfg) {
     match text.iter().position(|b| *b == b'\n') {
         None => out.extend_from_slice(text),
         Some(n) if n + 1 == text.len() => out.extend_from_slice(&text[..n]),
         Some(n) => {
             out.extend_from_slice(&text[..n]);
-            row(out, indent, cfg);
-            out.extend_from_slice(&rows(&text[n + 1..], indent, cfg));
+            row(out, shape.indent, cfg);
+            out.extend_from_slice(&rows(&text[n + 1..], shape, cfg));
         }
     }
 }

@@ -3,7 +3,7 @@
 use crate::blocks::newlines;
 use crate::comments::rows;
 use crate::lists::{Format, Item, Tactic, ends_in_line_comment, find_uncommented};
-use crate::shape::{Indent, Shape};
+use crate::shape::Shape;
 use crate::text::{P, Text, last_line_extendable, pos};
 use crate::{Engine, LeadingPipes, R};
 use alloc::vec::Vec;
@@ -64,7 +64,7 @@ impl<'a> Engine<'a> {
         let mut items: Vec<Item> = if ast.has_comment(open, n.hi) {
             for i in 0..arms.len() {
                 let end = spans.get(i + 1).map_or(n.hi - 1, |s| s.0);
-                self.arm_separator(&mut texts[i], &mut spans[i], end, nested);
+                self.arm_separator(&mut texts[i], &mut spans[i], end, Shape::indented(self.cfg.max, nested));
             }
             let mut items = self.itemize(&spans, &texts, open, n.hi, "}", "|");
             self.last_arm(items.last_mut(), arms[arms.len() - 1], spans[arms.len() - 1].1, n.hi);
@@ -101,7 +101,7 @@ impl<'a> Engine<'a> {
     }
 
     /// A comment between the body and its comma keeps its place. rustfmt writes a second comma.
-    fn arm_separator(&mut self, text: &mut R, span: &mut (u32, u32), end: u32, indent: Indent) {
+    fn arm_separator(&mut self, text: &mut R, span: &mut (u32, u32), end: u32, shape: Shape) {
         let Some(t) = *text else { return };
         if !self.ast.has_comment(span.1, end) || !self.buf.get(t).ends_with(b",") {
             return;
@@ -116,7 +116,7 @@ impl<'a> Engine<'a> {
         let front = self.ast.text(span.1, comma);
         let first = front.iter().position(|b| *b == b'/').unwrap_or(front.len());
         let own_row = front[..first].contains(&b'\n');
-        let comment = rows(front.trim_ascii(), indent, self.cfg);
+        let comment = rows(front.trim_ascii(), shape, self.cfg);
         let line = ends_in_line_comment(&comment);
         let behind = self.ast.text(comma + 1, end);
         let behind = behind
@@ -126,7 +126,7 @@ impl<'a> Engine<'a> {
         let only = line && !behind && !comment.contains(&b'\n');
         let body = t.cut(1);
         let comment = self.buf.bytes(&comment);
-        let (sep, end) = (P::N(indent), P::S(","));
+        let (sep, end) = (P::N(shape.indent), P::S(","));
         *text = Some(match (own_row, line) {
             (true, _) => self.buf.cat(&[P::T(body), sep, P::T(comment), sep, end]),
             (false, true) if only => self.buf.cat(&[P::T(t), P::S(" "), P::T(comment)]),
@@ -303,7 +303,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         let comment = if self.ast.has_comment(arrow, hi) {
-            rows(self.ast.text(arrow, hi).trim_ascii(), shape.indent, self.cfg)
+            rows(self.ast.text(arrow, hi).trim_ascii(), shape, self.cfg)
         } else {
             Vec::new()
         };

@@ -15,7 +15,8 @@ use rsc_syntax::{Doc, Kind, Token, lex};
 /// `rewrite_comment` of rustfmt with its default settings: trim each row and place it at the indentation.
 ///
 /// `identify_comment`: each group of rows has its own rule.
-pub(crate) fn rows(orig: &[u8], indent: Indent, cfg: Cfg) -> Vec<u8> {
+pub(crate) fn rows(orig: &[u8], shape: Shape, cfg: Cfg) -> Vec<u8> {
+    let indent = shape.indent;
     let mut out = Vec::with_capacity(orig.len() + indent.width());
     let mut rest = orig.trim_ascii_start();
     while !rest.is_empty() {
@@ -300,17 +301,17 @@ pub(crate) fn keep_layout(orig: &[u8], indent: Indent, cfg: Cfg) -> Option<Vec<u
 
 impl<'a> Engine<'a> {
     /// The comment in `lo..hi`, or empty.
-    pub(crate) fn missing_comment(&self, lo: u32, hi: u32, indent: Indent) -> Vec<u8> {
+    pub(crate) fn missing_comment(&self, lo: u32, hi: u32, shape: Shape) -> Vec<u8> {
         if lo >= hi || !self.ast.has_comment(lo, hi) {
             return Vec::new();
         }
-        rows(self.ast.text(lo, hi).trim_ascii(), indent, self.cfg)
+        rows(self.ast.text(lo, hi).trim_ascii(), shape, self.cfg)
     }
 
     /// `combine_strs_with_missing_comments`: join two texts with the comments between them.
     pub(crate) fn combine(&mut self, prev: Text, next: Text, lo: u32, hi: u32, shape: Shape, extend: bool) -> R {
         let indent = shape.indent;
-        let missing = self.missing_comment(lo, hi, indent);
+        let missing = self.missing_comment(lo, hi, shape);
         let prev_multi = self.buf.is_multi(prev);
         let next_multi = self.buf.is_multi(next);
         let first_sep = if prev.is_empty() || next.is_empty() || self.buf.trimmed_last_width(prev) == 0 {
