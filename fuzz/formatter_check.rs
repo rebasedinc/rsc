@@ -1,10 +1,11 @@
 //! Checks format stability and the handling of malformed syntax for each launch style and one project setting.
 //! The formatter compares each layout with its source. A difference is a defect of a layout rule, so it fails here, also
 //! when only one item keeps its source. An item whose layout never settles can keep its source.
+//! All edits of a layout together give the layout, and the edits at one cursor give a source that parses.
 
 use rsc_fmt::{
     FormatError, GroupImports, Heuristics, HexLiteralCase, ImportsGranularity, Layout, LeadingPipes, NewlineStyle,
-    Options, ParamsLayout, Row, StyleEdition, TabSpaces, Width, format,
+    Options, ParamsLayout, Row, StyleEdition, TabSpaces, Width, edits, format,
 };
 use rsc_syntax::{Edition, parse};
 
@@ -87,6 +88,16 @@ pub(crate) fn input(source: &[u8]) {
                         let again = parse(&text, edition);
                         assert!(again.diagnostics().iter().all(|e| !e.rejects_parse()));
                         assert!(matches!(format(&again, options), Ok(second) if second.text == text));
+                        let cursor = mix % (source.len() + 1);
+                        let [all, some] = [0..source.len(), cursor..cursor].map(|range| {
+                            let mut mixed = source.to_vec();
+                            for (old, new) in edits(&tree, &text, range).into_iter().rev() {
+                                mixed.splice(old, text[new].iter().copied());
+                            }
+                            mixed
+                        });
+                        assert_eq!(all, *text);
+                        assert!(parse(&some, edition).diagnostics().iter().all(|e| !e.rejects_parse()));
                     }
                     Err(error) => assert!(is_row(&error), "{error:?}"),
                 }

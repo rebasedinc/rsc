@@ -9,7 +9,7 @@ mod tree;
 use alloc::vec::Vec;
 use core::hash::Hasher;
 use core::ops::Range;
-use rsc_syntax::{Doc, Kind, SyntaxTree};
+use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxTree};
 use tree::Digest;
 
 /// The source of the first element that a layout changes, or nothing when `after` holds everything of `before`.
@@ -40,6 +40,73 @@ fn words(comment: &[u8]) -> u64 {
 fn comments<'a>(tree: &'a SyntaxTree<'_>) -> impl Iterator<Item = (Range<usize>, u64)> + 'a {
     let comments = tree.root().tokens().filter(|(kind, _)| is_comment(*kind));
     comments.map(|(_, range)| (range.clone(), words(&tree.source()[range])))
+}
+
+/// The start of each row in front of a unit or a comment above it. With it comes a digest of all elements and comments
+/// in front of the row, in any order, and a digest of the brackets that are open there.
+pub(crate) fn rows(tree: &SyntaxTree<'_>) -> Vec<((u64, u64), usize)> {
+    // An import behind another one is a unit, but both are one element.
+    let (mut front, mut elements) = (0_u64, Vec::new());
+    let mut units = units(tree).into_iter().peekable();
+    tree::elements(tree, &mut |at, digest| {
+        while units.next_if(|unit| *unit < at.start).is_some() {}
+        elements.extend(units.next_if(|unit| *unit == at.start).map(|unit| (unit, front)));
+        front = front.wrapping_add(digest);
+    });
+    let mut elements = elements.into_iter().peekable();
+    let (mut comments, mut open, mut row) = (0_u64, Vec::<u64>::new(), Some(0));
+    let (mut rows, mut above) = (Vec::new(), Vec::new());
+    for (kind, at) in tree.root().tokens() {
+        let text = &tree.source()[at.clone()];
+        if kind == Kind::Whitespace {
+            let end = text.iter().rposition(|b| *b == b'\n');
+            row = end.map_or(row, |end| Some(at.start + end + 1));
+            continue;
+        }
+        above.extend(row.take().map(|row| (comments, row)));
+        if is_comment(kind) {
+            // A comment can have no words, such as a row of slashes.
+            comments = comments.wrapping_add(words(text)).wrapping_add(1);
+            continue;
+        }
+        let brackets = open.last().copied().unwrap_or_default();
+        if let Some((_, front)) = elements.next_if(|(unit, _)| *unit == at.start) {
+            rows.extend(
+                above
+                    .iter()
+                    .map(|(comments, row)| ((front.wrapping_add(*comments), brackets), *row)),
+            );
+        }
+        above.clear();
+        match kind {
+            Kind::Punct(mark @ (b'(' | b'[' | b'{')) => open.push(brackets.wrapping_mul(31).wrapping_add(mark.into())),
+            Kind::Punct(b')' | b']' | b'}') => _ = open.pop(),
+            _ => {}
+        }
+    }
+    rows
+}
+
+/// The start of each item, statement, field and match arm, and of the brace that closes a list of them.
+fn units(tree: &SyntaxTree<'_>) -> Vec<usize> {
+    let mut units = Vec::new();
+    for node in tree.root().descendants() {
+        let (kind, is_match) = (node.kind(), tree::match_expression(node));
+        if matches!(kind, NodeKind::Item | NodeKind::Statement | NodeKind::Field) {
+            units.push(node.range().start);
+        }
+        if is_match || matches!(kind, NodeKind::Item | NodeKind::Block | NodeKind::Field) {
+            units.extend(node.children().filter_map(|child| match child {
+                Element::Token(Kind::Punct(b'}'), at) => Some(at.start),
+                Element::Node(arm) if is_match && matches!(arm.kind(), NodeKind::Attribute | NodeKind::Pattern) => {
+                    Some(arm.range().start)
+                }
+                _ => None,
+            }));
+        }
+    }
+    units.sort_unstable();
+    units
 }
 
 /// The first comment that `after` does not hold.

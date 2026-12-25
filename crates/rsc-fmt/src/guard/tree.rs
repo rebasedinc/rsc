@@ -150,7 +150,7 @@ pub(super) fn difference(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>) -> Opt
 
 /// Give `each` the place and a digest of each element of a tree, in the order of the source. Adjacent imports are one
 /// element, and so are the input of a macro and an attribute. A mark that a layout can add or remove is none.
-fn elements<'a>(tree: &'a SyntaxTree<'_>, each: &'a mut dyn FnMut(Range<usize>, u64)) {
+pub(super) fn elements<'a>(tree: &'a SyntaxTree<'_>, each: &'a mut dyn FnMut(Range<usize>, u64)) {
     let events = Events {
         each: Some(each),
         ..Events::default()
@@ -219,7 +219,7 @@ fn keyword(expr: SyntaxNode<'_>) -> &[u8] {
     }
 }
 
-fn match_expression(node: SyntaxNode<'_>) -> bool {
+pub(super) fn match_expression(node: SyntaxNode<'_>) -> bool {
     keyword(node) == b"match"
 }
 

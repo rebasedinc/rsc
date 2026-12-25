@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use rsc_fmt::{
     FormatError, GroupImports, Heuristics, ImportsGranularity, NewlineStyle, Options, Row, Settings, StyleEdition,
-    TabSpaces, Value, Width, format,
+    TabSpaces, Value, Width, edits, format,
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
@@ -629,6 +629,54 @@ fn f() { let x = 1; g(x) }
         for style in STYLES {
             check(source, &expected, edition, style);
         }
+    }
+}
+
+/// An editor replaces only the selected rows, and each edit keeps the program. Two imports or modules that change places
+/// change together, and so do the two braces of a new block. An edit of one of these rows alone lost an import or left an
+/// open brace. The last layout is one of rustfmt, which sorts modules.
+#[test]
+fn edits_format_the_selected_rows() {
+    // The string passes the column 100 behind the arrow, and it fits in a block.
+    let text = "x".repeat(85);
+    let arm = format!("        1 =>\n            \"{text}\",\n");
+    let block = format!("        1 => {{\n            \"{text}\"\n        }}\n");
+    let tail = "        _   => \"\",\n    }\n}\n";
+    let source = format!("use b;\nuse a;\n\n\nfn  f() {{\n  // Above.\n  g( x );\n    match x  {{\n{arm}{tail}");
+    let tree = parse(source.as_bytes(), Edition::E2021);
+    let target = layout(&tree, Options::new(StyleEdition::E2021));
+    let imports = ("use b;\nuse a;\n", "use a;\nuse b;\n");
+    let modules = ("mod b;\nmod a;\n", "mod a;\nmod b;\n");
+    let sorted = [modules.1, "fn f() {}\n"].concat();
+    let modules_first = [modules.0, "fn  f() {}\n"].concat();
+    // The selected text, and each text of the source that changes with its new rows.
+    for (source, target, selected, changes) in [
+        (&source, &*target, "// Above", &[("  // Above.", "    // Above.")][..]),
+        (&source, &target, "", &[imports]),
+        (&source, &target, "a;", &[imports]),
+        (&source, &target, "\n\n\n", &[imports, ("\n\n\nfn", "\n\nfn")]),
+        (
+            &source,
+            &target,
+            "x );\n    match",
+            &[("  g( x );", "    g(x);"), ("x  {", "x {")],
+        ),
+        (&source, &target, "1 =>", &[(&arm, &block)]),
+        (&source, &target, "xx", &[(&arm, &block)]),
+        (&source, &target, tail, &[("_   =>", "_ =>")]),
+        (&source, &target, "}\n}\n", &[]),
+        (&modules_first, sorted.as_bytes(), "mod a", &[modules]),
+    ] {
+        let at = source.find(selected).expect("the selected text");
+        let tree = parse(source.as_bytes(), Edition::E2021);
+        let mut found = source.clone().into_bytes();
+        for (old, new) in edits(&tree, target, at..at + selected.len()).into_iter().rev() {
+            found.splice(old, target[new].iter().copied());
+        }
+        let expected = changes
+            .iter()
+            .fold(source.clone(), |text, (old, new)| text.replacen(old, new, 1));
+        assert_eq!(String::from_utf8_lossy(&found), expected, "{selected:?}");
     }
 }
 

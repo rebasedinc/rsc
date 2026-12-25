@@ -1,5 +1,7 @@
 //! The upstream suite supplies independent bytes for both default formatting profiles.
 
+use rsc_fmt::{Options, StyleEdition, edits};
+use rsc_syntax::parse;
 use std::{
     env, fs, io,
     path::Path,
@@ -23,6 +25,39 @@ fn pinned_default_styles() -> io::Result<()> {
             comments: 6
         }
     );
+    Ok(())
+}
+
+/// An editor formats the rows of eight cursors in each file. A later format of the complete file must still give the pinned
+/// bytes: an edit that loses an import, a comment or a brace changes them.
+#[test]
+fn edits_of_some_rows_keep_the_layout_of_the_file() -> io::Result<()> {
+    let suite = pinned::Suite::load(&Path::new(pinned::ROOT).join("cases.tsv"))?;
+    let mut failed = Vec::new();
+    for profile in &suite.profiles {
+        let edition = comparison::edition(profile.year).expect("a pinned edition");
+        let style = if profile.style == "2024" {
+            StyleEdition::E2024
+        } else {
+            StyleEdition::E2021
+        };
+        let (source, target) = (&suite.files[profile.input], &suite.files[profile.target]);
+        let tree = parse(source, edition);
+        let mut rows: Vec<_> = (0..8)
+            .map(|part| source.len() * part / 8)
+            .flat_map(|at| edits(&tree, target, at..at))
+            .collect();
+        rows.dedup();
+        let mut mixed = source.clone();
+        for (old, new) in rows.into_iter().rev() {
+            mixed.splice(old, target[new].iter().copied());
+        }
+        let tree = parse(&mixed, edition);
+        if !matches!(comparison::format(&tree, Options::new(style)), Ok(text) if text == *target) {
+            failed.push((profile.input, profile.year, profile.style));
+        }
+    }
+    assert_eq!(failed, []);
     Ok(())
 }
 
