@@ -575,12 +575,23 @@ fn with_checked(
     selected: impl Fn(&str) -> bool,
     visit: impl FnMut(rsc_lint::clippy::SourceMatch<'_>),
 ) {
+    with_config(source, edition, &|_, _| Some(false), selected, visit);
+}
+
+/// As [`with_checked`], with the options that the host states. The crate can use the crate `ext`, which has no record.
+fn with_config(
+    source: &str,
+    edition: rsc_syntax::Edition,
+    cfg: &dyn Fn(&str, Option<&str>) -> Option<bool>,
+    selected: impl Fn(&str) -> bool,
+    visit: impl FnMut(rsc_lint::clippy::SourceMatch<'_>),
+) {
     use rsc_lint::clippy::verified::{Package, check_crate};
     use rsc_resolve::{Input, expand::Expanded};
     let input = Input {
         edition,
-        crates: &[],
-        cfg: &|_, _| Some(false),
+        crates: &["ext"],
+        cfg,
     };
     let load = |path: &str| (path == "lib.rs").then_some(source.as_bytes());
     let expanded = Expanded::read("case", "lib.rs", input, load, || false).expect("a crate");
@@ -1392,7 +1403,10 @@ fn proved_edits() {
         fn noted(s:&mut [i32;2])->Option<&mut i32> {s[1..].iter_mut() /* keep */.next()}",
         "struct Own([i32;2]);
         impl std::ops::Deref for Own { type Target=[i32]; fn deref(&self)->&[i32] {&self.0} }
-        fn own(s:&Own, r:&std::rc::Rc<Vec<i32>>) { let _=s.get(0); let _=r.get(0); }",
+        fn own(s:&Own, r:&std::rc::Rc<Vec<i32>>) { let _=s.get(0); let _=r.get(0); }
+        struct Named([i32;2]); impl Named { fn first(&self)->Option<&i32> {self.0.last()} }
+        impl std::ops::Deref for Named { type Target=[i32]; fn deref(&self)->&[i32] {&self.0} }
+        fn named(n:&Named) { let _=n.get(0); }",
     ];
     let iterate = [
         "fn opaque(mut s: impl Iterator<Item = u8> + Clone) {
@@ -1457,6 +1471,7 @@ fn proved_edits() {
         &[
             (first, "s.get(0)", "s.first()", None),
             same(first, "r.get(0)", "r.first()"),
+            (first, "n.get(0)", "n.first()", None),
         ],
         &[
             ("iter_nth_zero", "s.nth(0)", "s.next()", None),
@@ -1525,6 +1540,63 @@ fn proved_edits() {
             }
             assert_eq!(got.len(), expected.len());
         }
+    }
+}
+
+/// Contract: a finding proves its edit only when no part that the check cannot read can give the method. Each line hides
+/// a trait with a method `first`, or can hide one. The own method of a `&[T]` wins over each trait. Defect: `--fix` calls
+/// the method of another trait, and the code still compiles.
+#[test]
+fn unread_parts_prove_no_edit() {
+    let calls = "fn read(v: &Vec<i32>, s: &[i32]) { let _ = (v.get(0), s.get(0)); }";
+    for (line, proved) in [
+        ("#[derive(ext::Pick)] struct S;", true),
+        ("thread_local! { static A: u8 = const { 0 }; }", true),
+        ("use ext::Pick;", false),
+        ("use ext::Pick as _;", false),
+        ("use ext::*;", false),
+        ("ext::pick! { Vec<i32> }", false),
+        ("#[ext::pick] impl S {} struct S;", false),
+        ("mod pick;", false),
+        ("include!(\"pick.rs\");", false),
+        ("#[cfg(set)] mod pick { use super::*; }", false),
+        (
+            "trait Pick { fn first(&self); } #[cfg(set)] impl Pick for Vec<i32> { fn first(&self) {} }",
+            false,
+        ),
+    ] {
+        let mut got = Vec::new();
+        let cfg = |name: &str, _: Option<&str>| (name != "set").then_some(false);
+        let source = format!("{line}\n{calls}");
+        with_config(
+            &source,
+            rsc_syntax::Edition::E2024,
+            &cfg,
+            |rule| rule == "clippy::get_first",
+            |hit| got.push(hit.proved),
+        );
+        assert_eq!(got, [proved, true], "{line}");
+    }
+}
+
+/// Contract: the check of a test harness has the findings of its `#[test]` functions, and the check of a build has none.
+/// Defect: a host proves no edit in a test, or it reports code that the build removes.
+#[test]
+fn test_functions_count_in_a_harness() {
+    let source = "#[test] fn read() { let v = vec![1]; let _ = v.get(0); }";
+    for harness in [false, true] {
+        let mut got = Vec::new();
+        let cfg = |name: &str, _: Option<&str>| Some(harness && name == "test");
+        with_config(
+            source,
+            rsc_syntax::Edition::E2024,
+            &cfg,
+            |rule| rule == "clippy::get_first",
+            |hit| {
+                got.push(hit.edits().pop().map(|edit| edit.2));
+            },
+        );
+        assert_eq!(got, vec![Some("v.first()".to_owned()); usize::from(harness)]);
     }
 }
 

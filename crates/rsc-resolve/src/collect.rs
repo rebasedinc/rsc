@@ -342,6 +342,8 @@ pub(crate) struct Model<'t> {
     /// Rust 2018 or later.
     pub(crate) modern: bool,
     pub(crate) partial: Option<&'static str>,
+    /// A macro that is not known can add any item. A derive adds impls of its own type alone.
+    pub(crate) open: bool,
 }
 
 enum Registration<'t> {
@@ -368,6 +370,7 @@ struct Attrs<'t> {
     tools: Vec<&'t str>,
     /// An attribute macro or a derive outside the standard library can add items.
     unknown: Option<&'t str>,
+    derive: Option<&'t str>,
     /// The first and last names of each path attribute outside the predefined tools.
     paths: Vec<[&'t str; 2]>,
 }
@@ -668,6 +671,7 @@ impl<'t> Attrs<'t> {
             builtin: None,
             tools: Vec::new(),
             unknown: None,
+            derive: None,
             paths: Vec::new(),
         };
         for attribute in attributes {
@@ -741,7 +745,7 @@ impl<'t> Attrs<'t> {
                 for derive in group(rest).map(commas).unwrap_or_default() {
                     let name = derive.iter().rev().find(|(_, kind)| word(*kind)).map(|t| t.0);
                     if !name.is_some_and(|n| DERIVES.contains(&n)) {
-                        self.unknown = Some(name.unwrap_or("derive"));
+                        self.derive = Some(name.unwrap_or("derive"));
                     }
                 }
             }
@@ -803,10 +807,12 @@ impl<'t> Attrs<'t> {
         }
     }
 
-    /// The attribute that can add items. The path attribute of a registered tool adds none.
-    fn adds(&self, tools: &[&str]) -> Option<&'t str> {
+    /// The attribute that can add items, and whether it is a derive. The path attribute of a registered tool adds none.
+    fn adds(&self, tools: &[&str]) -> Option<(&'t str, bool)> {
         let path = || self.paths.iter().find(|path| !tools.contains(&path[0]));
-        self.unknown.or_else(|| path().map(|path| path[1]))
+        let attribute = self.unknown.or_else(|| path().map(|path| path[1]));
+        let derive = self.derive.map(|name| (name, true));
+        attribute.map(|name| (name, false)).or(derive)
     }
 }
 
@@ -1064,6 +1070,7 @@ pub(crate) fn collect<'t, 'c>(
             externs: input.crates.iter().map(|c| (*c).to_owned()).collect(),
             modern: input.edition >= Edition::E2018,
             partial: None,
+            open: false,
         },
         calls: Vec::new(),
         bodies: BTreeMap::new(),
@@ -1283,6 +1290,7 @@ impl<'t> Collector<'t, '_> {
         let mut pending = Vec::new();
         for (called, tokens) in std::mem::take(&mut self.calls) {
             self.seed(tokens);
+            self.model.open |= called != "thread_local";
             pending.push(called);
         }
         let mut seen = BTreeSet::new();
@@ -1452,12 +1460,13 @@ impl<'t> Collector<'t, '_> {
         if self.call(file, node, &words, scope, None) {
             return;
         }
-        if let Some(name) = attrs.adds(&self.tools) {
+        if let Some((name, derive)) = attrs.adds(&self.tools) {
             if self.expanding {
                 self.model.attributes.push((file, node, name));
                 return;
             }
             self.seed(node);
+            self.model.open |= !derive;
         }
         let (kind, name) = header(&words);
         let module = self.model.normal(scope);
@@ -1725,12 +1734,13 @@ impl<'t> Collector<'t, '_> {
             if self.call(file, member, &words, at, Some((owner, space))) {
                 continue;
             }
-            if let Some(name) = attrs.adds(&self.tools) {
+            if let Some((name, _)) = attrs.adds(&self.tools) {
                 if self.expanding {
                     self.model.attributes.push((file, member, name));
                     continue;
                 }
                 self.seed(member);
+                self.model.open = true;
             }
             let (kind, ns, keyword) = if words.iter().any(|t| t.0 == "fn") {
                 (DefKind::AssocFn, Ns::Value, "fn")

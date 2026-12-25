@@ -663,7 +663,8 @@ pub const SKIP_BOXED: u32 = 1 << 10;
 pub(crate) const DARK: u32 = 1 << 11;
 /// An item of an `extern` block.
 pub(crate) const FOREIGN: u32 = 1 << 12;
-/// A macro that is not known can give the type or the trait more impls.
+/// A macro that is not known can give the type or the trait more impls. The crate of such a root module can have more
+/// traits and impls.
 pub(crate) const OPEN: u32 = 1 << 13;
 /// Two bits from here on hold the number of lifetime parameters, where 3 stands for each larger number.
 pub const LIFETIME: u32 = 1 << 14;

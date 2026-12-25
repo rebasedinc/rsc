@@ -1,6 +1,6 @@
 //! A physical range can contribute zero, one or several diagnostics after macro expansion.
 
-use super::{source_finding, spelling, structure};
+use super::{source_finding, spelling, structure, with_checked};
 use rsc_lint::{
     Level::{Allow, Deny, Warn},
     clippy::{
@@ -340,7 +340,6 @@ fn generated_imports() {
 /// Ambiguous expansion input and the 2015 edition must not reuse the permission for the same bytes.
 #[test]
 fn checked_import_deletions() {
-    use rsc_lint::clippy::import_deletions;
     let text = "#![allow(unused_imports)]\nmod a { use core; pub use self::core::fmt; }\n\
         mod b { use std; fn f() { use self::std::fmt; } }\n\
         mod c { use /* reason */ std; }\nmod d { pub(crate) use core; }\n\
@@ -348,7 +347,20 @@ fn checked_import_deletions() {
     let start = text.find("pub(crate)").unwrap();
     let end = start + "pub(crate) use core;".len();
     let span = (start, end, end);
-    let removals = |src: &str, edition| import_deletions(&parse(src.as_bytes(), edition));
+    let removals = |src: &str, edition| {
+        let mut proved = BTreeSet::new();
+        with_checked(
+            src,
+            edition,
+            |rule| rule == "clippy::single_component_path_imports",
+            |hit| {
+                let (span, sure) = (hit.range.clone(), hit.proved);
+                let edits = hit.edits().into_iter().filter(|_| sure);
+                proved.extend(edits.map(|(edit, _, _)| (span.start, span.end, edit.end)));
+            },
+        );
+        proved
+    };
     assert_eq!(removals(text, Edition::E2024), BTreeSet::from([span]));
     assert_eq!(removals(text, Edition::E2015), BTreeSet::new());
     for (src, range) in [

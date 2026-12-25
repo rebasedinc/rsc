@@ -277,7 +277,7 @@ fn read(files: &[(&str, &'static str)]) -> Crate<'static> {
 /// core-foundation, euclid, fs_extra, proptest, secp256k1, 6 findings).
 #[test]
 fn single_imports_in_public_modules() {
-    use rsc_lint::clippy::{SINGLE_COMPONENT_PATH_IMPORTS, SourceChecks, verified::Exports};
+    use rsc_lint::clippy::{SourceChecks, verified::Exports};
     let lib = "pub mod a;\npub(crate) mod b;\npub mod c {\n    mod d;\n}\n";
     let used = "use std;\n";
     let facts = read(&[("lib.rs", lib), ("a.rs", used), ("b.rs", used), ("c/d.rs", used)]);
@@ -285,7 +285,7 @@ fn single_imports_in_public_modules() {
     for (file, (path, tree)) in facts.files().enumerate() {
         let mut checks = SourceChecks::default()
             .exports(Exports::new(&facts, file))
-            .select(|rule| rule == SINGLE_COMPONENT_PATH_IMPORTS);
+            .select(|rule| rule == "clippy::single_component_path_imports");
         for node in tree.root().descendants() {
             checks.visit(node, |_, _| true, |_| found.push(path));
         }

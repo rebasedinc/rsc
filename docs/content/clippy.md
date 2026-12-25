@@ -15,7 +15,7 @@ A missing required fact leaves the comparison incomplete. Count these cases sepa
 ## Check a crate
 
 [`verified::check_crate`](../../crates/rsc-lint/src/clippy/source/verified/package.rs) checks one crate as the
-driver does in one build without tests. A host calls it once for each crate.
+driver does in one build. A host calls it once for each build of a crate.
 
 1. Read the crate with [`rsc_resolve::expand::Expanded::read`](parser.md#resolve-names-and-trace-macro-expansions). Supply the edition, the external crates and the host `cfg`.
    `written()` gives the files as the source writes them. `facts()` gives the crate after the expansion of its macros.
@@ -27,7 +27,7 @@ The check runs each group, `SourceChecks`, `AttributeChecks` and `types::Limits`
 It also gives the rustc lint [`unreachable_pub`](#unreachable-public-items).
 The attributes of the crate root, of each `mod` item above a file and of the file then decide each level.
 An attribute names a Clippy rule, a rustc lint, or a group of either, such as `clippy::style`, `unused` or `warnings`.
-After expansion, the check skips inactive code and `#[test]` functions.
+After expansion, the check skips inactive code. A `#[test]` function is active when the host `cfg` sets `test`.
 Rules that run before expansion, such as `non_minimal_cfg`, can report removed code.
 `question_mark` reads the level of `question_mark_used` for the whole file. Another such pair of rules reads the level at the finding.
 `#[clippy::msrv]` sets the minimum version for its item. A rule stays silent where that version lacks its proposal.
@@ -209,13 +209,10 @@ Keep the note about the possible change in meaning when removing `::{self}`.
 A deletion can break a public reexport, remove a comment or leave an attribute on the next item.
 Compare the warning even when the edit needs review.
 
-1. Use `import_deletions` only for a complete, validated crate in one file.
-2. Match the rule, action, file digest and primary range against the compiler proposal.
-3. Require one empty replacement at the verified start and edit end. Verify each required compilation before a write.
-   Only an import that fills a line also removes its LF or CRLF. The warning ends at the semicolon.
-
-The check withholds permission for expansions, external modules, unresolved attributes and ambiguous paths.
+`check_crate` gives a [proof](#proved-edits) only for a crate of one file whose text shows each path.
+A macro, a condition, an external module or a path such as `crate::core`, `super::core` or `name::*` gives none.
 Other valid deletions in those files can also require review.
+Only an import that fills a line also removes its LF or CRLF. The warning ends at the semicolon.
 
 ## Compare verified item occurrences
 
@@ -256,7 +253,7 @@ The comparison writes nothing and leaves the project verdict with Clippy.
 ## Proved edits
 
 The driver marks a proposal as machine applicable even where it changes the behavior. `SourceMatch::proved` is true only where the new code keeps it.
-A proved edit calls only methods of the library. It removes no panic and no comment, and it does not move a destructor.
+A proved edit calls only methods of the library, or it deletes an import. It removes no panic and no comment, and it does not move a destructor.
 Before a host writes a proposal of the driver, compare its rule, ranges and text with a proved finding on the same revision. Review each other proposal.
 
 | Rule under `clippy::` | Proved edit | Case for a review |
@@ -268,12 +265,18 @@ Before a host writes a proposal of the driver, compare its rule, ranges and text
 | `iter_nth`, `bytes_nth` | `s.iter().nth(i)` gives `s.get(i)`. | `s.bytes().nth(i).unwrap()` gives `s.as_bytes()[i]`, which has another panic message. |
 | `iter_nth_zero`, `iter_skip_next` | `s.iter().skip(i).next()` gives `s.iter().nth(i)`. | The iterator is a binding. It can have an own `nth`, and its destructor then runs later. |
 | `filter_next` | `s.iter().filter(f).next()` gives `s.iter().find(f)`. | `f` is no closure in the call, or it moves its captures. They can then live longer. |
+| `single_component_path_imports` | `use core;` is deleted. | The crate has more files, or a macro or a condition can add a path to the import. |
+
+A trait can give another `first` to `Vec<T>`, and the new code still compiles. The proof thus reads each trait in scope and each impl.
+It fails after a macro without facts, an undecided condition, a missing module or an import from a crate without a record.
+A call on `&[T]` or `&str` needs none of this, because the own methods of the receiver win over each trait.
+The proof assumes that a derive adds impls only for its own type, and that a macro statement adds no trait to its block.
 
 The proof takes the length from an array type or from `if s.is_empty() { return None; }` at the start of the function.
 The second form proves one element of a binding that no later code can change.
 For `s[1..].iter_mut().next()`, the driver proposes `s.get(1)`, which does not compile. `SourceMatch::correction` holds the proved text `s.get_mut(1)`.
 Both `iter_skip_next` and `iter_skip_zero` report `skip(0).next()`. Their edits overlap, so apply one of them.
-The [control](../../crates/rsc-lint/tests/clippy.rs) is `proved_edits`.
+The [controls](../../crates/rsc-lint/tests/clippy.rs) are `proved_edits` and `unread_parts_prove_no_edit`.
 
 ## Function signatures
 

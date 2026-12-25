@@ -10,7 +10,7 @@ pub mod verified;
 
 pub use attributes::AttributeChecks;
 pub use expansion::{ItemError, ItemMatch, ItemOrigin, SourceItem};
-pub use items::{SINGLE_COMPONENT_PATH_IMPORTS, import_deletions};
+use items::{SINGLE_COMPONENT_PATH_IMPORTS, direct_imports};
 
 use std::{borrow::Cow, ops::Range};
 
@@ -50,8 +50,8 @@ pub struct SourceMatch<'a> {
     pub advice: Option<(&'static str, Cow<'static, str>)>,
     /// A related range. A second primary range has an empty label.
     pub related: Option<(Range<usize>, Cow<'static, str>)>,
-    /// Whether the edit is known to keep the behavior: it calls only methods of the library, and it removes no panic and
-    /// no comment. Only the rules on elements and iterators prove it.
+    /// Whether the edit is known to keep the behavior: it calls only methods of the library or deletes an import that no
+    /// path uses, and it removes no panic and no comment. Only the rules on elements, iterators and imports prove it.
     pub proved: bool,
     /// The proved text of an edit whose driver proposal does not compile.
     pub correction: Option<String>,
@@ -402,7 +402,7 @@ impl SourceChecks {
                     });
                 }
             }
-            N::File if run.singles => self.items.index_imports(node, false),
+            N::File if run.singles => self.items.index_imports(node),
             N::Item
                 if run.visibility
                     || run.fields

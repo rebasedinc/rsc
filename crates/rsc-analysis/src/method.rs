@@ -272,8 +272,9 @@ impl World<'_> {
         }
     }
 
-    /// The traits in scope, for each scope one time. An impl of a trait has that trait in scope.
-    pub(crate) fn in_scope(&mut self, at: At) -> Rc<[D]> {
+    /// The traits in scope, for each scope one time, and whether another trait or impl can exist. An impl of a trait has
+    /// that trait in scope.
+    pub(crate) fn in_scope(&mut self, at: At) -> (Rc<[D]>, bool) {
         let scope = self
             .src
             .krate
@@ -297,8 +298,15 @@ impl World<'_> {
         {
             list.insert(i, own);
         }
-        let list: Rc<[D]> = list.into();
-        self.scopes.insert(key, list.clone());
-        list
+        let known = (list.into(), self.open(at));
+        self.scopes.entry(key).or_insert(known).clone()
+    }
+
+    /// Whether a trait of a crate that can have more impls than its record has a method with this name.
+    pub(crate) fn doubted(&self, traits: &[D], name: S) -> bool {
+        let methods = self.in_traits(traits, name);
+        methods
+            .iter()
+            .any(|(item, _)| self.cx.s.flag(self.cx.s.krate(*item).0, OPEN))
     }
 }

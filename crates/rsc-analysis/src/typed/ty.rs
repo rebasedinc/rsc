@@ -196,7 +196,8 @@ pub struct Selection {
     pub kind: SelfKind,
     /// The method is no method of a trait.
     pub inherent: bool,
-    /// The library alone has the method. No `Deref` of another crate runs before it.
+    /// The library alone has the method. No `Deref` of another crate runs before it, and no trait that is not known can
+    /// win over it.
     pub library: bool,
     /// The type of the result.
     pub result: Ty,

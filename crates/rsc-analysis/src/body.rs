@@ -276,7 +276,7 @@ impl<'a> Body<'_, 'a> {
         let (body, value) = it.map_or((NONE, NONE), |it| (it.body, it.value));
         self.w.cx.clear();
         self.w.enter(site.d);
-        self.traits = self.w.in_scope(self.at);
+        self.traits = self.w.in_scope(self.at).0;
         self.lengths(&it.map_or([NONE; 2], |it| [it.ty, it.of]));
         let ty = self.w.cx.s.def(site.d).ty;
         match kind {
@@ -1697,7 +1697,7 @@ impl<'a> Body<'_, 'a> {
         let (base, at, traits) = (self.locals.len(), self.at, self.traits.clone());
         if let Some(start) = self.w.src.scope(at, kids) {
             self.at.start = start;
-            self.traits = self.w.in_scope(self.at);
+            self.traits = self.w.in_scope(self.at).0;
         }
         let mut m = Merge::new(self.target(want));
         let (mut done, doubt) = (false, mem::replace(&mut self.doubt, false));

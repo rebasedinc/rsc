@@ -178,6 +178,8 @@ pub struct Crate<'s> {
     /// The crate behind each name that a path can start with in every module. `self` is this crate.
     crates: BTreeMap<String, String>,
     partial: Option<&'static str>,
+    /// A macro that is not known can add any item.
+    open: bool,
     /// The size of a pointer of the target in bytes, from `target_pointer_width`.
     pointer: Option<u64>,
     /// The unstable features that the crate root enables.
@@ -339,7 +341,7 @@ impl<'s> Crate<'s> {
             .into_iter()
             .map(|(path, tree)| (path, open(tree)))
             .collect();
-        let (parents, items, modules, incomplete, (features, library, crates), (names, resolving, opened)) = {
+        let (parents, items, modules, (incomplete, open), (features, library, crates), (names, resolving, opened)) = {
             let mut model = loaded.model(input, false, view);
             let (lower, done) = levels::compute(&model, false);
             let (upper, bounded) = levels::compute(&model, true);
@@ -394,7 +396,14 @@ impl<'s> Crate<'s> {
             let library = model.library.filter(|_| model.partial != Some("cfg"));
             let features = model.features.iter().map(|f| (*f).to_owned()).collect();
             let root = (features, library, model.crates());
-            (parents, items, modules, model.partial, root, model.tables())
+            (
+                parents,
+                items,
+                modules,
+                (model.partial, model.open),
+                root,
+                model.tables(),
+            )
         };
         let Loaded {
             files,
@@ -419,6 +428,7 @@ impl<'s> Crate<'s> {
             opened,
             crates,
             partial: partial.or(incomplete),
+            open,
             pointer: [("64", 8), ("32", 4), ("16", 2)].into_iter().find_map(|(bits, bytes)| {
                 (input.cfg)("target_pointer_width", Some(bits))
                     .filter(|on| *on)
@@ -626,6 +636,13 @@ impl<'s> Crate<'s> {
     /// The reason that the facts are partial. A partial result proves reachability only.
     pub fn partial(&self) -> Option<&'static str> {
         self.partial
+    }
+
+    /// Whether the crate can have a trait or an impl that the facts lack: a part is missing or the host cannot decide it,
+    /// or a macro that is not known adds items. A derive adds impls of its own type alone.
+    #[must_use]
+    pub fn open(&self) -> bool {
+        self.open || self.partial.is_some_and(|reason| reason != "expansion")
     }
 
     /// Whether the code at `range` of file `file` is active in the configuration of the host: `Some(false)` inside code

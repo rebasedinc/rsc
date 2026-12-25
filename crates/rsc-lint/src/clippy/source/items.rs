@@ -3,7 +3,7 @@
 mod imports;
 mod signatures;
 
-pub use imports::{SINGLE_COMPONENT_PATH_IMPORTS, import_deletions};
+pub(super) use imports::{SINGLE_COMPONENT_PATH_IMPORTS, direct_imports};
 pub(super) use signatures::{INLINE_BOUNDS, RECEIVER, SPLIT_BOUNDS};
 
 use std::{collections::BTreeMap, ops::Range, path::MAIN_SEPARATOR};

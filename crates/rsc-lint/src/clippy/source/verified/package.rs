@@ -8,7 +8,11 @@ use super::{minimum::Scopes, *};
 use crate::{
     CheckError,
     catalog::clippy,
-    clippy::{AttributeChecks, SourceChecks, types},
+    clippy::{
+        AttributeChecks, SourceChecks,
+        source::{SINGLE_COMPONENT_PATH_IMPORTS, direct_imports},
+        types,
+    },
 };
 
 /// The settings of the package around one crate. The host reads them, and the check reads no file.
@@ -87,10 +91,11 @@ fn in_tests(root: Node<'_>, at: usize) -> bool {
         .any(|n| matches!(n.kind(), N::File | N::Item | N::Statement | N::Block) && n.range().contains(&at) && test(n))
 }
 
-/// Check each module file of a crate in a build without tests, with its types. `level` gives the level of a rule before
+/// Check each module file of a crate in one build, with its types. `level` gives the level of a rule before
 /// source attributes: from the `[lints]` table of Cargo, the command line or the default of the pinned driver.
 /// Apply the attributes of the crate root, of each `mod` item above a file and of the file. Drop each finding in code
-/// that the host `cfg` removes or in a `#[test]` function. Each result holds the index of its file in `facts`.
+/// that the host `cfg` removes, such as a `#[test]` function without `test`. Each result holds the index of its file in
+/// `facts`.
 /// `code` is the same crate with the output of its macros, and `store` holds the records of the other crates.
 /// A file with a syntax error or an unreadable policy gives its error and no finding. Syntax that only needs a nightly
 /// feature is no error: the compiler checks the feature, as for the driver.
@@ -215,14 +220,10 @@ pub fn check_crate<'f>(
                 inherit(file, e).is_none_or(|l| l != Level::Allow) || e.selectors().any(|s| named.contains(s))
             })
         };
-        // The driver lints after `cfg` removes code, and the build has no tests. An item without facts is removed.
+        // The driver lints after `cfg` removes code. An item without facts is removed.
         // A macro call, a `macro_rules!` and an extern block have no facts of their own.
         let dead: Vec<Span> = nodes(root, N::Item)
             .filter(|n| facts.item(file, *n).is_none() && !word(*n, "!") && !(word(*n, "extern") && word(*n, "{")))
-            .chain(
-                root.descendants()
-                    .filter(|n| n.child_nodes().any(|a| a.kind() == N::Attribute && src(a) == "#[test]")),
-            )
             .map(|n| n.range())
             .collect();
         let mut emit = |site: usize, since: u32, definition: Option<(usize, usize)>, hit: SourceMatch<'f>| {
@@ -358,7 +359,11 @@ pub fn check_crate<'f>(
             emit(hit.range.start, 0, None, hit);
         }
         for &minor in &minors {
-            let mut own = |hit: SourceMatch<'f>| {
+            let mut own = |mut hit: SourceMatch<'f>| {
+                hit.proved |= hit.rule == SINGLE_COMPONENT_PATH_IMPORTS
+                    && facts.files().nth(1).is_none()
+                    && matches!(hit.change, Change::Remove(_))
+                    && direct_imports(tree);
                 if counts(minor, &hit) {
                     emit(hit.site, 0, None, hit);
                 }

@@ -1,32 +1,37 @@
 //! A private single-component import can supply another import in the same module, in either order.
 
-use super::{Change, Items, N, Passes, Range, SourceMatch, SyntaxNode, header, trivia};
+use super::{Change, Element, Items, N, Passes, Range, SourceMatch, SyntaxNode, header, trivia};
 use rsc_syntax::{Edition, SyntaxTree};
 use std::collections::BTreeSet;
 
 /// The rule for an unnecessary import of a single path component.
-pub const SINGLE_COMPONENT_PATH_IMPORTS: &str = "clippy::single_component_path_imports";
+pub(in super::super) const SINGLE_COMPONENT_PATH_IMPORTS: &str = "clippy::single_component_path_imports";
 
-/// Return candidate deletions for one complete, compiler-validated crate without external module inputs.
-/// The host must match the action, source digest, rule, primary span and exact empty replacement before use.
-/// Exclude ambiguous directives, references through other modules and deletions that can discard comments.
-/// Each entry gives the shared start, primary end and edit end in original file bytes.
-pub fn import_deletions(tree: &SyntaxTree<'_>) -> BTreeSet<(usize, usize, usize)> {
-    let mut items = Items::default();
-    if tree.diagnostics().is_empty() {
-        items.index_imports(tree.root(), true);
-    }
-    items
-        .singles
-        .into_iter()
-        .filter_map(|(start, ranges)| {
-            let [(range, false)] = ranges.as_slice() else {
-                return None;
-            };
-            (range.start == start && !tree.source()[range.clone()].contains(&b'/'))
-                .then(|| (start, range.end, removal_end(tree.source(), range)))
+/// Whether the text of a crate of one file shows each path that can use an import. A macro, a condition or another file
+/// can add a path. A path from the root, from a parent or to all names of a module can use an import without its name.
+pub(in super::super) fn direct_imports(tree: &SyntaxTree<'_>) -> bool {
+    let indirect = |node: SyntaxNode<'_>| {
+        node.children().any(|part| match part {
+            Element::Token(_, r) => matches!(&node.source()[r], b"crate" | b"super" | b"*"),
+            Element::Node(_) => false,
         })
-        .collect()
+    };
+    let mut nodes = tree.root().descendants_pruned(|kind| kind == N::Attribute);
+    tree.diagnostics().is_empty()
+        && nodes.all(|node| match node.kind() {
+            N::Attribute => matches!(
+                node.child_nodes().find(|n| n.kind() == N::Path).map(SyntaxNode::text),
+                Some(b"allow" | b"warn" | b"deny" | b"forbid" | b"expect" | b"doc")
+            ),
+            N::TokenTree | N::Error => false,
+            N::Path => !indirect(node),
+            N::Item => match &node.source()[header(node).1] {
+                b"use" => !indirect(node),
+                b"mod" => !node.text().ends_with(b";"),
+                _ => true,
+            },
+            _ => true,
+        })
 }
 
 // Only an import that fills a line takes its line ending. The diagnostic ends at the semicolon.
@@ -118,7 +123,7 @@ fn module<'a>(owner: SyntaxNode<'a>, mut save_candidate: impl FnMut(&'a [u8], us
 }
 
 impl Items {
-    pub(in super::super) fn index_imports(&mut self, file: SyntaxNode<'_>, checking_edit: bool) {
+    pub(in super::super) fn index_imports(&mut self, file: SyntaxNode<'_>) {
         if file.edition() == Edition::E2015 || self.public {
             return;
         }
@@ -136,22 +141,6 @@ impl Items {
             let scope = modules.last().copied().unwrap_or_default();
             let item = (node.kind() == N::Item).then(|| header(node));
             let word = item.as_ref().map(|(_, keyword)| &bytes[keyword.clone()]);
-            if checking_edit {
-                match node.kind() {
-                    N::Attribute => {
-                        let path = node.child_nodes().find(|n| n.kind() == N::Path).map(|n| n.text());
-                        if !matches!(
-                            path,
-                            Some(b"allow" | b"warn" | b"deny" | b"forbid" | b"expect" | b"doc")
-                        ) {
-                            return;
-                        }
-                    }
-                    N::TokenTree | N::Error => return,
-                    N::Item if word == Some(b"mod") && node.text().ends_with(b";") => return,
-                    _ => {}
-                }
-            }
             match node.kind() {
                 N::File | N::Item if node.kind() == N::File || word == Some(b"mod") => {
                     modules.push(bounds.end);
@@ -180,13 +169,10 @@ impl Items {
                     // Only direct tokens can name the path. Attributes and visibility have their own nodes.
                     let mut local = false;
                     for element in node.children() {
-                        if let rsc_syntax::Element::Token(kind, r) = element
+                        if let Element::Token(kind, r) = element
                             && !trivia(kind)
                         {
                             let part = &bytes[r];
-                            if checking_edit && matches!(part, b"crate" | b"super" | b"*") {
-                                return;
-                            }
                             local |= matches!(part, b"self" | b"crate" | b"super");
                             if local {
                                 qualified.insert((scope, name(part)));

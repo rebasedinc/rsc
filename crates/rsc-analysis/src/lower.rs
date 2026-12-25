@@ -235,7 +235,7 @@ pub(crate) struct World<'a> {
     /// The clauses that give `T::Item` a meaning.
     pub(crate) scope: Rc<[T]>,
     /// The traits of each scope.
-    pub(crate) scopes: Map<u64, Rc<[D]>>,
+    pub(crate) scopes: Map<u64, (Rc<[D]>, bool)>,
 }
 
 impl<'a> World<'a> {
@@ -818,14 +818,20 @@ impl<'a> World<'a> {
     /// Give each module that another crate can name the names that it can use there.
     fn exports(&mut self) {
         let krate = self.src.krate;
-        let (mut queue, mut seen) = (vec![0], vec![0]);
+        let (mut queue, mut seen, mut open) = (vec![0], vec![0], krate.open());
         while let Some(module) = queue.pop() {
             let (mut items, mut globs) = (Vec::new(), Vec::new());
             for (name, named) in krate.exports(module) {
                 let mut found = [NO; 2];
                 match &named {
-                    Named::Foreign(path) if name == "*" => globs.push(self.cx.s.path(path, false)),
-                    Named::Foreign(path) => found = [false, true].map(|value| self.cx.s.path(path, value)),
+                    Named::Foreign(path) if name == "*" => {
+                        open |= self.lacks(path);
+                        globs.push(self.cx.s.path(path, false));
+                    }
+                    Named::Foreign(path) => {
+                        found = [false, true].map(|value| self.cx.s.path(path, value));
+                        open |= found == [NO; 2] && self.lacks(path);
+                    }
                     Named::Local(file, start) => {
                         found[0] = match krate.module_at(*file, *start) {
                             Some(m) => {
@@ -867,6 +873,7 @@ impl<'a> World<'a> {
                 self.cx.s.change(d).items = self.cx.s.add_list(items.as_flattened());
             }
         }
+        self.cx.s.change(self.first).flags |= if open { OPEN } else { 0 };
     }
 
     /// The record of the crate with a name.
@@ -925,6 +932,19 @@ impl<'a> World<'a> {
             }
         }
         primitive(first).map_or((Res::None, 0), |p| (Res::Type(Terms::prim(p)), 1))
+    }
+
+    /// Whether a crate is not known, or can have more items than its record.
+    fn lacks(&self, path: &str) -> bool {
+        let root = self.cx.s.path(path.split("::").next().unwrap_or(path), false);
+        root == NO || self.cx.s.flag(root, OPEN)
+    }
+
+    /// Whether a trait that is not known can be in scope at a place, or a trait can have an impl that is not known.
+    pub(crate) fn open(&self, at: At) -> bool {
+        let (krate, file, start) = (self.src.krate, at.file as usize, at.start as usize);
+        let unknown = |n: &Named| matches!(n, Named::Foreign(path) if self.definition(n) == NO && self.lacks(path));
+        krate.open() || krate.visible(file, start).any(unknown) || krate.globs(file, start).any(|g| self.lacks(g))
     }
 
     /// The traits that a method call can use.

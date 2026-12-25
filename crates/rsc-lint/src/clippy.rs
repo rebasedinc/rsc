@@ -24,8 +24,8 @@ pub use policy::{AttributeMatch, CrateLevel, CratePolicy, Decision, LevelLimit, 
 pub use precedence::{PrecedenceMatch, precedence};
 pub use raw::{NEEDLESS_RAW_STRINGS, RawStringMatch, raw_string};
 pub use source::{
-    AttributeChecks, ItemError, ItemMatch, ItemOrigin, SINGLE_COMPONENT_PATH_IMPORTS, SourceChecks, SourceItem,
-    SourceMatch, expressions, import_deletions, types, verified,
+    AttributeChecks, ItemError, ItemMatch, ItemOrigin, SourceChecks, SourceItem, SourceMatch, expressions, types,
+    verified,
 };
 
 use rsc_syntax::{NodeKind as N, SyntaxNode};

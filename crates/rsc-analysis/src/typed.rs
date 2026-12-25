@@ -645,7 +645,7 @@ impl<'a> Typed<'a> {
     fn select(&self, receiver: &Ty, name: &str) -> Option<(D, usize, Selection)> {
         let mut w = self.world();
         let of = self.types.term(&mut w, receiver, self.at.d);
-        let (name, traits) = (w.cx.s.names.find(name)?, w.in_scope(self.at));
+        let (name, (traits, open)) = (w.cx.s.names.find(name)?, w.in_scope(self.at));
         let pick = w.method(self.at, of, name, &traits)?;
         let def = *w.cx.s.def(pick.item);
         let up = *w.cx.s.def(def.parent);
@@ -692,8 +692,13 @@ impl<'a> Typed<'a> {
             }
         }
         let inherent = up.kind == Kind::Impl && up.of == NO;
+        // An own method of the receiver itself wins over each trait.
+        let first = at == 0 && pick.this == steps[0];
+        let certain = inherent && (first || !open && !w.doubted(&traits, name));
         let terms = &w.cx.s.t;
-        let library = inherent
+        // The first record is that of the standard library.
+        let library = certain
+            && w.cx.s.krate(pick.item).0 == 0
             && steps.iter().all(|t| match terms.kind(*t) {
                 K::Adt => self.types.standard.contains_key(&terms.def(*t)),
                 kind => matches!(kind, K::Ref | K::Slice | K::Array | K::Prim),
