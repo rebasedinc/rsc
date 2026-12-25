@@ -138,7 +138,8 @@ pub enum K {
     Continue,
     /// Arguments, when `PARSED` is set. `a`: the open delimiter. `b`: the end of the path. With `REST` the call is
     /// `vec![x; n]`, with `ITEMS` each argument is an item. With `LAZY` the children are `FieldDef`, with `SELECT`
-    /// `SelectArm`.
+    /// `SelectArm`. In a tree of [`SyntaxTree::open`], a standard macro has the arguments that it declares, such as
+    /// `[value, ArgPat, ArgWord, condition]` for `matches!(value, pattern if condition)`.
     Mac,
     /// An argument of a macro call that is a type: `[type]`.
     ArgType,
@@ -510,7 +511,7 @@ fn lit_class(kind: Option<Kind>) -> u32 {
 }
 
 impl<'a> Ast<'a> {
-    /// The tree of a file. Nothing when more than 256 expressions and types nest.
+    /// The tree of a file, also after [`SyntaxTree::open`]. Nothing when more than 256 expressions and types nest.
     #[must_use]
     pub fn new(tree: &'a SyntaxTree<'a>) -> Option<Self> {
         let mut ast = Self {
@@ -1193,14 +1194,19 @@ impl<'a> Ast<'a> {
         (id, hi)
     }
 
+    /// A path that is one name.
+    fn name(&mut self, lo: u32, hi: u32) -> Id {
+        let seg = self.push(K::Seg, (lo, hi), &[], lo, hi, 0);
+        self.push(K::Path, (lo, hi), &[seg], NONE, 0, 0)
+    }
+
     /// Lower one path.
     fn path(&mut self, n: N<'_>) -> Id {
         let (lo, hi) = n.span();
         let els = self.els(n);
         // Most paths are one name.
         if let [El::T(_, a, b)] = els[..] {
-            let seg = self.push(K::Seg, (a, b), &[], a, b, 0);
-            return self.push(K::Path, (lo, hi), &[seg], NONE, 0, 0);
+            return self.name(a, b);
         }
         let mut segs = Kids::new();
         let mut flags = 0;

@@ -1,6 +1,10 @@
 //! The input of macro calls: expressions, types, patterns, items, and the elements of two known macros.
+//!
+//! An open group ([`crate::SyntaxTree::open`]) holds the arguments that its standard macro declares. Rustfmt does not
+//! know them. It reads the pattern of `matches!` as an expression, and it reads no guard and no `std::vec![x; n]`. So
+//! the input of each other group is what rustfmt reads.
 
-use super::{Ast, El, ITEMS, Id, K, Kids, LAZY, N, NONE, PARSED, REST, SELECT};
+use super::{Ast, El, ITEMS, Id, K, Kids, LAZY, N, NONE, PARSED, REST, SELECT, lit_class};
 use crate::stream::Fragment;
 use crate::{Element, Fragments, Kind, NodeKind, SyntaxNode};
 
@@ -110,7 +114,11 @@ impl<'a> Ast<'a> {
             }
         }
         let is_vec = name == b"vec";
-        if flags == 0 && (self.src[open as usize] != b'{' || is_vec) {
+        let is_part = |c: SyntaxNode<'_>| !matches!(c.kind(), NodeKind::TokenTree | NodeKind::Error);
+        if group.node.child_nodes().any(is_part) {
+            let els = self.els(group);
+            flags = PARSED | self.arguments(&els[1..els.len() - 1], &mut kids);
+        } else if flags == 0 && (self.src[open as usize] != b'{' || is_vec) {
             let read = group.node.parse_fragments(|p| arguments(p, is_vec));
             if let Some(tree) = read.filter(|t| !free_dollar(t.root())) {
                 let els = self.els(N {
@@ -127,27 +135,36 @@ impl<'a> Ast<'a> {
         let mut flags = 0;
         let mut i = 0;
         while let Some(e) = els.get(i) {
-            let (kind, inner) = match e {
-                El::T(Kind::Punct(b','), ..) => {
-                    i += 1;
-                    continue;
-                }
-                El::T(Kind::Punct(b';'), ..) => {
-                    // Only `vec!` can have `;` between its two arguments.
-                    flags = REST;
-                    i += 1;
-                    continue;
-                }
-                El::T(Kind::Keyword | Kind::Punct(b'_'), lo, hi) => {
-                    kids.push(self.push(K::ArgWord, (*lo, *hi), &[], 0, 0, 0));
-                    i += 1;
-                    continue;
-                }
-                El::N(n) if n.kind() == NodeKind::Type => (K::ArgType, self.ty(*n)),
-                El::N(n) if n.kind() == NodeKind::Pattern => (K::ArgPat, self.pat(*n)),
-                El::N(n) if n.kind() == NodeKind::Item => (K::ArgItem, self.item(*n)),
-                _ => {
+            let (kind, inner) = match *e {
+                El::N(n) if n.kind() == NodeKind::Type => (K::ArgType, self.ty(n)),
+                El::N(n) if n.kind() == NodeKind::Pattern => (K::ArgPat, self.pat(n)),
+                El::N(n) if n.kind() == NodeKind::Item => (K::ArgItem, self.item(n)),
+                El::N(_) => {
                     kids.push(self.unit(els, &mut i));
+                    continue;
+                }
+                El::T(kind, lo, hi) => {
+                    i += 1;
+                    let id = match kind {
+                        Kind::Punct(b',') => continue,
+                        // Only `vec!` can have `;` between its two arguments.
+                        Kind::Punct(b';') => {
+                            flags = REST;
+                            continue;
+                        }
+                        // The format string of an open group.
+                        Kind::Literal(_) => self.push(K::Lit, (lo, hi), &[], lit_class(Some(kind)), 0, 0),
+                        // `name = value` in an open group.
+                        Kind::Ident | Kind::RawIdent => {
+                            let name = self.name(lo, hi);
+                            let (a, b) = els.get(i).map_or((hi, hi), |eq| (eq.lo(), eq.hi()));
+                            i += 1;
+                            let value = self.unit(els, &mut i);
+                            self.push(K::Assign, (lo, self.get(value).hi), &[name, value], a, b, 0)
+                        }
+                        _ => self.push(K::ArgWord, (lo, hi), &[], 0, 0, 0),
+                    };
+                    kids.push(id);
                     continue;
                 }
             };

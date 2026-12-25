@@ -1,5 +1,6 @@
 //! Checks that every source byte has exactly one leaf owner after recovery.
 
+use rsc_syntax::ast::Ast;
 use rsc_syntax::{Edition, Element, parse};
 
 pub(crate) fn input(source: &[u8]) {
@@ -33,6 +34,10 @@ pub(crate) fn input(source: &[u8]) {
                 }
             }
             assert_eq!(offset, source.len());
+            // The typed tree reads each syntax tree, also with errors.
+            for n in Ast::new(&tree).iter().flat_map(|ast| &ast.nodes) {
+                assert!(n.lo <= n.hi && n.hi as usize <= source.len(), "{n:?}");
+            }
             for diag in tree.diagnostics() {
                 assert!(diag.range.start <= diag.range.end && diag.range.end <= source.len());
             }
