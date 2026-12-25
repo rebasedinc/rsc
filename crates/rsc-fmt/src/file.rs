@@ -221,7 +221,7 @@ impl<'a> Engine<'a> {
         let mut all: R = None;
         for group in uses.chunk_by(|a, b| a.group == b.group) {
             let list: Vec<_> = group.iter().map(|u| u.item).collect();
-            let t = self.write_list(&list, &group_format(shape))?;
+            let t = self.write_list(&list, &group_format(at))?;
             all = Some(match all {
                 Some(all) => self.buf.cat(&[P::T(all), P::S("\n"), P::N(indent), P::T(t)]),
                 None => t,

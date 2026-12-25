@@ -4,7 +4,7 @@
 //! The rules compare the widths of texts in many places. A part that is too wide therefore gets a stand-in with exactly
 //! the columns that it has there. The real text returns when the statement is complete.
 
-use crate::comments::{has_loose_end, trim_rows};
+use crate::comments::{code_rows, has_loose_end, trim_rows};
 use crate::engine::Rule;
 use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{Text, contains};
@@ -223,10 +223,10 @@ impl<'a> Engine<'a> {
             return Some(t);
         }
         let s = self.buf.get(t);
-        let count = self.code_rows(s).count();
+        let count = code_rows(s, self.ast.quoted_marks).count();
         let mut wide = Vec::new();
         let mut over = 0;
-        for (i, row) in self.code_rows(s).enumerate() {
+        for (i, row) in code_rows(s, self.ast.quoted_marks).enumerate() {
             let limit = match i {
                 0 => shape.width,
                 _ if i + 1 == count => self.cfg.max.min(shape.used_width() + shape.width),
@@ -259,8 +259,8 @@ impl<'a> Engine<'a> {
     pub(crate) fn clip_rows_to(&mut self, t: Text, last: usize) -> Text {
         let s = self.buf.get(t);
         let mut wide = Vec::new();
-        let count = self.code_rows(s).count();
-        for (i, row) in self.code_rows(s).enumerate().skip(1) {
+        let count = code_rows(s, self.ast.quoted_marks).count();
+        for (i, row) in code_rows(s, self.ast.quoted_marks).enumerate().skip(1) {
             let limit = if i + 1 == count { last } else { self.cfg.max };
             if self.buf.row_columns(row) > limit {
                 wide.push((row.as_ptr() as usize - s.as_ptr() as usize, row.len(), limit));

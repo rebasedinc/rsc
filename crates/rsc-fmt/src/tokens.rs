@@ -1,5 +1,6 @@
 //! The tokens that a macro reads. A layout can change only the space between them.
 
+use crate::strings::{has_rows, joined};
 use crate::text::Text;
 use crate::{Engine, R};
 use alloc::vec::Vec;
@@ -31,6 +32,11 @@ pub(crate) fn words(s: &[u8], edition: Edition) -> impl Iterator<Item = (Kind, R
         .map(|t| (t.kind, t.range))
 }
 
+/// Is `new` the token `old`, or the same string with other rows?
+fn is_same(old: &[u8], new: &[u8]) -> bool {
+    old == new || old[0] == b'"' && !has_rows(old) && joined(old) == joined(new)
+}
+
 /// Compare the tokens, and which punctuation marks touch.
 ///
 /// A list layout adds or removes a comma at its end, a jump gets a semicolon, and an operator gets spaces. Give these
@@ -52,7 +58,7 @@ pub(crate) fn compare(source: &[u8], layout: &[u8], edition: Edition) -> Tokens 
             copied = q.end;
         }
         let text = &source[r.clone()];
-        let at = if let Some((_, q)) = new.next_if(|(k, q)| *k == kind && &layout[q.clone()] == text) {
+        let at = if let Some((_, q)) = new.next_if(|(k, q)| *k == kind && is_same(text, &layout[q.clone()])) {
             q
         } else if kind == Kind::Punct(b',') && new_end > 0 && copied <= new_end {
             out.extend_from_slice(&layout[copied..new_end]);

@@ -77,6 +77,11 @@ pub(crate) fn input(source: &[u8]) {
                 overflow_delimited_expr: mix / 179 % 2 == 0,
                 condense_wildcard_suffixes: mix / 181 % 2 == 0,
                 reorder_impl_items: mix / 191 % 2 == 0,
+                wrap_comments: mix / 193 % 2 == 0,
+                normalize_comments: mix / 197 % 2 == 0,
+                normalize_doc_attributes: mix / 199 % 2 == 0,
+                format_strings: mix / 223 % 2 == 0,
+                format_code_in_doc_comments: (mix / 211 % 2 == 0).then_some(width),
                 ..Options::new(style_edition)
             };
             for options in [Options::new(style_edition), setting] {

@@ -1,10 +1,13 @@
 //! Attributes: each one on its row, and the comments between them.
 
 use crate::blocks::{newlines, row};
+use crate::comments::rows;
+use crate::fill::fill;
 use crate::lists::{Format, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
-use crate::text::{P, Text};
+use crate::text::{P, Text, pos};
+use crate::tokens::words;
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::ast::{Attr, Id, K, NONE, PAREN, REST, Role};
@@ -44,13 +47,42 @@ impl<'a> Engine<'a> {
 
     /// `impl Rewrite for [ast::Attribute]`.
     pub(crate) fn attr_rows(&mut self, mut attrs: &[Attr], shape: Shape) -> R {
-        let indent = shape.indent;
+        let (ast, edition, indent) = (self.ast, self.edition, shape.indent);
         let mut out = Vec::new();
+        // All parts of the documentation are one text, also around `#[doc = include_str!(..)]`. A macro can read each row.
+        let is_part = |a: &&Attr| {
+            let text = ast.text(a.lo, a.hi);
+            let words = || Vec::from_iter(words(text, edition).map(|(_, at)| &text[at]));
+            a.role == Role::Doc || words().windows(2).any(|pair| matches!(pair, [b"doc", b"="]))
+        };
+        let fills = self.cfg.fills_comments(true) && !self.keeps_tokens() && !self.in_definition;
+        let (lo, hi) = attrs
+            .iter()
+            .filter(|a| fills && is_part(a))
+            .fold((u32::MAX, 0), |(lo, _), a| (lo.min(a.lo), a.hi));
         while let Some(&first) = attrs.first() {
             let is_doc = first.role == Role::Doc;
-            let (run, rest) = attrs.split_at(self.derives(attrs));
+            let filled = if fills && is_doc {
+                let text = ast.text(lo, hi);
+                fill(
+                    text,
+                    (first.lo - lo) as usize,
+                    true,
+                    shape.until(self.cfg.comment),
+                    self.cfg,
+                    &mut out,
+                )
+            } else {
+                None
+            };
+            let (run, rest) = attrs.split_at(match filled {
+                Some(end) => attrs.iter().take_while(|a| a.hi <= first.lo + pos(end)).count(),
+                None => self.derives(attrs),
+            });
             let a = run[run.len() - 1];
-            if is_doc {
+            if filled.is_some() {
+                // The text has its rows.
+            } else if is_doc {
                 let text = self.ast.text(a.lo, a.hi);
                 // A macro reads each byte of the documentation, also a space at the end of a row.
                 let kept = self.exact || text.starts_with(b"/*") || text.ends_with(b"  ");
@@ -66,7 +98,7 @@ impl<'a> Engine<'a> {
             let Some(next) = attrs.first() else { break };
             let next_doc = next.role == Role::Doc;
             let gap = self.ast.text(a.hi, next.lo);
-            let comment = self.missing_comment(a.hi, next.lo, shape.with_max_width(self.cfg.max));
+            let comment = rows(gap.trim_ascii(), true, shape.with_max_width(self.cfg.max), self.cfg);
             let first = gap.iter().position(|b| *b == b'/').unwrap_or(gap.len());
             if !comment.is_empty() {
                 if is_doc && newlines(&gap[..first]) > 1 {

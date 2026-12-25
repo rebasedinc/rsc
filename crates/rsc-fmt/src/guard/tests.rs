@@ -199,6 +199,23 @@ fn tree_comparison_accepts_only_spellings_without_effect() {
         ),
         ("/// a \nfn f() {}", "/// a\nfn f() {}"),
         ("/// a \nuse b;", "/// a\nuse b;"),
+        ("/// a b\n/// c\nfn f() {}", "///  a\n/// b c\nfn f() {}"),
+        ("//! a b\n\n//! c", "//! a\n//! b c"),
+        ("/** a\n  * b\n  */ use c;", "/// a b\nuse c;"),
+        (
+            "/**\n    a\n\n    ```\n      b\n    ```\n*/ fn f() {}",
+            "/// a\n///\n/// ```\n///   b\n/// ```\nfn f() {}",
+        ),
+        (
+            "///- a\n///```\n///  b\nfn f() {}",
+            "/// - a\n/// ```\n///   b\nfn f() {}",
+        ),
+        ("/// > a b\nfn f() {}", "/// > a\n/// > b\nfn f() {}"),
+        ("//! a\n/*!\nb\n*/", "//! a\n/*! b */"),
+        ("fn f() {} /* > a b */", "fn f() {} // > a\n// > b"),
+        ("const A: &str = \"a b\";", "const A: &str = \"a \\\n    b\";"),
+        ("#[a(\"b \\\n    c\")]\nuse d;", "#[a(\"b c\")]\nuse d;"),
+        ("fn f() { println!(\"a, b\") }", "fn f() { println!(\"a, \\\n    b\") }"),
         ("pub(in a /* c */) use b;", "pub(in a) use b; /* c */"),
         ("pub(in crate) fn f() {}", "pub(crate) fn f() {}"),
         ("pub(in self) use a;", "pub(self) use a;"),
@@ -238,6 +255,23 @@ fn tree_comparison_accepts_only_spellings_without_effect() {
         ),
         ("/// a  \nfn f() {}", "/// a\nfn f() {}"),
         ("/// a  \nuse b;", "/// a\nuse b;"),
+        ("/// a\n/// - b\nfn f() {}", "/// a - b\nfn f() {}"),
+        ("/// a\n///\n/// b\nuse c;", "/// a\n/// b\nuse c;"),
+        ("/// # a\n/// b\nfn f() {}", "/// # a b\nfn f() {}"),
+        ("/// > a\n/// b\n\nfn f() {}", "/// > a\n/// > b\n\nfn f() {}"),
+        ("/// a\n/// ---\nfn f() {}", "/// a ---\nfn f() {}"),
+        (
+            "/// ```\n/// a\n/// b\n/// ```\nfn f() {}",
+            "/// ```\n/// a b\n/// ```\nfn f() {}",
+        ),
+        (
+            "///```\n///a\n/// b\n///```\nfn f() {}",
+            "/// ```\n/// a\n/// b\n/// ```\nfn f() {}",
+        ),
+        ("/// a\n///\n///     b\nfn f() {}", "/// a\n///\n/// b\nfn f() {}"),
+        ("//! a\n/// b\nfn f() {}", "//! a b\nfn f() {}"),
+        ("const A: &str = \"a  b\";", "const A: &str = \"a \\\n     b\";"),
+        ("const A: &str = \"a\\nb\";", "const A: &str = \"a\\\\\n    nb\";"),
         ("pub(in crate) fn f() {}", "pub(self) fn f() {}"),
         ("pub(in crate) use a;", "pub use a;"),
         ("use a::b as c;", "use a::b;"),
@@ -383,6 +417,24 @@ fn arm_blocks_keep_the_macro_value_and_input() {
         assert!(changed.diagnostics().is_empty());
         assert!(!preserved(&flat, &changed, edition));
     }
+}
+
+/// A string on one row has the same value on more rows, because the compiler skips the blanks behind a `\` at the end of a
+/// row. A macro such as `indoc!` also reads the blanks in front of each row of a text, so a text keeps its rows.
+#[test]
+fn a_macro_input_keeps_the_value_and_the_rows_of_a_string() {
+    let same = |old: &str, new: &str| {
+        let [old, new] = [old, new].map(|text| format!("fn f() {{ a!(\"{text}\") }}"));
+        let [old, new] = [&old, &new].map(|source| parse(source.as_bytes(), Edition::E2024));
+        assert!(old.diagnostics().is_empty() && new.diagnostics().is_empty());
+        super::difference(&old, &new).is_none()
+    };
+    assert!(same("b c", "b \\\n    c"));
+    assert!(same("b\\n c", "b\\n \\\n    c"));
+    assert!(!same("b c", "b\\\n    c"));
+    assert!(!same("\n    b c", "\n    b \\\n  c"));
+    // The first `\` escapes the second one, so it joins no rows.
+    assert!(!same("\\\\\n    b c", "\\\\\n    b \\\n  c"));
 }
 
 /// Braces and a terminator around a lone jump must preserve the target and the returned value.

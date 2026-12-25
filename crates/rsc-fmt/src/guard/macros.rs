@@ -1,7 +1,8 @@
 //! Compares the token trees visible to macros in a layout and in its source.
 
-use super::tree::{self, joins, mark, trivia};
+use super::tree::{self, joins, mark, meaning, trivia};
 use crate::observable::Rebound;
+use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::iter::from_fn;
@@ -38,7 +39,7 @@ fn lost_group(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, rebound: Rebound)
         reader == next
             && (left == right
                 || match *reader {
-                    Reader::Exact => tokens(left, edition).eq(tokens(right, edition)),
+                    Reader::Exact => input(left, edition).eq(input(right, edition)),
                     Reader::Rust(name) => same_rust(name, left, right, edition, rebound),
                     Reader::Definition => same_definition(left, right, edition, rebound),
                     Reader::Select => same_branches(left, right, edition, rebound),
@@ -375,6 +376,16 @@ fn tokens(source: &[u8], edition: Edition) -> impl Iterator<Item = (Kind, &[u8],
                 .peek()
                 .is_some_and(|n| t.range.end == n.range.start && joins(n.kind));
         Some((t.kind, &source[t.range], joint))
+    })
+}
+
+/// The tokens that a macro reads. A string on one row has the same value on more rows, but a macro such as `indoc!` reads
+/// the rows of a text.
+fn input(source: &[u8], edition: Edition) -> impl Iterator<Item = (Kind, Cow<'_, [u8]>, bool)> {
+    tokens(source, edition).map(|(kind, text, joint)| {
+        let ends_line = |row: &&[u8]| row.iter().rev().take_while(|b| **b == b'\\').count() % 2 == 0;
+        let has_rows = text.split(|b| *b == b'\n').rev().skip(1).any(|row| ends_line(&row));
+        (kind, if has_rows { Cow::Borrowed(text) } else { meaning(text) }, joint)
     })
 }
 

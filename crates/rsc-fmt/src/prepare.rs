@@ -1,13 +1,16 @@
-//! The changes of a source that do not depend on the widths of its layout. The layout and its last check read the result.
-//! The input and the body of a macro have no such change.
+//! The changes of a source that do not depend on the place of a row in its layout. The layout and its last check read the
+//! result. The input and the body of a macro have no such change.
 
 use crate::blocks::newlines;
-use crate::{Options, guard};
+use crate::defs::code_block;
+use crate::text::first_line;
+use crate::{Cfg, NewlineStyle, Options, guard, layout};
 use alloc::vec::Vec;
 use core::iter::repeat_n;
 use core::mem::replace;
-use rsc_syntax::ast::{Ast, Form, Id, K, NONE, Role, pos};
-use rsc_syntax::{Edition, SyntaxTree, parse};
+use core::str::from_utf8;
+use rsc_syntax::ast::{Ast, Attr, Form, Id, K, NONE, REST, Role, pos};
+use rsc_syntax::{Edition, Literal, SyntaxTree, parse};
 
 /// The most turns. A turn leaves a change inside another one to the next turn. Only an item in a function of an
 /// implementation needs more than two.
@@ -19,7 +22,11 @@ type Edit = ((u32, u32), Vec<u8>);
 /// The source with the changes that `options` ask for, or nothing when it has them all.
 pub(crate) fn prepared(tree: &SyntaxTree<'_>, options: Options) -> Option<Vec<u8>> {
     let mut last: Option<Vec<u8>> = None;
-    if options.reorder_impl_items || options.condense_wildcard_suffixes {
+    if options.reorder_impl_items
+        || options.condense_wildcard_suffixes
+        || options.normalize_doc_attributes
+        || options.format_code_in_doc_comments.is_some()
+    {
         for _ in 0..MOST_TURNS {
             let next = match &last {
                 None => turn(tree, options),
@@ -35,16 +42,28 @@ pub(crate) fn prepared(tree: &SyntaxTree<'_>, options: Options) -> Option<Vec<u8
 fn turn(tree: &SyntaxTree<'_>, options: Options) -> Option<Vec<u8>> {
     let ast = Ast::new(tree)?;
     let mut edits: Vec<Edit> = Vec::new();
-    let mut end = u32::MAX;
+    let (mut end, mut doc_end) = (u32::MAX, u32::MAX);
     for id in (0..pos(ast.nodes.len())).rev() {
-        let n = ast.get(id);
+        let (n, attrs) = (ast.get(id), ast.attrs(id));
         // The parts of a node stand in front of it in this list.
         if n.lo >= end {
             continue;
         }
-        if n.kind == K::Mac || ast.attrs(id).iter().any(|a| a.role == Role::Skip) {
+        let has = |role| attrs.iter().any(|a| a.role == role);
+        if n.kind == K::Mac || has(Role::Skip) {
             end = n.lo;
             continue;
+        }
+        if has(Role::SkipAttributes) {
+            doc_end = n.lo;
+        }
+        if options.normalize_doc_attributes && n.lo < doc_end {
+            edits.extend(attrs.iter().filter_map(|a| doc_comment(&ast, a)));
+        }
+        if options.format_code_in_doc_comments.is_some() {
+            for rows in attrs.chunk_by(|above, a| is_next(&ast, above, a)) {
+                code_in(&ast, rows, options, tree.edition(), &mut edits);
+            }
         }
         edits.extend(match n.kind {
             K::StItem if options.reorder_impl_items && ast.item_of(id).form == Form::Impl => {
@@ -69,6 +88,114 @@ fn turn(tree: &SyntaxTree<'_>, options: Options) -> Option<Vec<u8>> {
     }
     out.extend_from_slice(&ast.src[last as usize..]);
     Some(out)
+}
+
+/// `normalize_doc_attributes`: `#[doc = " a"]` as documentation comments. It stays when a row would have another meaning.
+fn doc_comment(ast: &Ast<'_>, a: &Attr) -> Option<Edit> {
+    if a.meta == NONE || a.is_unsafe || ast.has_comment(a.lo, a.hi) {
+        return None;
+    }
+    let meta = ast.get(a.meta);
+    if meta.flags & REST == 0 || ast.text(meta.a, meta.b) != b"doc" {
+        return None;
+    }
+    let value = ast.get(ast.kid(a.meta, 0));
+    let literal = from_utf8(ast.text(value.lo, value.hi)).ok()?;
+    let text = [Literal::Str, Literal::RawStr]
+        .iter()
+        .find_map(|kind| kind.string_value(literal))?;
+    let rows = || text.strip_suffix('\n').unwrap_or(&text).split('\n');
+    // `////` starts no documentation.
+    if text.contains('\r') || !a.inner && rows().any(|row| row.starts_with('/')) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() + 8);
+    for row in rows() {
+        if !out.is_empty() {
+            out.push(b'\n');
+        }
+        out.extend_from_slice(if a.inner { b"//!" } else { b"///" });
+        out.extend_from_slice(row.as_bytes());
+    }
+    let behind = first_line(&ast.src[a.hi as usize..]);
+    if !behind.trim_ascii().is_empty() {
+        out.push(b'\n');
+    }
+    Some(((a.lo, a.hi), out))
+}
+
+/// Is `a` the next row of the documentation in `above`?
+fn is_next(ast: &Ast<'_>, above: &Attr, a: &Attr) -> bool {
+    let is_row = |a: &Attr| a.role == Role::Doc && ast.text(a.lo, a.hi).starts_with(b"//");
+    let gap = ast.text(above.hi, a.lo);
+    is_row(above) && is_row(a) && above.inner == a.inner && gap.trim_ascii().is_empty() && newlines(gap) == 1
+}
+
+/// The mark of rustfmt for a hidden row in the code of documentation. The layout reads it as a comment.
+const HIDDEN: &[u8] = b"//#### ";
+
+/// `format_code_in_doc_comments`: the layout of the Rust code in rows of documentation. Code without a layout keeps its
+/// rows, and so does the code in the documentation of that code.
+fn code_in(ast: &Ast<'_>, rows: &[Attr], options: Options, edition: Edition, edits: &mut Vec<Edit>) {
+    let Some(width) = options.format_code_in_doc_comments else {
+        return;
+    };
+    let options = Options {
+        width,
+        wrap_comments: false,
+        format_code_in_doc_comments: None,
+        newline_style: NewlineStyle::Unix,
+        ..options
+    };
+    let text = |a: &Attr| {
+        let text = ast.text(a.lo + 3, a.hi);
+        text.strip_prefix(b" ").unwrap_or(text)
+    };
+    let mut fences = (0..rows.len()).filter(|i| text(&rows[*i]).starts_with(b"```"));
+    while let (Some(open), Some(close)) = (fences.next(), fences.next()) {
+        let code = &rows[open + 1..close];
+        if !text(&rows[open])[3..].split(|b| *b == b',').all(is_rust) {
+            continue;
+        }
+        let mut old = Vec::new();
+        for a in code {
+            let row = text(a);
+            if matches!(row.trim_ascii(), [b'#'] | [b'#', b' ', ..]) {
+                old.extend_from_slice(HIDDEN);
+            }
+            old.extend_from_slice(row);
+            old.push(b'\n');
+        }
+        let new = code_block(&old, Cfg::new(options), |text| {
+            let found = layout(parse(text, edition), options, true).ok()?;
+            found.kept.is_empty().then(|| found.text.into_owned())
+        });
+        let Some(new) = new.filter(|new| !new.is_empty() && *new != old.trim_ascii_end()) else {
+            continue;
+        };
+        let (first, last) = (code[0], code[code.len() - 1]);
+        let mut out = Vec::with_capacity(new.len() + 8 * code.len());
+        for row in new.split(|b| *b == b'\n') {
+            if !out.is_empty() {
+                out.push(b'\n');
+            }
+            out.extend_from_slice(ast.text(first.lo, first.lo + 3));
+            let row = row.trim_ascii_start().strip_prefix(HIDDEN).unwrap_or(row);
+            if !row.is_empty() {
+                out.push(b' ');
+                out.extend_from_slice(row);
+            }
+        }
+        edits.push(((first.lo, last.hi), out));
+    }
+}
+
+/// `CodeBlockAttribute`: does rustfmt format a code block with this word behind its fence?
+fn is_rust(word: &[u8]) -> bool {
+    matches!(
+        word.trim_ascii(),
+        b"" | b"rust" | b"should_panic" | b"no_run" | b"edition2015" | b"edition2018" | b"edition2021"
+    )
 }
 
 /// `condense_wildcard_suffixes`: two or more `_` at the end of a tuple pattern become `..`. Rustfmt also does it with a

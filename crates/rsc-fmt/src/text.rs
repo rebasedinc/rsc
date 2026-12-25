@@ -69,6 +69,11 @@ pub(crate) fn contains(s: &[u8], what: &[u8]) -> bool {
     s.windows(what.len()).any(|w| w == what)
 }
 
+/// Does Markdown read this row as a rule, an empty item, an empty quote or a part of a table?
+pub(crate) fn is_rule(row: &[u8]) -> bool {
+    row.iter().all(|b| b.is_ascii_whitespace() || b"-=*_+:|#>".contains(b))
+}
+
 /// One part of a new text.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum P<'x> {

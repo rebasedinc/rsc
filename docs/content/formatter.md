@@ -80,8 +80,8 @@ use rsc_syntax::Edition;
 
 let mut settings = Settings::new(true); // The toolchain is a nightly one.
 settings.set("max_width", Value::Number(120)).expect("a supported value");
-let refusal = settings.set("wrap_comments", Value::Flag(true)).expect_err("no native wrapping");
-assert_eq!(refusal.to_string(), "must be `false` for the native formatter");
+let refusal = settings.set("indent_style", Value::Text("Visual")).expect_err("no native equivalent");
+assert_eq!(refusal.to_string(), "must be `\"Block\"` for the native formatter");
 let options = settings.options(Edition::E2024);
 assert_eq!(options.width.max_width(), 120);
 ```
@@ -103,15 +103,27 @@ Every value of a stable option works, except `max_width` below 10, `tab_spaces` 
 | `disable_all_formatting` | The formatter returns the source. |
 | `print_misformatted_file_names` | It changes no layout. |
 
-The [import keys](#join-and-group-imports) work with each toolchain.
+Only nightly rustfmt reads the options in this table. The formatter reads each of their values with a stable toolchain too.
+
+| Nightly option | Note |
+| --- | --- |
+| `imports_granularity`, `merge_imports`, `group_imports` | See [the imports](#join-and-group-imports). |
+| `wrap_comments`, `comment_width`, `normalize_comments`, `normalize_doc_attributes`, `format_code_in_doc_comments`, `doc_comment_code_block_width`, `doc_comment_code_block_small_heuristics` | See [comments and documentation](#comments-and-documentation). |
+| `format_strings` | A string that does not fit gets new rows, and a `\` joins them. The string keeps its value. Rustfmt can end a row inside an escape such as `\n`, and it can lose spaces at the end. A text with line ends keeps its rows in the input of an unknown macro, because a macro such as `indoc!` reads them. |
+| `reorder_impl_items` | Types and constants stand first, sorted by name. Then come macro calls and functions in their order. A comment behind an item moves with it. Rustfmt gives it to the next item. |
+| `condense_wildcard_suffixes` | `(a, _, _)` becomes `(a, ..)`. A pattern with a second `..` or a comment between the marks stays. Rustfmt writes an error or loses the comment. |
+| `match_arm_blocks`, `force_multiline_blocks` | The input of a macro keeps its braces. |
+| `trailing_semicolon`, `binop_separator`, `overflow_delimited_expr` | |
+| `format_macro_matchers` | A matcher keeps its source with both values. Rustfmt can write gaps such as `=>  {` and `$a:ident:: $b:ident`. |
+
 Each other option of nightly rustfmt has one supported value, its default, except in this table.
 
 | Nightly option | Supported values |
 | --- | --- |
-| `version` | `"One"` selects style 2021 and `"Two"` style 2024. `style_edition` wins. |
+| `version` | `"One"` selects style 2021 and `"Two"` style 2024. `style_edition` wins. With a stable toolchain, both give the warning `Nightly`, because rustfmt then takes the style from the edition. |
 | `required_version` | A plain version from `"1.0.0"` through `"1.12.0"` |
-| `comment_width` | Each number. No comment wraps. In style 2021, a comment behind the last statement of a block gets its own row when the statement ends behind this column, as in rustfmt. |
-| `doc_comment_code_block_width`, `doc_comment_code_block_small_heuristics`, `generated_marker_line_search_limit`, `unstable_features` | Each value. They have no effect without another key that is not supported. |
+| `generated_marker_line_search_limit`, `unstable_features` | Each value. They have no effect without another key that is not supported. |
+| `ignore` | An empty list. `format` reads one text without its path, so the caller must select the files, as Subrosa does. |
 
 Default widths are 60 columns for calls, arrays and chains, 70 for attributes, 18 for records and 35 for variants.
 A one-line `if` or `let`-`else` gets 50 columns. Above 100 columns, [rustfmt's scaling rule](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/config/options.rs#L329) increases these widths.
@@ -147,14 +159,46 @@ Nightly rustfmt can lose an import or a comment. The formatter keeps them:
 
 A path with more than 64 names joins no other import. Nothing joins in a group with more than 4 MiB of names.
 
+### Comments and documentation
+
+Without these keys, a comment keeps its words and its rows.
+
+| Key | Effect |
+| --- | --- |
+| `wrap_comments` | A row that ends behind `comment_width` gets new rows. The next row of its paragraph joins the last one. |
+| `comment_width` | The last column of a comment, 80 by default. In style 2021, a comment behind the last statement of a block also gets its own row when the statement ends behind this column. |
+| `normalize_comments` | `/* a */` becomes `// a` where no code follows in its row. `//a` becomes `// a`. |
+| `normalize_doc_attributes` | `#[doc = " a"]` becomes `/// a`. |
+| `format_code_in_doc_comments` | A Rust example in rows of documentation gets the layout of code in a function. An example with a syntax error, or with a macro input that has no layout, keeps its rows. |
+| `doc_comment_code_block_width` | The `max_width` of such an example, 100 by default |
+| `doc_comment_code_block_small_heuristics` | Its `use_small_heuristics`. `"Inherit"` is the default. |
+
+With `wrap_comments`, `normalize_comments` or `format_code_in_doc_comments`, the documentation of an item loses the empty rows at its end.
+
+The documentation shows the same text before and after. Nightly rustfmt can change it, or a comment that a tool reads:
+
+| Source | Nightly rustfmt | Formatter |
+| --- | --- | --- |
+| Two spaces at the end of a row that is too long | joins the next row and loses the line break | keeps the line break |
+| A list item in front of its code block | writes the code into the text of the item | keeps the code |
+| Code behind four spaces | gives a long row two rows | keeps the row |
+| `a + b` at the end of a row | can start a row with `+ b`, which is a list | starts the row with `a + b` |
+| A text without spaces, such as `src/a/b.rs` | can end a row behind a punctuation mark | ends a row only at a space |
+| A directive such as `//@ compile-flags: ..` | repeats `//@` in a second row | keeps the row |
+| `//!Title` above code behind four spaces | adds a space to the title, and rustdoc then shows the code as text | keeps the rows |
+| An empty `///` in front of a blank row or of `#[doc = include_str!("a.md")]` | deletes the row and joins two paragraphs | keeps the row |
+| `#[doc = "/ a"]` | writes `//// a`, which is no documentation | keeps the attribute |
+| An example in the documentation of an example | formats both | formats the outer one |
+
 ### Refused keys
 
-`Settings::new` takes the channel of the project's toolchain. `Refusal::is_warning` marks the keys that rustfmt ignores with a warning.
+`Settings::new` takes the channel of the project's toolchain. `Refusal::is_warning` marks the keys that a project can keep. Give a warning for them and use the other keys.
 
 | `Refusal` | Cause | Rustfmt |
 | --- | --- | --- |
 | `Unknown` | Rustfmt has no option with this name. | prints a warning |
-| `Nightly` | The toolchain is stable, and only nightly rustfmt reads the option. | prints a warning |
+| `Nightly` | The toolchain is stable. Only nightly rustfmt reads the option, and the formatter does not support the value. | prints a warning |
+| `Report` | The value selects a report that the formatter does not have: `color`, `show_parse_errors`, `hide_parse_errors`, `error_on_line_overflow`, `error_on_unformatted`. | changes its messages, not the layout |
 | `Invalid` | The option cannot have this value. | stops |
 | `Unsupported` | The formatter has no equivalent for this value. | uses the value |
 
@@ -162,8 +206,8 @@ A path with more than 64 names joins no other import. Nothing joins in a group w
 
 | `Migration` | Keys | Action |
 | --- | --- | --- |
-| `RunOnce` | `reorder_impl_items`, `wrap_comments`, `normalize_comments`, `normalize_doc_attributes`, `format_code_in_doc_comments`, `format_strings`, `format_macro_matchers`, `condense_wildcard_suffixes`, `float_literal_trailing_zero` | Run rustfmt with the key once more. Then remove the key. The formatter keeps the result. |
-| `Remove` | `color`, `emit_mode`, `make_backup`, `show_parse_errors`, `hide_parse_errors`, `error_on_line_overflow`, `error_on_unformatted`, `required_version` | Remove the key. It changes no layout. |
+| `RunOnce` | `float_literal_trailing_zero` | Run rustfmt with the key once more. Then remove the key. The formatter keeps the result. |
+| `Remove` | `emit_mode`, `make_backup`, `required_version` | Remove the key. It changes no layout. |
 | `Reformat` | Each other key, such as `imports_layout` or `indent_style` | Remove the key and accept the new layout, or keep rustfmt. |
 
 In Subrosa, `engine = "native"` under `[format]` in the root `subrosa.toml` selects this formatter.
@@ -310,7 +354,7 @@ Both tools join `} else\n    if b {`. Under `#[expect(clippy::suspicious_else_fo
 - A comment behind an import moves with it. Rustfmt leaves the comment of the last import, so another import gets it.
 - The semicolon in `// one\n; // two` stays. Rustfmt removes it and joins both comments on one row.
 - Two trailing spaces in a `///` comment can mark a Markdown line break. The formatter keeps them.
-- A block documentation comment keeps its text. Rustfmt moves its rows, which changes the spaces in the documentation ([issue 6639](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/6639-non-idempotent-block-doc-comments)).
+- Without `normalize_comments`, a block documentation comment keeps its text. Rustfmt moves its rows, which changes the spaces in the documentation ([issue 6639](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/6639-non-idempotent-block-doc-comments)).
 - A row of script frontmatter keeps the spaces at its end, because a TOML string can hold them. Rustfmt removes them.
 - `unsafe // before\n{ /* after */ \n}` keeps both comments. Pinned rustfmt fails with `left behind trailing whitespace`.
 - Style 2024 keeps multiline strings in blocks of commented-out code ([examples](../../crates/rsc-fmt/tests/fixtures/block-indentation)).
@@ -371,6 +415,7 @@ Other macro input must keep its tokens and joint punctuation. The following rule
 | --- | --- |
 | Attributes | Adjacent `derive` lists count as one list. The last comma in parentheses is optional. |
 | Numbers | `0xAb` equals `0xab`. |
+| Strings | Two strings with one value are equal, as a `\` can end a row at another place. A text with line ends keeps its rows in the input of an unknown macro. |
 | Imports | Expand grouped imports. Compare each binding with its attributes, visibility, path and alias. An alias equal to the imported name has no effect, and neither has an equal import. Since Rust 2018, `use a;` equals `use a::{self};`. [Pinned](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/imports.rs#L554) |
 | External crates | Compare adjacent `extern crate` items as a group. `#[macro_use]` ends the group. |
 | Rust 2015 paths | An import or restricted visibility can omit the initial `::`. |
@@ -385,7 +430,7 @@ Other macro input must keep its tokens and joint punctuation. The following rule
 | Record fields | `S { a: a }` and `S { a }` in an expression. |
 | Empty generics, binders and `where` | Empty parameter and argument lists, `for<>` before a type or bound, a `where` without predicates. |
 | Empty statements | A lone semicolon. A final semicolon after a jump or after a loop without a value. |
-| Documentation | One space at the end of a line comment. |
+| Documentation | Adjacent rows are one text. A paragraph can end its rows at other words. Each blank row, list item, heading, table row, line break and row of code stays. `/** a */` equals `/// a`. |
 | ABI | An implicit C ABI and explicit `extern "C"` compare equal. |
 | Shebang | Ignore trailing spaces. |
 

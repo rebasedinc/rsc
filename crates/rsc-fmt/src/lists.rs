@@ -421,12 +421,18 @@ impl<'a> Engine<'a> {
                 _ => {}
             }
             if !item.pre.is_empty() {
-                let comment = rows(self.buf.get(item.pre), f.shape.until(self.cfg.comment), self.cfg);
+                let same_line = item.same_line && !self.cfg.options.normalize_comments;
+                let same_row =
+                    f.tactic == Tactic::Horizontal || same_line && self.item_width(item) + item_sep < f.shape.width;
+                let comment = rows(
+                    self.buf.get(item.pre),
+                    !same_row && !text.is_empty(),
+                    f.shape.until(self.cfg.comment),
+                    self.cfg,
+                );
                 self.buf.out.extend_from_slice(&comment);
                 if !text.is_empty() {
-                    if f.tactic == Tactic::Horizontal
-                        || item.same_line && self.item_width(item) + item_sep < f.shape.width
-                    {
+                    if same_row {
                         self.buf.push(P::S(" "));
                     } else {
                         self.buf.push(P::N(indent));
@@ -439,6 +445,7 @@ impl<'a> Engine<'a> {
             if f.tactic == Tactic::Horizontal && !item.post.is_empty() {
                 let comment = rows(
                     self.buf.get(item.post),
+                    false,
                     Shape::legacy(f.shape.width, Indent::new(0)),
                     self.cfg,
                 );
@@ -449,7 +456,7 @@ impl<'a> Engine<'a> {
             let mut back = item.post;
             if f.tactic != Tactic::Horizontal && item.split > 0 {
                 // rustfmt writes the separator twice.
-                let front = rows(&self.buf.get(item.post)[..item.split], f.shape, self.cfg);
+                let front = rows(&self.buf.get(item.post)[..item.split], false, f.shape, self.cfg);
                 self.buf.push(P::S(" "));
                 self.buf.out.extend_from_slice(front.trim_ascii_end());
                 if ends_in_line_comment(&front) {
@@ -476,7 +483,10 @@ impl<'a> Engine<'a> {
                     text_last -= lead.len();
                 }
                 let overhead = so_far + first_width(post.trim_ascii());
-                let cfg = self.cfg;
+                let mut cfg = self.cfg;
+                // The next format reads a second row of this comment as the comment of the next item.
+                cfg.options.wrap_comments &= own_row || post.starts_with(b"/*");
+                let ends_row = matches!(f.tactic, Tactic::Vertical | Tactic::Mixed) && (!last || f.ends_with_newline);
                 let place = |group: Option<usize>| {
                     let over = if own_row {
                         0
@@ -485,11 +495,11 @@ impl<'a> Engine<'a> {
                     } else {
                         text_last + 1
                     };
-                    rows(
-                        &post,
-                        Shape::legacy(f.shape.width.saturating_sub(over), indent.plus(over)),
-                        cfg,
-                    )
+                    let room = f.shape.width.saturating_sub(over);
+                    let text = post.trim_ascii();
+                    // Rustfmt keeps a block comment behind an item when it has more than one row.
+                    let ends_row = ends_row && (own_row || !text.contains(&b'\n') && text.len() <= room);
+                    rows(&post, ends_row, Shape::legacy(room, indent.plus(over)), cfg)
                 };
                 if group.is_none() && !last && !multi {
                     group = Some(self.post_group_width(&items[i..], overhead));

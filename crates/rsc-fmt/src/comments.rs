@@ -1,5 +1,7 @@
 //! Comments: their rows at a new indentation, and the check that no rule loses one.
 
+use crate::blocks::newlines;
+use crate::fill::fill;
 use crate::lists::ends_in_line_comment;
 use crate::shape::{Indent, Shape};
 use crate::text::{LEXED_AS, P, Text, first_line, last_line, width};
@@ -12,25 +14,32 @@ use core::ops::Range;
 use rsc_syntax::ast::is_doc;
 use rsc_syntax::{Doc, Kind, Token, lex};
 
-/// `rewrite_comment` of rustfmt with its default settings: trim each row and place it at the indentation.
+/// `rewrite_comment` of rustfmt: trim each row and place it at the indentation, or give the text new rows.
 ///
-/// `identify_comment`: each group of rows has its own rule.
-pub(crate) fn rows(orig: &[u8], shape: Shape, cfg: Cfg) -> Vec<u8> {
+/// `identify_comment`: each group of rows has its own rule. `ends_row` tells that no code follows in the last row.
+pub(crate) fn rows(orig: &[u8], ends_row: bool, shape: Shape, cfg: Cfg) -> Vec<u8> {
     let indent = shape.indent;
     let mut out = Vec::with_capacity(orig.len() + indent.width());
     let mut rest = orig.trim_ascii_start();
     while !rest.is_empty() {
         let block = rest.starts_with(b"/*");
-        let (end, bare) = if block { block_group(rest) } else { line_group(rest) };
-        let (group, next) = rest.split_at(end);
-        match (block && bare).then(|| keep_layout(group, indent, cfg)).flatten() {
-            Some(t) => out.extend_from_slice(&t),
-            None => light_rows(group, indent, !block, cfg, &mut out),
+        let (mut end, bare) = if block { block_group(rest) } else { line_group(rest) };
+        let group = &rest[..end];
+        let filled = fill(group, 0, ends_row, shape, cfg, &mut out);
+        if let Some(filled) = filled {
+            end = filled;
+        } else if let Some(t) = (block && bare).then(|| keep_layout(group, indent, cfg)).flatten() {
+            out.extend_from_slice(&t);
+        } else {
+            light_rows(group, indent, !block, cfg, &mut out);
         }
-        rest = next.trim_ascii_start();
+        let next = rest[end..].trim_ascii_start();
+        let front = &rest[..rest.len() - next.len()];
+        rest = next;
         if !rest.is_empty() {
             out.push(b'\n');
-            if bare && !block {
+            // Rustfmt removes the blank row behind a block comment.
+            if (!block || filled.is_some()) && newlines(&front[front.trim_ascii_end().len()..]) > 1 {
                 out.push(b'\n');
             }
             indent.push(&mut out, cfg.hard);
@@ -185,17 +194,21 @@ fn classes(s: &[u8]) -> Vec<Class> {
 }
 
 /// The rows of `s`, and whether each row starts inside a string or a documentation comment.
-/// Style 2024 also keeps a string in a comment.
-pub(crate) fn string_rows(s: &[u8], e24: bool) -> impl Iterator<Item = (bool, &[u8])> {
+/// Style 2024 also keeps a string in a comment. With `format_strings`, the row behind a `\` moves with the code.
+pub(crate) fn string_rows(s: &[u8], cfg: Cfg) -> impl Iterator<Item = (bool, &[u8])> {
     let class = classes(s);
     let mut at = 0;
     s.split(|b| *b == b'\n').map(move |row| {
         let front = if at == 0 { Class::Code } else { class[at - 1] };
+        let moves = cfg.options.format_strings && s[..at].ends_with(b"\\\n");
         at += row.len() + 1;
-        (
-            matches!(front, Class::Text | Class::Raw | Class::Doc) || e24 && front == Class::Quoted,
-            row,
-        )
+        let kept = match front {
+            Class::Text => !moves,
+            Class::Raw | Class::Doc => true,
+            Class::Quoted => cfg.e24,
+            _ => false,
+        };
+        (kept, row)
     })
 }
 
@@ -305,7 +318,7 @@ impl<'a> Engine<'a> {
         if lo >= hi || !self.ast.has_comment(lo, hi) {
             return Vec::new();
         }
-        rows(self.ast.text(lo, hi).trim_ascii(), shape, self.cfg)
+        rows(self.ast.text(lo, hi).trim_ascii(), false, shape, self.cfg)
     }
 
     /// `combine_strs_with_missing_comments`: join two texts with the comments between them.
@@ -356,50 +369,6 @@ impl<'a> Engine<'a> {
         Some(self.buf.cat(&[P::T(prev), sep1, P::T(missing), sep2, P::T(next)]))
     }
 
-    /// The comments of a text that the rules made. When no literal of the file holds the mark of a comment, each mark
-    /// starts a comment, and the text needs no lexer.
-    fn comments_in<'t>(&self, text: &'t [u8]) -> impl Iterator<Item = Range<usize>> + use<'t, 'a> {
-        let is_comment = |t: &Token| matches!(t.kind, Kind::LineComment(_) | Kind::BlockComment(_));
-        // The search for one byte is much faster than the rest.
-        let text = if text.contains(&b'/') { text } else { &[] };
-        let mut tokens = self.ast.quoted_marks.then(|| lex(text, LEXED_AS).filter(is_comment));
-        let mut at = 0;
-        from_fn(move || {
-            if let Some(tokens) = &mut tokens {
-                return tokens.next().map(|t| t.range);
-            }
-            loop {
-                at += text[at..].iter().position(|b| *b == b'/')?;
-                let start = at;
-                let rest = &text[at..];
-                at += match rest.get(1) {
-                    Some(b'/') => first_line(rest).len(),
-                    Some(b'*') => block_end(rest),
-                    _ => {
-                        at += 1;
-                        continue;
-                    }
-                };
-                return Some(start..at);
-            }
-        })
-    }
-
-    /// The rows of a text that do not end in a comment.
-    pub(crate) fn code_rows<'t>(&self, text: &'t [u8]) -> impl Iterator<Item = &'t [u8]> + use<'t, 'a> {
-        let mut comments = self.comments_in(text).peekable();
-        let mut at = 0;
-        text.split(|b| *b == b'\n').filter(move |row| {
-            let end = at + row.len();
-            at = end + 1;
-            while comments.next_if(|c| c.end < end).is_some() {}
-            // A line comment ends at the line end. A block comment ends behind it.
-            !comments.peek().is_some_and(|c| {
-                c.start < end && (c.end > end || text[c.start..].starts_with(b"//") || end == text.len())
-            })
-        })
-    }
-
     /// Does `t` hold all comments of `lo..hi`?
     pub(crate) fn keeps_comments(&mut self, lo: u32, hi: u32, t: Text) -> bool {
         let kept = !self.ast.has_comment(lo, hi) || self.has_comments(lo, hi, &self.real(t));
@@ -409,20 +378,66 @@ impl<'a> Engine<'a> {
 
     fn has_comments(&self, lo: u32, hi: u32, text: &[u8]) -> bool {
         let first = self.ast.comments.partition_point(|c| c.0 < lo);
-        let mut source = self.ast.comments[first..].iter().take_while(|c| c.0 < hi);
-        let mut found = self.comments_in(text);
-        source.all(|c| {
-            let old = letters(self.ast.text(c.0, c.1));
-            found.next().is_some_and(|new| old.eq(letters(&text[new])))
-        }) && found.next().is_none()
+        let comments = self.ast.comments[first..].iter().take_while(|c| c.0 < hi);
+        let mut source = comments.map(|c| letters(self.ast.text(c.0, c.1)));
+        let mut found = comments_in(text, self.ast.quoted_marks).map(|new| letters(&text[new]));
+        // A comment with new rows can be more than one comment.
+        if self.cfg.options.wrap_comments || self.cfg.options.normalize_comments {
+            return source.flatten().eq(found.flatten());
+        }
+        source.all(|old| found.next().is_some_and(|new| old.eq(new))) && found.next().is_none()
     }
 }
 
-/// The bytes of a comment that no rule changes.
+/// The comments of a text that the rules made. Without a mark of a comment in a literal of the file, each mark starts a
+/// comment, and the text needs no lexer.
+fn comments_in(text: &[u8], quoted_marks: bool) -> impl Iterator<Item = Range<usize>> {
+    let is_comment = |t: &Token| matches!(t.kind, Kind::LineComment(_) | Kind::BlockComment(_));
+    // The search for one byte is much faster than the rest.
+    let text = if text.contains(&b'/') { text } else { &[] };
+    let mut tokens = quoted_marks.then(|| lex(text, LEXED_AS).filter(is_comment));
+    let mut at = 0;
+    from_fn(move || {
+        if let Some(tokens) = &mut tokens {
+            return tokens.next().map(|t| t.range);
+        }
+        loop {
+            at += text[at..].iter().position(|b| *b == b'/')?;
+            let start = at;
+            let rest = &text[at..];
+            at += match rest.get(1) {
+                Some(b'/') => first_line(rest).len(),
+                Some(b'*') => block_end(rest),
+                _ => {
+                    at += 1;
+                    continue;
+                }
+            };
+            return Some(start..at);
+        }
+    })
+}
+
+/// The rows of a text that do not end in a comment.
+pub(crate) fn code_rows(text: &[u8], quoted_marks: bool) -> impl Iterator<Item = &[u8]> {
+    let mut comments = comments_in(text, quoted_marks).peekable();
+    let mut at = 0;
+    text.split(|b| *b == b'\n').filter(move |row| {
+        let end = at + row.len();
+        at = end + 1;
+        while comments.next_if(|c| c.end < end).is_some() {}
+        // A line comment ends at the line end. A block comment ends behind it.
+        !comments
+            .peek()
+            .is_some_and(|c| c.start < end && (c.end > end || text[c.start..].starts_with(b"//") || end == text.len()))
+    })
+}
+
+/// The bytes of a comment that no rule changes. Each new row of a quote gets a `>`.
 fn letters(comment: &[u8]) -> impl Iterator<Item = &u8> {
     comment
         .iter()
-        .filter(|b| !b.is_ascii_whitespace() && !matches!(b, b'/' | b'*'))
+        .filter(|b| !b.is_ascii_whitespace() && !matches!(b, b'/' | b'*' | b'>'))
 }
 
 /// The width of the first row.

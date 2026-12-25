@@ -33,12 +33,12 @@ fn snippet(outer: &mut Engine<'_>, text: &[u8], cfg: Cfg, opaque: &[Vec<u8>]) ->
     (!e.lost && !has_loose_end(&out)).then_some(out)
 }
 
-/// `format_code_block`: the layout of `text` in a function, without the function.
-fn code_block(outer: &mut Engine<'_>, text: &[u8], cfg: Cfg, opaque: &[Vec<u8>]) -> Option<Vec<u8>> {
+/// `format_code_block`: the layout of `text` in a function, without the function. `layout` reads the text of a file.
+pub(crate) fn code_block(text: &[u8], cfg: Cfg, layout: impl FnOnce(&[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     let mut s = b"fn main() {\n".to_vec();
     let mut lead = Vec::new();
     Indent::new(cfg.tab).push(&mut lead, cfg.hard);
-    for (raw, r) in string_rows(text, cfg.e24) {
+    for (raw, r) in string_rows(text, cfg) {
         if !raw {
             s.extend_from_slice(&lead);
         }
@@ -46,11 +46,11 @@ fn code_block(outer: &mut Engine<'_>, text: &[u8], cfg: Cfg, opaque: &[Vec<u8>])
         s.push(b'\n');
     }
     s.push(b'}');
-    let out = snippet(outer, &s, cfg, opaque)?;
+    let out = layout(&s)?;
     let end = out.iter().rposition(|b| *b == b'}')?;
     let end = end - usize::from(out[..end].last().is_some_and(u8::is_ascii_whitespace));
     let mut body = Vec::with_capacity(end);
-    for (i, (raw, r)) in string_rows(&out[12.min(end)..end], cfg.e24).enumerate() {
+    for (i, (raw, r)) in string_rows(&out[12.min(end)..end], cfg).enumerate() {
         if i > 0 {
             body.push(b'\n');
         }
@@ -66,7 +66,7 @@ fn code_block(outer: &mut Engine<'_>, text: &[u8], cfg: Cfg, opaque: &[Vec<u8>])
 /// `s` without the indentation `own` of its rows, so that a part that keeps its source moves with the body.
 fn outdent(s: &[u8], own: &[u8], cfg: Cfg) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
-    for (i, (raw, row)) in string_rows(s, cfg.e24).enumerate() {
+    for (i, (raw, row)) in string_rows(s, cfg).enumerate() {
         if i > 0 {
             out.push(b'\n');
         }
@@ -329,7 +329,7 @@ impl<'a> Engine<'a> {
             Some(out) => out,
             None => {
                 cfg = self.cfg.with_max(room + self.cfg.tab);
-                code_block(self, &text, cfg, &opaque)?
+                code_block(&text, cfg, |text| snippet(self, text, cfg, &opaque))?
             }
         };
         if !fits(&self.buf, &out, cfg.max, shape) {
@@ -337,7 +337,7 @@ impl<'a> Engine<'a> {
         }
         restore_names(&mut out, &names, self.edition);
         let mut rows = Vec::with_capacity(out.len() * 2);
-        for (raw, r) in string_rows(out.trim_ascii_end(), self.cfg.e24) {
+        for (raw, r) in string_rows(out.trim_ascii_end(), self.cfg) {
             rows.push(b'\n');
             if !raw && !r.is_empty() {
                 indent.push(&mut rows, self.cfg.hard);

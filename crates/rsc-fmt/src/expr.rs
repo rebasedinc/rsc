@@ -1,11 +1,12 @@
 //! Expressions without lists of rows: literals, prefixes, calls, struct literals, control flow, assignments.
 
 use crate::blocks::row;
+use crate::comments::code_rows;
 use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, last_line_extendable, pos};
-use crate::{Engine, HexLiteralCase, R, Row};
+use crate::{Engine, HexLiteralCase, R, Row, strings};
 use alloc::vec;
 use alloc::vec::Vec;
 use rsc_syntax::ast::{ASYNC, CONST, EXTERN, GEN, Id, K, MOVE, NONE, TRY, UNSAFE, USE};
@@ -65,7 +66,7 @@ impl<'a> Engine<'a> {
         if !s.contains(&b'\n') && self.buf.columns(s) <= shape.width {
             return true;
         }
-        let mut rows = self.code_rows(s);
+        let mut rows = code_rows(s, self.ast.quoted_marks);
         if rows.next().is_some_and(|first| self.buf.columns(first) > shape.width) {
             return false;
         }
@@ -282,16 +283,23 @@ impl<'a> Engine<'a> {
     fn lit(&mut self, id: Id, shape: Shape) -> R {
         let n = self.ast.get(id);
         let s = self.ast.text(n.lo, n.hi);
-        let t = self.hex(s).unwrap_or_else(|| self.source(id));
+        let fills = s[0] == b'"' && self.cfg.options.format_strings && !(self.exact && strings::has_rows(s));
+        let t = if fills && self.flat_mode {
+            self.buf.bytes(&strings::joined(s))
+        } else if fills {
+            self.buf.bytes(&strings::fill(s, shape, self.cfg))
+        } else {
+            self.hex(s).unwrap_or_else(|| self.source(id))
+        };
         if self.flat_mode {
-            return (!s.contains(&b'\n')).then_some(t);
+            return (!self.buf.is_multi(t)).then_some(t);
         }
         if self.relaxed {
             // No choice moves the other rows of a string.
             let t = self.clip_rows_to(t, self.cfg.max.min(shape.used_width() + shape.width));
             return self.clip(t, shape);
         }
-        if s[0] == b'"' && self.cfg.e24 {
+        if s[0] == b'"' && self.cfg.e24 && !self.cfg.options.format_strings {
             // Every row but the last ends with a backslash: the string cannot change.
             let rows = s.split(|b| *b == b'\n').count();
             let mut rest = s.split(|b| *b == b'\n').take(rows - 1);

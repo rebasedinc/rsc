@@ -68,6 +68,8 @@ pub enum Refusal {
     Nightly,
     /// Rustfmt rejects the value too.
     Invalid(Values),
+    /// The value changes only what rustfmt reports. The formatter has no such report.
+    Report,
     /// Rustfmt reads the value, but the formatter has no equivalent.
     Unsupported {
         /// The values that the formatter supports.
@@ -78,10 +80,10 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// Does rustfmt also ignore the key and print a warning?
+    /// Can the project keep the key? Rustfmt ignores it too, or it changes no layout.
     #[must_use]
     pub const fn is_warning(&self) -> bool {
-        matches!(self, Self::Unknown | Self::Nightly)
+        matches!(self, Self::Unknown | Self::Nightly | Self::Report)
     }
 }
 
@@ -100,6 +102,11 @@ pub struct Settings {
     granularity: Option<ImportsGranularity>,
     /// The key `merge_imports`, which `imports_granularity` replaced.
     merge: bool,
+    /// The keys `format_code_in_doc_comments`, `doc_comment_code_block_width` and
+    /// `doc_comment_code_block_small_heuristics`.
+    doc_code: bool,
+    doc_width: u16,
+    doc_heuristics: Option<Heuristics>,
 }
 
 impl Settings {
@@ -119,6 +126,9 @@ impl Settings {
             args: None,
             granularity: None,
             merge: false,
+            doc_code: false,
+            doc_width: 100,
+            doc_heuristics: None,
         }
     }
 
@@ -128,13 +138,18 @@ impl Settings {
         if !option.values.admit(value) {
             return Err(Refusal::Invalid(option.values));
         }
-        if option.nightly && !self.nightly {
+        let is_native = option.native.admit(value);
+        // Stable rustfmt takes the style from the edition. Each other supported value gives the layout that it asks for.
+        if option.nightly && !self.nightly && (!is_native || key == "version") {
             return Err(Refusal::Nightly);
         }
-        if !option.native.admit(value) {
-            return Err(Refusal::Unsupported {
-                values: option.native,
-                migration: option.migration,
+        if !is_native {
+            return Err(match option.migration {
+                None => Refusal::Report,
+                Some(migration) => Refusal::Unsupported {
+                    values: option.native,
+                    migration,
+                },
             });
         }
         let options = &mut self.options;
@@ -151,9 +166,14 @@ impl Settings {
                 "condense_wildcard_suffixes" => options.condense_wildcard_suffixes = on,
                 "reorder_impl_items" => options.reorder_impl_items = on,
                 "reorder_imports" => options.reorder_imports = on,
+                "wrap_comments" => options.wrap_comments = on,
+                "normalize_comments" => options.normalize_comments = on,
                 "remove_nested_parens" => options.remove_nested_parens = on,
                 "force_explicit_abi" => options.force_explicit_abi = on,
                 "disable_all_formatting" => options.disable_all_formatting = on,
+                "normalize_doc_attributes" => options.normalize_doc_attributes = on,
+                "format_strings" => options.format_strings = on,
+                "format_code_in_doc_comments" => self.doc_code = on,
                 "merge_imports" => self.merge = on,
                 _ => {}
             },
@@ -164,6 +184,7 @@ impl Settings {
                     "max_width" => options.width.max = columns,
                     "tab_spaces" => options.tab_spaces = TabSpaces::new(columns.into()).unwrap_or(TabSpaces::DEFAULT),
                     "comment_width" => options.comment_width = columns.into(),
+                    "doc_comment_code_block_width" => self.doc_width = columns,
                     "short_array_element_width_threshold" => {
                         options.short_array_element_width_threshold = columns.into();
                     }
@@ -179,6 +200,15 @@ impl Settings {
                 match key {
                     "use_small_heuristics" if is("Max") => options.width.heuristics = Heuristics::Max,
                     "use_small_heuristics" if is("Off") => options.width.heuristics = Heuristics::Off,
+                    "doc_comment_code_block_small_heuristics" => {
+                        self.doc_heuristics = if is("Default") {
+                            Some(Heuristics::Default)
+                        } else if is("Max") {
+                            Some(Heuristics::Max)
+                        } else {
+                            is("Off").then_some(Heuristics::Off)
+                        };
+                    }
                     "newline_style" if is("Unix") => options.newline_style = NewlineStyle::Unix,
                     "newline_style" if is("Windows") => options.newline_style = NewlineStyle::Windows,
                     "newline_style" if is("Native") => {
@@ -256,6 +286,13 @@ impl Settings {
             Edition::E2024 => StyleEdition::E2024,
         });
         let Width { max, heuristics, rows } = self.options.width;
+        let width = |max: u16, heuristics| Width {
+            max,
+            heuristics,
+            rows: rows.map(|columns| columns.map(|columns| columns.min(max))),
+        };
+        // The formatter needs some columns.
+        let doc_width = self.doc_width.max(10).min(max);
         Options {
             style_edition,
             fn_params_layout: self.params.or(self.args).unwrap_or(ParamsLayout::Tall),
@@ -264,11 +301,10 @@ impl Settings {
             } else {
                 ImportsGranularity::Preserve
             }),
-            width: Width {
-                max,
-                heuristics,
-                rows: rows.map(|columns| columns.map(|columns| columns.min(max))),
-            },
+            width: width(max, heuristics),
+            format_code_in_doc_comments: self
+                .doc_code
+                .then(|| width(doc_width, self.doc_heuristics.unwrap_or(heuristics))),
             ..self.options
         }
     }
@@ -335,13 +371,14 @@ impl fmt::Display for Values {
     }
 }
 
-/// The reason behind the name of the key, as in "`wrap_comments` must be `false` for the native formatter".
+/// The reason behind the name of the key, as in "`skip_children` must be `false` for the native formatter".
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unknown => write!(f, "is not an option of rustfmt {}", Settings::RUSTFMT),
             Self::Nightly => f.write_str("has an effect only with a nightly toolchain"),
             Self::Invalid(values) => write!(f, "must be {values}"),
+            Self::Report => f.write_str("selects a report that the native formatter does not have"),
             Self::Unsupported { values, .. } => write!(f, "must be {values} for the native formatter"),
         }
     }
@@ -358,7 +395,8 @@ struct Known {
     values: Values,
     /// The values that this formatter supports. The default is one of them.
     native: Values,
-    migration: Migration,
+    /// Nothing for an option that changes only the reports of rustfmt.
+    migration: Option<Migration>,
 }
 
 /// An option that works with each toolchain and each value. Stable rustfmt ignores some of these options.
@@ -368,7 +406,7 @@ const fn stable(name: &'static str, values: Values) -> Known {
         nightly: false,
         values,
         native: values,
-        migration: Remove,
+        migration: None,
     }
 }
 
@@ -376,17 +414,25 @@ const fn stable(name: &'static str, values: Values) -> Known {
 const fn partial(name: &'static str, values: Values, native: Values) -> Known {
     Known {
         native,
-        migration: Reformat,
+        migration: Some(Reformat),
         ..stable(name, values)
     }
 }
 
-/// An option that stable rustfmt ignores. This formatter also reads it only with a nightly toolchain.
+/// An option that stable rustfmt ignores. With such a toolchain, a value that this formatter does not support gives a
+/// warning.
 const fn nightly(name: &'static str, values: Values, native: Values, migration: Migration) -> Known {
+    Known {
+        migration: Some(migration),
+        ..report(name, values, native)
+    }
+}
+
+/// A nightly option that changes only what rustfmt reports.
+const fn report(name: &'static str, values: Values, native: Values) -> Known {
     Known {
         nightly: true,
         native,
-        migration,
         ..stable(name, values)
     }
 }
@@ -434,21 +480,16 @@ static OPTIONS: [Known; 87] = [
     stable("chain_width", NUMBER),
     stable("single_line_if_else_max_width", NUMBER),
     stable("single_line_let_else_max_width", NUMBER),
-    nightly("wrap_comments", Flag, Only(false), RunOnce),
-    nightly("format_code_in_doc_comments", Flag, Only(false), RunOnce),
-    // Without `format_code_in_doc_comments`, these two have no effect.
-    nightly("doc_comment_code_block_width", NUMBER, NUMBER, Remove),
-    nightly(
-        "doc_comment_code_block_small_heuristics",
-        DOC_HEURISTICS,
-        DOC_HEURISTICS,
-        Remove,
-    ),
-    nightly("comment_width", NUMBER, NUMBER, Reformat),
-    nightly("normalize_comments", Flag, Only(false), RunOnce),
-    nightly("normalize_doc_attributes", Flag, Only(false), RunOnce),
-    nightly("format_strings", Flag, Only(false), RunOnce),
-    nightly("format_macro_matchers", Flag, Only(false), RunOnce),
+    stable("wrap_comments", Flag),
+    stable("format_code_in_doc_comments", Flag),
+    stable("doc_comment_code_block_width", NUMBER),
+    stable("doc_comment_code_block_small_heuristics", DOC_HEURISTICS),
+    stable("comment_width", NUMBER),
+    stable("normalize_comments", Flag),
+    stable("normalize_doc_attributes", Flag),
+    stable("format_strings", Flag),
+    // A matcher keeps its source with both values.
+    stable("format_macro_matchers", Flag),
     nightly("format_macro_bodies", Flag, Only(true), Reformat),
     nightly("skip_macro_invocations", List, Empty, Reformat),
     stable("hex_literal_case", Name(&["Preserve", "Upper", "Lower"])),
@@ -539,22 +580,22 @@ static OPTIONS: [Known; 87] = [
     nightly("inline_attribute_width", NUMBER, Number(0, 0), Reformat),
     nightly("format_generated_files", Flag, Only(true), Reformat),
     // With `format_generated_files`, it has no effect.
-    nightly("generated_marker_line_search_limit", NUMBER, NUMBER, Remove),
+    stable("generated_marker_line_search_limit", NUMBER),
     stable("merge_derives", Flag),
     // Since Rust 2018, `try!` is no macro call. `r#try!(x)` stays.
     stable("use_try_shorthand", Flag),
     stable("use_field_init_shorthand", Flag),
     stable("force_explicit_abi", Flag),
     stable("condense_wildcard_suffixes", Flag),
-    nightly("color", Name(&["Auto", "Always", "Never"]), Name(&["Auto"]), Remove),
+    report("color", Name(&["Auto", "Always", "Never"]), Name(&["Auto"])),
     nightly("required_version", Version, Compatible, Remove),
-    nightly("unstable_features", Flag, Flag, Remove),
+    stable("unstable_features", Flag),
     stable("disable_all_formatting", Flag),
     nightly("skip_children", Flag, Only(false), Reformat),
-    nightly("show_parse_errors", Flag, Only(true), Remove),
-    nightly("hide_parse_errors", Flag, Only(false), Remove),
-    nightly("error_on_line_overflow", Flag, Only(false), Remove),
-    nightly("error_on_unformatted", Flag, Only(false), Remove),
+    report("show_parse_errors", Flag, Only(true)),
+    report("hide_parse_errors", Flag, Only(false)),
+    report("error_on_line_overflow", Flag, Only(false)),
+    report("error_on_unformatted", Flag, Only(false)),
     nightly("ignore", List, Empty, Reformat),
     nightly(
         "emit_mode",
@@ -581,21 +622,9 @@ mod tests {
     use alloc::vec::Vec;
     use rsc_syntax::Edition;
 
-    /// The nightly options of rustfmt with a value that changes the layout, and that this formatter supports.
-    const WITH_EACH_TOOLCHAIN: [&str; 9] = [
-        "imports_granularity",
-        "group_imports",
-        "reorder_impl_items",
-        "binop_separator",
-        "overflow_delimited_expr",
-        "match_arm_blocks",
-        "force_multiline_blocks",
-        "trailing_semicolon",
-        "condense_wildcard_suffixes",
-    ];
-
     /// The list has the options of pinned rustfmt with their values, defaults and channels, and no other option. Each
-    /// value of a stable option works, except in three options. Some nightly options work with each toolchain.
+    /// value of a stable option works, except in three options. A nightly option gives a stable project only a warning, and
+    /// none when the layout follows its value. An option for the reports of rustfmt refuses no project.
     /// `options.txt` is the output of `rustfmt --unstable-features --help=config`. A wrong row refuses a project that sets
     /// a default value, or accepts a value that changes the layout only in rustfmt.
     #[test]
@@ -634,12 +663,21 @@ mod tests {
             assert_eq!(set(name, default), Ok(()), "{name}");
             for value in values {
                 let (nightly, stable) = (set(name, value), Settings::new(false).set(name, value));
-                let refused = matches!(nightly, Err(Refusal::Unsupported { .. }));
+                let refused = matches!(nightly, Err(Refusal::Unsupported { .. } | Refusal::Report));
                 assert!(refused || nightly == Ok(()), "{name} {value:?}");
-                if WITH_EACH_TOOLCHAIN.contains(&name) {
-                    assert_eq!((nightly, stable), (Ok(()), Ok(())), "{name} {value:?}");
-                } else if row.ends_with("(unstable)") {
-                    assert_eq!(stable, Err(Refusal::Nightly), "{name}");
+                let reports = matches!(
+                    name,
+                    "color" | "show_parse_errors" | "error_on_line_overflow" | "error_on_unformatted"
+                );
+                assert_eq!(nightly == Err(Refusal::Report), refused && reports, "{name} {value:?}");
+                if row.ends_with("(unstable)") {
+                    // Stable rustfmt ignores `version`, so the edition gives the style.
+                    let warns = refused || name == "version";
+                    assert_eq!(
+                        stable,
+                        if warns { Err(Refusal::Nightly) } else { Ok(()) },
+                        "{name} {value:?}"
+                    );
                 } else {
                     let partial = matches!(name, "max_width" | "tab_spaces" | "style_edition");
                     assert!(stable == nightly && (!refused || partial), "{name} {value:?}");

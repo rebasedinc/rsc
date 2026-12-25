@@ -217,7 +217,7 @@ impl<'a> Engine<'a> {
             }
             Part::Await => self.buf.cat(&[P::S(".await")]),
             Part::Comment(t, _) => {
-                let t = rows(self.buf.get(t), shape, self.cfg);
+                let t = rows(self.buf.get(t), true, shape, self.cfg);
                 self.buf.bytes(&t)
             }
         };

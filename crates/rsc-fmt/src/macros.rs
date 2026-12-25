@@ -445,7 +445,7 @@ impl<'a> Engine<'a> {
         let t = match self.double_block(body) {
             Some(inner) => {
                 let lo = ast.get(body).lo;
-                let comment = rows(ast.text(n.a + 2, lo).trim_ascii(), shape, self.cfg);
+                let comment = rows(ast.text(n.a + 2, lo).trim_ascii(), true, shape, self.cfg);
                 let comma = if n.b == 0 { "" } else { "," };
                 let front = if comment.is_empty() {
                     self.extra_offset(lhs, shape) + 4

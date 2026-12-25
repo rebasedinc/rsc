@@ -41,7 +41,7 @@ pub(crate) fn plain(source: &[u8], edition: Edition) -> Cow<'_, [u8]> {
     if out == *text { text } else { Cow::Owned(out) }
 }
 
-/// The strings and comments of the source that hold `\r\n`. A token of the layout gets the line ends of its source.
+/// The strings and comments of the source with a line end. A token of the layout gets the line ends of its source.
 struct Long<'s> {
     tokens: Vec<(Kind, &'s [u8])>,
     /// Most tokens keep their order. The search starts behind the last match.
@@ -50,19 +50,16 @@ struct Long<'s> {
 
 impl<'s> Long<'s> {
     fn new(source: &'s [u8], edition: Edition) -> Self {
-        let mut tokens = Vec::new();
-        if source.contains(&b'\r') {
-            for token in lex(source, edition) {
-                let text = &source[token.range];
-                if token.kind != Kind::Whitespace && text.contains(&b'\n') {
-                    tokens.push((token.kind, text));
-                }
-            }
+        let tokens = lex(source, edition).map(|token| (token.kind, &source[token.range]));
+        let is_long = |(kind, text): &(Kind, &[u8])| *kind != Kind::Whitespace && text.contains(&b'\n');
+        Self {
+            tokens: tokens.filter(is_long).collect(),
+            next: 0,
         }
-        Self { tokens, next: 0 }
     }
 
-    fn write(&mut self, kind: Kind, text: &[u8], out: &mut Vec<u8>) {
+    /// Write a token of the layout. A setting can give it new rows. Then it gets the selected style.
+    fn write(&mut self, kind: Kind, text: &[u8], windows: bool, out: &mut Vec<u8>) {
         let count = self.tokens.len();
         let found = (0..count).map(|i| (self.next + i) % count).find(|i| {
             let (k, source) = self.tokens[*i];
@@ -74,19 +71,19 @@ impl<'s> Long<'s> {
                     source.iter().filter(letters).eq(text.iter().filter(letters))
                 }
         });
-        let Some(i) = found else {
-            out.extend_from_slice(text);
-            return;
-        };
-        self.next = (i + 1) % count;
-        let mut rows = self.tokens[i].1.split(|b| *b == b'\n');
-        for (at, row) in text.split(|b| *b == b'\n').enumerate() {
-            if at > 0 {
-                out.push(b'\n');
-            }
-            out.extend_from_slice(row);
-            if rows.next().is_some_and(|row| row.ends_with(b"\r")) {
-                out.push(b'\r');
+        self.next = found.map_or(self.next, |i| (i + 1) % count);
+        let mut rows = found.map(|i| self.tokens[i].1.split_inclusive(|b| *b == b'\n'));
+        for row in text.split_inclusive(|b| *b == b'\n') {
+            let returns = match &mut rows {
+                Some(rows) => rows.next().is_some_and(|row| row.ends_with(b"\r\n")),
+                None => windows,
+            };
+            match row.strip_suffix(b"\n") {
+                Some(front) if returns => {
+                    out.extend_from_slice(front);
+                    out.extend_from_slice(b"\r\n");
+                }
+                _ => out.extend_from_slice(row),
             }
         }
     }
@@ -119,10 +116,10 @@ pub(crate) fn restore(layout: Vec<u8>, source: &[u8], edition: Edition, style: N
     for token in lex(&layout, edition) {
         let text = &layout[token.range];
         if token.kind != Kind::Whitespace {
-            if long.tokens.is_empty() || !text.contains(&b'\n') {
-                out.extend_from_slice(text);
+            if text.contains(&b'\n') {
+                long.write(token.kind, text, windows, &mut out);
             } else {
-                long.write(token.kind, text, &mut out);
+                out.extend_from_slice(text);
             }
             continue;
         }

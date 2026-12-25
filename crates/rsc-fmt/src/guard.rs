@@ -6,6 +6,7 @@ mod macros;
 mod tests;
 mod tree;
 
+use crate::text::LEXED_AS;
 use alloc::vec::Vec;
 use core::hash::Hasher;
 use core::ops::Range;
@@ -32,14 +33,24 @@ pub(crate) fn same_tokens(before: &[u8], after: &[u8], edition: Edition) -> bool
     sum(before) == sum(after)
 }
 
+/// Does Markdown show the same text for adjacent rows of documentation?
+pub(crate) fn same_documentation(before: &[u8], after: &[u8]) -> bool {
+    let [before, after] = [before, after].map(|text| {
+        let tokens = lex(text, LEXED_AS).filter(|token| token.kind != Kind::Whitespace);
+        let rows: Vec<_> = tokens.flat_map(|token| tree::doc_rows(&text[token.range])).collect();
+        tree::shown(&rows)
+    });
+    before == after
+}
+
 /// Documentation is an attribute, so the structure of a tree holds it.
 fn is_comment(kind: Kind) -> bool {
     matches!(kind, Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None))
 }
 
-/// A digest of the words of a comment. The margin of a block comment can change, so the space does not count.
+/// A digest of the words of a comment. The space and the marks in front of a row can change, so they do not count.
 fn words(comment: &[u8]) -> u64 {
-    let margin = |b: &u8| b.is_ascii_whitespace() || matches!(b, b'/' | b'*');
+    let margin = |b: &u8| b.is_ascii_whitespace() || matches!(b, b'/' | b'*' | b'>');
     let words = comment.split(margin).filter(|word| !word.is_empty());
     words.fold(0, |sum, word| {
         let mut digest = Digest::default();
@@ -78,8 +89,7 @@ pub(crate) fn rows(tree: &SyntaxTree<'_>) -> Vec<((u64, u64), usize)> {
         }
         above.extend(row.take().map(|row| (comments, row)));
         if is_comment(kind) {
-            // A comment can have no words, such as a row of slashes.
-            comments = comments.wrapping_add(words(text)).wrapping_add(1);
+            comments = comments.wrapping_add(words(text));
             continue;
         }
         let brackets = open.last().copied().unwrap_or_default();
@@ -97,6 +107,8 @@ pub(crate) fn rows(tree: &SyntaxTree<'_>) -> Vec<((u64, u64), usize)> {
             _ => {}
         }
     }
+    // The row behind a comment without words, such as a row of slashes, is no place for a cut.
+    rows.dedup_by_key(|(front, _)| *front);
     rows
 }
 

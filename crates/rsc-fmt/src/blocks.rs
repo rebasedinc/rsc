@@ -1,6 +1,6 @@
 //! Blocks: their statements, the gaps between them, and the comments in the gaps.
 
-use crate::comments::{rows, string_rows, trim_rows};
+use crate::comments::{block_end, rows, string_rows, trim_rows};
 use crate::expr::{Assign, Rhs};
 use crate::lists::ends_in_line_comment;
 use crate::shape::{Indent, Shape};
@@ -170,10 +170,10 @@ impl<'a> Engine<'a> {
             Indent::of(self.buf.row_columns(last_line(out)), self.cfg.hard)
         };
         let shape = Shape::indented(self.cfg.comment, at);
-        if same_row {
+        if same_row && !(text.starts_with(b"/*") && self.cfg.fills_comments(false)) {
             first_row(out, text, shape, self.cfg);
         } else {
-            out.extend_from_slice(&rows(text, shape, self.cfg));
+            out.extend_from_slice(&rows(text, true, shape, self.cfg));
         }
         let next = s[part.hi..].iter().find(|b| !matches!(b, b' ' | b'\t'));
         let block = text.trim_ascii_end().ends_with(b"*/");
@@ -213,6 +213,7 @@ impl<'a> Engine<'a> {
                     out.push(b' ');
                     out.extend_from_slice(&rows(
                         text,
+                        true,
                         Shape::indented(self.cfg.comment, at.plus(column - at.width())),
                         self.cfg,
                     ));
@@ -221,7 +222,7 @@ impl<'a> Engine<'a> {
                         out.push(b'\n');
                     }
                     row(out, at, self.cfg);
-                    out.extend_from_slice(&rows(text, shape, self.cfg));
+                    out.extend_from_slice(&rows(text, true, shape, self.cfg));
                 }
             } else if text.iter().all(|b| b.is_ascii_whitespace() || *b == b';') {
                 extra = prev_newline && text.contains(&b'\n');
@@ -612,7 +613,7 @@ impl<'a> Engine<'a> {
         } else {
             Indent::of(column, self.cfg.hard)
         };
-        let comment = rows(s.trim_ascii(), Shape::indented(self.cfg.comment, at), self.cfg);
+        let comment = rows(s.trim_ascii(), false, Shape::indented(self.cfg.comment, at), self.cfg);
         let row = own_row || ends_in_line_comment(&comment);
         let comment = self.buf.bytes(&comment);
         let sep = if own_row { P::N(indent) } else { P::S(" ") };
@@ -697,10 +698,11 @@ impl<'a> Engine<'a> {
 }
 
 /// `process_missing_code`: code in a gap keeps its rows without the spaces at their ends. The last row goes to the
-/// indentation. A string and the manifest of a script keep their spaces.
-fn gap_code(out: &mut Vec<u8>, text: &[u8], indent: Indent, cfg: Cfg) {
+/// indentation. A string and the manifest of a script keep their spaces, but a string in a comment moves.
+fn gap_code(out: &mut Vec<u8>, text: &[u8], indent: Indent, mut cfg: Cfg) {
     let text = trim_rows(text);
-    let (quoted, last) = string_rows(&text, false).last().unwrap_or_default();
+    cfg.e24 = false;
+    let (quoted, last) = string_rows(&text, cfg).last().unwrap_or_default();
     out.extend_from_slice(&text[..text.len() - last.len()]);
     let code = last.trim_ascii();
     if quoted {
@@ -711,15 +713,18 @@ fn gap_code(out: &mut Vec<u8>, text: &[u8], indent: Indent, cfg: Cfg) {
     }
 }
 
-/// The first row of a comment as it is, the other rows at the indentation.
+/// The first row of a comment as it is, the other rows at the indentation. A block comment on more rows can change.
 fn first_row(out: &mut Vec<u8>, text: &[u8], shape: Shape, cfg: Cfg) {
     match text.iter().position(|b| *b == b'\n') {
         None => out.extend_from_slice(text),
         Some(n) if n + 1 == text.len() => out.extend_from_slice(&text[..n]),
+        Some(n) if cfg.fills_comments(false) && text.starts_with(b"/*") && block_end(text) > n => {
+            out.extend_from_slice(&rows(text, true, shape, cfg));
+        }
         Some(n) => {
             out.extend_from_slice(&text[..n]);
             row(out, shape.indent, cfg);
-            out.extend_from_slice(&rows(&text[n + 1..], shape, cfg));
+            out.extend_from_slice(&rows(&text[n + 1..], true, shape, cfg));
         }
     }
 }

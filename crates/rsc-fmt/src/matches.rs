@@ -116,7 +116,7 @@ impl<'a> Engine<'a> {
         let front = self.ast.text(span.1, comma);
         let first = front.iter().position(|b| *b == b'/').unwrap_or(front.len());
         let own_row = front[..first].contains(&b'\n');
-        let comment = rows(front.trim_ascii(), shape, self.cfg);
+        let comment = rows(front.trim_ascii(), false, shape, self.cfg);
         let line = ends_in_line_comment(&comment);
         let behind = self.ast.text(comma + 1, end);
         let behind = behind
@@ -303,7 +303,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         let comment = if self.ast.has_comment(arrow, hi) {
-            rows(self.ast.text(arrow, hi).trim_ascii(), shape, self.cfg)
+            rows(self.ast.text(arrow, hi).trim_ascii(), true, shape, self.cfg)
         } else {
             Vec::new()
         };

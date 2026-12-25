@@ -9476,9 +9476,11 @@ fn tab_spaces_sets_each_indentation() {
 }
 
 /// In style 2021, pinned rustfmt moves a comment behind the last statement of a block to its own row when the statement
-/// ends behind `comment_width`. Its documentation names no effect without `wrap_comments`. The targets come from it.
+/// ends behind `comment_width`. Its documentation names no effect without `wrap_comments`. With that key, only style 2021
+/// gives new rows to a line comment behind a statement. With `normalize_comments`, style 2024 keeps a block comment
+/// behind the last statement. The targets come from pinned rustfmt.
 #[test]
-fn comment_width_moves_a_comment_behind_the_last_statement() {
+fn comment_width_moves_a_comment_behind_a_statement() {
     let same =
         b"fn f() {\n    function_with_a_long_name(first_argument_of_the_call, second_argument_of_it, another); // comment\n}\n";
     let own =
@@ -9493,6 +9495,109 @@ fn comment_width_moves_a_comment_behind_the_last_statement() {
             ..Options::new(style_edition)
         };
         check_options(same, expected, options);
+    }
+    let long = "a(); // a comment that is longer than its columns";
+    let rows = "a(); // a comment that is longer\n         // than its columns";
+    let body = |a, b, c| format!("fn f() {{\n    {a}\n    b(); {b}\n    c(); {c}\n}}\n");
+    for (style_edition, expected) in [
+        (StyleEdition::E2021, body(rows, "// b", "// c")),
+        (StyleEdition::E2024, body(long, "// b", "/* c */")),
+    ] {
+        let options = Options {
+            comment_width: 40,
+            wrap_comments: true,
+            normalize_comments: true,
+            ..Options::new(style_edition)
+        };
+        let source = body(long, "/* b */", "/* c */");
+        check_options(source.as_bytes(), expected.as_bytes(), options);
+    }
+}
+
+/// `format_strings` never changes the value of a string. Nightly rustfmt ends a row inside `\n`, so the program gets a
+/// backslash and seven spaces. In its second pass it loses the spaces at the end of a string. It keeps the source of a
+/// call with a link that does not fit. It gives a text of `indoc!` a row with fewer blanks, and that macro removes the
+/// blanks that all rows of its source have. The expected rows follow the rule: a row ends behind the last space that fits,
+/// else behind the last punctuation mark.
+#[test]
+fn format_strings_keeps_the_value_of_a_string() {
+    let options = Options {
+        format_strings: true,
+        ..width(44, Heuristics::Default)
+    };
+    let rows = b"fn f() {\n    a!(\"\n            A text with rows that does not fit\n            b\n        \");\n}\n";
+    check_options(rows, rows, options);
+    for (text, rows) in [
+        (
+            "01234567890123456789,0123456789\\n01234567890123456789 end",
+            "01234567890123456789,\\\n       0123456789\\n01234567890123456789 \\\n       end",
+        ),
+        (
+            "0123456789 0123456789 0123456789          ",
+            "0123456789 0123456789 \\\n       0123456789          ",
+        ),
+        (
+            "0123456789 https://example.com/0123456789 0123456789",
+            "0123456789 \\\n       https://example.com/0123456789 \\\n       0123456789",
+        ),
+    ] {
+        let source = |text| format!("fn f() {{\n    a(\"{text}\");\n}}\n");
+        check_options(source(text).as_bytes(), source(rows).as_bytes(), options);
+    }
+}
+
+/// The keys for comments never change what the documentation shows, and a tool still finds its directive and its path.
+/// Nightly rustfmt loses the line break, starts a list with `+ b`, joins the code of an item into its text, splits the
+/// other code, the path and the directive, and writes `//// a`, which is no documentation. With `//! Title` it makes a
+/// text of the code below it, because rustdoc then removes one blank from each row. It deletes the empty row between two
+/// parts, which joins their paragraphs. It also formats the example in an example, without a bound. The expected rows come
+/// from the rules of Markdown and of rustdoc.
+#[test]
+fn the_keys_for_comments_keep_the_meaning_of_a_text() {
+    let code = "///   ```\n///   let a = a_function_with_a_long_name(b);\n///   ```\n";
+    let item = |text: &str| format!("/// - An item with the code of an{text}example:\n{code}fn f() {{}}\n");
+    let nested =
+        |text: &str| format!("/// ```\n/// /// ```\n/// /// f( ) ;\n/// /// ```\n/// {text}\n/// ```\nfn f() {{}}\n");
+    let same = [
+        "/// Code:\n///\n///     let a = a_function_with_a_long_name(b);\nfn f() {}\n",
+        "//@ compile-flags: -Z a-flag -Z another-flag\nfn f() {}\n",
+        "// See src/a_module/another_module/a_function/name.rs and more\nfn f() {}\n",
+        "//!Title\n//!\n//!    let a = a_function_with_a_long_name(b);\n",
+        "/// A text\n///\n\n/// another text\n///\n#[doc = include_str!(\"a.md\")]\nfn f() {}\n",
+        "/// A text\n///\n#[cfg_attr(docsrs, doc = \"another text\")]\nfn f() {}\n",
+        "fn f(/* a */ b: u8) {}\n",
+    ];
+    let changed = [
+        (
+            "/// This row ends with a break and it is too long  \n/// for its columns.\nfn f() {}\n",
+            "/// This row ends with a break and it is\n/// too long  \n/// for its columns.\nfn f() {}\n",
+        ),
+        (
+            "/// The sum of a and b and c and d is a + b\nfn f() {}\n",
+            "/// The sum of a and b and c and d is\n/// a + b\nfn f() {}\n",
+        ),
+        (
+            "enum A {\n    /// > A quote that is too long for its columns\n    B,\n}\n",
+            "enum A {\n    /// > A quote that is too long for\n    /// > its columns\n    B,\n}\n",
+        ),
+        (&item(" "), &item("\n///   ")),
+        (&nested("fn  g( ) { }"), &nested("fn g() {}")),
+        (
+            "#[doc = \"/ a\"]\n#[doc = \" b\"]\nfn f() {}\n",
+            "#[doc = \"/ a\"]\n/// b\nfn f() {}\n",
+        ),
+    ];
+    let default = Options::new(StyleEdition::E2024);
+    let options = Options {
+        comment_width: 40,
+        wrap_comments: true,
+        normalize_comments: true,
+        normalize_doc_attributes: true,
+        format_code_in_doc_comments: Some(default.width),
+        ..default
+    };
+    for (source, expected) in same.map(|text| (text, text)).into_iter().chain(changed) {
+        check_options(source.as_bytes(), expected.as_bytes(), options);
     }
 }
 
@@ -9537,6 +9642,11 @@ fn each_option_of_a_stable_toolchain_gives_the_layout_of_rustfmt() {
         case!("overflow_delimited_expr", "true", "overflow"),
         case!("condense_wildcard_suffixes", "true", "wildcards"),
         case!("reorder_impl_items", "true", "impl"),
+        case!("wrap_comments", "true", "wrap"),
+        case!("normalize_comments", "true", "normalize"),
+        case!("format_code_in_doc_comments", "true", "doc-code"),
+        case!("normalize_doc_attributes", "true", "doc-attributes"),
+        case!("format_strings", "true", "strings"),
     ] {
         let value = match name.parse() {
             Ok(number) => Value::Number(number),
@@ -9987,7 +10097,8 @@ Iterator<Item = Entity>
     }
 }
 
-/// `newline_style` selects the line ends between tokens. A token keeps its bytes, so the comment keeps `\r\n`.
+/// `newline_style` selects the line ends between tokens. A token keeps its bytes, so the comment keeps `\r\n`. A string
+/// with new rows gets the line ends of the file.
 #[test]
 fn newline_style_sets_line_ends_between_tokens() {
     let windows = b"fn f() {\r\n    /* a\r\n    b */\r\n    g();\r\n}\r\n";
@@ -9999,6 +10110,13 @@ fn newline_style_sets_line_ends_between_tokens() {
     check_options(windows, unix, style(NewlineStyle::Unix));
     check_options(unix, windows, style(NewlineStyle::Windows));
     check_options(windows, windows, style(NewlineStyle::Auto));
+    let one = b"const A: &str = \"0123456789 0123456789 012345\";\r\n";
+    let two = b"const A: &str = \"0123456789 \\\r\n                 0123456789 \\\r\n                 012345\";\r\n";
+    let options = Options {
+        format_strings: true,
+        ..width(30, Heuristics::Default)
+    };
+    check_options(one, two, options);
 }
 
 /// `Auto` takes the first line end between two tokens. It took the first one of the file: the layout removed it, and the

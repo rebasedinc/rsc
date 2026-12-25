@@ -40,6 +40,12 @@ impl Cfg {
         Self::with(options, options.width.max_width())
     }
 
+    /// Can a comment get new rows? With `format_code_in_doc_comments`, only the documentation can.
+    pub(crate) fn fills_comments(&self, doc: bool) -> bool {
+        let options = &self.options;
+        options.wrap_comments || options.normalize_comments || doc && options.format_code_in_doc_comments.is_some()
+    }
+
     /// The same settings with another `max_width`. The width of each row follows it.
     pub(crate) fn with_max(self, max: usize) -> Self {
         Self::with(self.options, max)

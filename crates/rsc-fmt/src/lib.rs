@@ -19,6 +19,7 @@ mod edits;
 mod engine;
 mod expr;
 mod file;
+mod fill;
 mod guard;
 mod items;
 mod line_ends;
@@ -33,6 +34,7 @@ mod prepare;
 mod settings;
 mod shape;
 mod stable;
+mod strings;
 mod text;
 mod tokens;
 mod types;
@@ -74,9 +76,20 @@ pub struct Options {
     pub hard_tabs: bool,
     /// Return each source as it is.
     pub disable_all_formatting: bool,
-    /// The rustfmt setting `comment_width`, 80 by default. The formatter wraps no comment. In style 2021, a comment
-    /// behind the last statement of a block gets its own row when the statement ends behind this column.
+    /// The last column of a comment with `wrap_comments`. In style 2021, a comment behind the last statement of a block
+    /// also gets its own row when the statement ends behind this column.
     pub comment_width: usize,
+    /// Give the text of a comment new rows when a row ends behind `comment_width`. Markdown shows the same text.
+    pub wrap_comments: bool,
+    /// Write `/* a */` as `// a` where no code follows in the row, and `//a` as `// a`.
+    pub normalize_comments: bool,
+    /// Write `#[doc = " a"]` as `/// a`.
+    pub normalize_doc_attributes: bool,
+    /// Give a string new rows when it does not fit. The string keeps its value. A text with line ends keeps its rows in the
+    /// input of an unknown macro.
+    pub format_strings: bool,
+    /// Give the Rust code in rows of documentation its layout, with this `max_width` and these heuristics.
+    pub format_code_in_doc_comments: Option<Width>,
     /// Sort the external crates and the imports between two blank rows, and the names in an import. Without it, a list
     /// with one name also keeps its braces.
     pub reorder_imports: bool,
@@ -215,6 +228,11 @@ impl Options {
             hard_tabs: false,
             disable_all_formatting: false,
             comment_width: 80,
+            wrap_comments: false,
+            normalize_comments: false,
+            normalize_doc_attributes: false,
+            format_strings: false,
+            format_code_in_doc_comments: None,
             reorder_imports: true,
             imports_granularity: ImportsGranularity::Preserve,
             group_imports: GroupImports::Preserve,
@@ -393,6 +411,11 @@ const LONGEST: usize = 1 << 27;
 /// A source with more than 255 nested expressions or types is [`FormatError::Unqualified`]. Each other source needs a
 /// stack of at most 2 MiB in an optimized build, and of at most 8 MiB in a build without optimization.
 pub fn format(tree: SyntaxTree<'_>, options: Options) -> Result<Layout<'_>, FormatError> {
+    layout(tree, options, false)
+}
+
+/// The layout of a file. When it must be `whole`, a macro input without a layout is [`FormatError::Unqualified`].
+fn layout(tree: SyntaxTree<'_>, options: Options, whole: bool) -> Result<Layout<'_>, FormatError> {
     let (source, edition) = (tree.source(), tree.edition());
     if options.disable_all_formatting {
         let (text, kept) = (Cow::Borrowed(source), Vec::new());
@@ -435,9 +458,12 @@ pub fn format(tree: SyntaxTree<'_>, options: Options) -> Result<Layout<'_>, Form
         Stop::Changed(row) => FormatError::Changed(row_range(row)),
     };
     // Nothing when the engine used its budget.
-    let pass = |ast: Ast<'_>| Engine::new(&ast, Cfg::new(options), edition).format_file();
-    let (layout, kept) = stable(tree, pass).map_err(error)?;
-    let out = line_ends::restore(layout, source, edition, options.newline_style);
+    let pass = |ast: Ast<'_>| {
+        let mut engine = Engine::new(&ast, Cfg::new(options), edition);
+        engine.format_file().filter(|_| !(whole && engine.lost))
+    };
+    let (text, kept) = stable(tree, pass).map_err(error)?;
+    let out = line_ends::restore(text, source, edition, options.newline_style);
     Ok(Layout {
         text: if out == source {
             Cow::Borrowed(source)

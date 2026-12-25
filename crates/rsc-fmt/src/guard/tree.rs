@@ -1,20 +1,64 @@
 //! Compares the grammatical structure of a layout with its source.
 //! The formatter guide lists the permitted spelling and list rewrites.
 
+use crate::text::is_rule;
+use alloc::borrow::Cow;
+use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::hash::{Hash, Hasher};
+use core::mem::discriminant;
 use core::ops::Range;
+use core::str::from_utf8;
 use rsc_syntax::{Base, Doc, Edition, Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
-#[derive(Hash)]
 enum Event<'a> {
     Enter(NodeKind),
     Leave,
     Token(Kind, &'a [u8]),
     Attribute(Vec<&'a [u8]>),
+    /// Adjacent rows of documentation. `true` tells that they describe the element around them.
+    Documentation(bool, Vec<&'a [u8]>),
     Imports(Vec<Vec<&'a [u8]>>),
     Crates(Vec<Vec<&'a [u8]>>),
+}
+
+impl Hash for Event<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        fn all<H: Hasher>(words: &[&[u8]], state: &mut H) {
+            words.len().hash(state);
+            words.iter().for_each(|word| meaning(word).hash(state));
+        }
+        discriminant(self).hash(state);
+        match self {
+            Self::Enter(kind) => kind.hash(state),
+            Self::Leave => {}
+            Self::Token(kind, word) => {
+                kind.hash(state);
+                meaning(word).hash(state);
+            }
+            Self::Attribute(words) => all(words, state),
+            Self::Documentation(inner, words) => {
+                inner.hash(state);
+                all(words, state);
+            }
+            Self::Imports(items) | Self::Crates(items) => {
+                items.len().hash(state);
+                items.iter().for_each(|words| all(words, state));
+            }
+        }
+    }
+}
+
+/// A word, or the value of a string between its quotes. A `\` can end a row of a string at another place.
+pub(super) fn meaning(word: &[u8]) -> Cow<'_, [u8]> {
+    let value = || {
+        let text = from_utf8(word).ok()?;
+        let value = Literal::Str.string_value(text)?;
+        Some(Cow::Owned(format!("\"{value}\"").into_bytes()))
+    };
+    let has_escape = word.starts_with(b"\"") && word.contains(&b'\\');
+    has_escape.then(value).flatten().unwrap_or(Cow::Borrowed(word))
 }
 
 /// A digest of a sequence. Each step keeps two different states apart, so one changed word always changes the result.
@@ -80,8 +124,16 @@ impl<'a> Events<'a> {
         self.last.push((event, self.at.clone()));
     }
 
-    /// Add an attribute. Adjacent derives are one list: they expand in the same order.
+    /// Add an attribute. Adjacent derives are one list: they expand in the same order. Adjacent rows of documentation are
+    /// one text.
     fn attribute(&mut self, node: SyntaxNode<'a>, source: &'a [u8]) {
+        if let Some((inner, rows)) = documentation(node, source) {
+            match self.last.last_mut() {
+                Some((Event::Documentation(last, all), _)) if *last == inner => all.extend(rows),
+                _ => self.push(Event::Documentation(inner, rows)),
+            }
+            return;
+        }
         let words = spellings(node, source);
         let derive = |words: &[&[u8]]| matches!(words, [b"#", b"[", b"derive", b"(", .., b")", b"]"]);
         match self.last.last_mut() {
@@ -111,6 +163,7 @@ impl<'a> Events<'a> {
                     paths.dedup();
                 }
                 Event::Crates(crates) => crates.sort_unstable(),
+                Event::Documentation(_, rows) => *rows = shown(rows),
                 _ => {}
             }
             if let Some(each) = &mut self.each {
@@ -303,7 +356,12 @@ fn operand_attributes(expr: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNode<'
     {
         first = inner;
     }
-    significant(first).map_while(|e| match e {
+    attributes(first)
+}
+
+/// The attributes in front of a node.
+fn attributes(node: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNode<'_>> {
+    significant(node).map_while(|e| match e {
         Element::Node(n) if n.kind() == NodeKind::Attribute => Some(n),
         _ => None,
     })
@@ -603,6 +661,114 @@ fn last_mark(mark: &[u8], node: SyntaxNode<'_>, prior: Previous, next: Option<&E
         }
 }
 
+/// The rows of a documentation comment, and whether it describes the element around it.
+fn documentation<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> Option<(bool, Vec<&'a [u8]>)> {
+    let (kind, at) = node.tokens().next()?;
+    let (Kind::LineComment(doc @ (Doc::Inner | Doc::Outer)) | Kind::BlockComment(doc @ (Doc::Inner | Doc::Outer))) =
+        kind
+    else {
+        return None;
+    };
+    Some((doc == Doc::Inner, doc_rows(&source[at])))
+}
+
+/// The rows of the documentation comment `text` behind their marks.
+pub(super) fn doc_rows(text: &[u8]) -> Vec<&[u8]> {
+    let body = &text[3..];
+    let body = body.strip_suffix(b"*/").filter(|_| text[1] == b'*').unwrap_or(body);
+    let mut rows: Vec<&[u8]> = body.split(|b| *b == b'\n').collect();
+    let behind = &mut rows[1..];
+    let has_mark = |row: &&[u8]| matches!(row.trim_ascii(), [] | [b'*', ..]);
+    if behind.iter().all(has_mark) {
+        for row in behind {
+            *row = row.trim_ascii_start().get(1..).unwrap_or_default();
+        }
+    } else {
+        // The first row has one blank. The other rows move behind it.
+        let margin = margin(behind).saturating_sub(1);
+        for row in behind {
+            *row = row.get(margin..).unwrap_or_default();
+        }
+    }
+    // Rustdoc also removes an empty first row of a block.
+    let is_empty = rows.len() > 1 && rows[0].is_empty();
+    rows.drain(..usize::from(is_empty));
+    rows
+}
+
+/// The number of blanks at the start of a row.
+fn blanks(row: &[u8]) -> usize {
+    row.len() - row.trim_ascii_start().len()
+}
+
+/// The number of blanks in front of all texts of these rows. Rustdoc removes them.
+fn margin(rows: &[&[u8]]) -> usize {
+    let texts = rows.iter().filter(|row| !row.trim_ascii().is_empty());
+    texts.map(|row| blanks(row)).min().unwrap_or(0)
+}
+
+/// What Markdown shows of the rows of documentation: the words, the complete rows of code, an empty word for a blank row,
+/// a line end around each row that is more than a part of a paragraph, and the marks of a quote at its first row.
+pub(super) fn shown<'a>(rows: &[&'a [u8]]) -> Vec<&'a [u8]> {
+    let margin = margin(rows);
+    let mut words: Vec<&[u8]> = Vec::new();
+    // The code block around a row: its mark and the blanks in front of that mark.
+    let mut code = None;
+    let mut quote: &[u8] = b"";
+    for row in rows {
+        let row = row.get(margin..).unwrap_or_default();
+        let text = row.trim_ascii();
+        if let Some((fence, front)) = code {
+            // Markdown removes these blanks from each row of the block.
+            words.push(row[blanks(row).min(front)..].trim_ascii_end());
+            let ends = text.starts_with(fence) && text.iter().all(|b| *b == fence[0]);
+            code = code.filter(|_| !ends);
+            continue;
+        }
+        if text.is_empty() {
+            if !words.is_empty() {
+                words.push(text);
+            }
+            continue;
+        }
+        let marks = 2 * text.chunks(2).take_while(|mark| *mark == b"> ").count();
+        if quote != &text[..marks] {
+            quote = &text[..marks];
+            words.extend([quote, b"\n"]);
+        }
+        let row = if marks > 0 { &row[blanks(row) + marks..] } else { row };
+        let text = row.trim_ascii();
+        let digits = text.iter().take_while(|b| b.is_ascii_digit()).count();
+        let mark = match text[digits..] {
+            [b'-' | b'*' | b'+', b' ', ..] if digits == 0 => 2,
+            [b'.' | b')', b' ', ..] if matches!(digits, 1 | 2) => digits + 2,
+            _ => 0,
+        };
+        // Four blanks start code, except in a paragraph.
+        let is_free = words.last().is_none_or(|word| matches!(*word, b"" | b"\n"));
+        if is_free && mark == 0 && row.starts_with(b"    ") {
+            words.extend([row.trim_ascii_end(), b"\n"]);
+            continue;
+        }
+        let block = &text[mark..];
+        let ticks = block
+            .iter()
+            .take_while(|b| matches!(b, b'`' | b'~') && **b == block[0])
+            .count();
+        code = (ticks > 2).then(|| (&block[..ticks], blanks(row) + mark));
+        let is_row = code.is_some() || is_rule(text) || matches!(block, [b'#' | b'|', ..]);
+        if is_row || mark > 0 {
+            words.push(b"\n");
+        }
+        words.extend(text.split(u8::is_ascii_whitespace).filter(|word| !word.is_empty()));
+        if is_row || row.ends_with(b"  ") {
+            words.push(b"\n");
+        }
+    }
+    while words.pop_if(|word| word.is_empty()).is_some() {}
+    words
+}
+
 /// Two spaces at the end of a documentation row are a line break in Markdown. One space has no meaning.
 fn spelling(kind: Kind, text: &[u8]) -> &[u8] {
     match kind {
@@ -610,6 +776,20 @@ fn spelling(kind: Kind, text: &[u8]) -> &[u8] {
         Kind::LineComment(_) if !text.ends_with(b"  ") => text.trim_ascii_end(),
         _ => text,
     }
+}
+
+/// The words of the attributes in front of an item. Its documentation stands in front of the others.
+fn attribute_words<'a>(item: SyntaxNode<'a>, source: &'a [u8]) -> Vec<&'a [u8]> {
+    let (mut rows, mut words) = (Vec::new(), Vec::new());
+    for attribute in attributes(item) {
+        match documentation(attribute, source) {
+            Some((_, more)) => rows.extend(more),
+            None => words.extend(spellings(attribute, source)),
+        }
+    }
+    let mut all = shown(&rows);
+    all.extend(words);
+    all
 }
 
 pub(super) fn trivia(kind: Kind) -> bool {
@@ -656,7 +836,8 @@ fn spellings<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> Vec<&'a [u8]> {
 
 /// The tokens of an `extern crate` item that can move. With `#[macro_use]` it binds macros for the items behind it.
 fn external_crate<'a>(item: SyntaxNode<'a>, source: &'a [u8]) -> Option<Vec<&'a [u8]>> {
-    let front = |e: &Element<'_>| matches!(e, Element::Node(n) if matches!(n.kind(), NodeKind::Attribute | NodeKind::Visibility));
+    let is_attribute = |e: &Element<'_>| matches!(e, Element::Node(n) if n.kind() == NodeKind::Attribute);
+    let front = |e: &Element<'_>| is_attribute(e) || matches!(e, Element::Node(n) if n.kind() == NodeKind::Visibility);
     let mut words = significant(item).skip_while(front).map_while(|e| match e {
         Element::Token(Kind::Keyword, r) => Some(&source[r]),
         _ => None,
@@ -664,12 +845,11 @@ fn external_crate<'a>(item: SyntaxNode<'a>, source: &'a [u8]) -> Option<Vec<&'a 
     if item.kind() != NodeKind::Item || words.next()? != b"extern" || words.next()? != b"crate" {
         return None;
     }
-    let binding: Vec<&[u8]> = significant(item)
-        .flat_map(|e| match e {
-            Element::Node(n) => spellings(n, source),
-            Element::Token(kind, r) => vec![spelling(kind, &source[r])],
-        })
-        .collect();
+    let mut binding = attribute_words(item, source);
+    binding.extend(significant(item).skip_while(is_attribute).flat_map(|e| match e {
+        Element::Node(n) => spellings(n, source),
+        Element::Token(kind, r) => vec![spelling(kind, &source[r])],
+    }));
     let macros = binding.windows(3).any(|w| matches!(w, [b"#", b"[", b"macro_use"]));
     (!macros).then_some(binding)
 }
@@ -677,15 +857,9 @@ fn external_crate<'a>(item: SyntaxNode<'a>, source: &'a [u8]) -> Option<Vec<&'a 
 /// Expand grouped imports to bindings. Each binding keeps its attributes, visibility, absolute path, and alias.
 fn import_paths<'a>(node: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>) -> Option<Vec<Vec<&'a [u8]>>> {
     let source = tree.source();
-    let mut tokens = significant(node);
+    let mut tokens = significant(node).skip_while(|e| matches!(e, Element::Node(n) if n.kind() == NodeKind::Attribute));
     let mut head = tokens.next()?;
-    let mut path = Vec::new();
-    while let Element::Node(attr) = head
-        && attr.kind() == NodeKind::Attribute
-    {
-        path.extend(spellings(attr, source));
-        head = tokens.next()?;
-    }
+    let mut path = attribute_words(node, source);
     if let Element::Node(visibility) = head {
         if visibility.kind() != NodeKind::Visibility {
             return None;
