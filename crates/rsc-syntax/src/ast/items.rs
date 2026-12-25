@@ -205,7 +205,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower a file: its inner attributes and its items.
-    pub fn file(&mut self, n: N<'_>) -> Id {
+    pub(super) fn file(&mut self, n: N<'_>) -> Id {
         let mut inner = Vec::new();
         let mut kids = Kids::new();
         for c in n.children() {
@@ -224,7 +224,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower one item.
-    pub fn item(&mut self, n: N<'_>) -> Id {
+    pub(super) fn item(&mut self, n: N<'_>) -> Id {
         let (mut lo, hi) = n.span();
         let els = self.els(n);
         let mut cur = Cur { els: &els, i: 0 };

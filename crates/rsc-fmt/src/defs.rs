@@ -8,7 +8,7 @@ use crate::tokens::words;
 use crate::wide::shift;
 use crate::{Cfg, Engine, ImportsGranularity, R};
 use alloc::vec::Vec;
-use rsc_syntax::ast::{Ast, Id, K, N};
+use rsc_syntax::ast::{Ast, Id, K};
 use rsc_syntax::{Edition, Kind, lex, parse};
 
 /// The layout of `text` as a file with other limits. Nothing when a part of it has no layout.
@@ -18,11 +18,7 @@ fn snippet(outer: &mut Engine<'_>, text: &[u8], cfg: Cfg, opaque: &[Vec<u8>]) ->
     if tree.diagnostics().iter().any(|d| d.rejects_parse()) {
         return None;
     }
-    let mut ast = Ast::new(&tree);
-    let file = ast.file(N::new(tree.root()));
-    if ast.too_deep {
-        return None;
-    }
+    let ast = Ast::new(&tree)?;
     let mut e = Engine::new(&ast, cfg, outer.edition);
     e.steps = outer.steps;
     e.depth = outer.depth + 1;
@@ -31,7 +27,7 @@ fn snippet(outer: &mut Engine<'_>, text: &[u8], cfg: Cfg, opaque: &[Vec<u8>]) ->
     e.opaque = opaque.to_vec();
     e.definition = true;
     e.in_definition = true;
-    let out = e.format_file(file);
+    let out = e.format_file();
     outer.steps = e.steps;
     let out = out?;
     (!e.lost && !has_loose_end(&out)).then_some(out)

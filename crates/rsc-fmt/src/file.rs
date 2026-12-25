@@ -24,8 +24,9 @@ fn group_format(shape: Shape) -> Format {
 
 impl<'a> Engine<'a> {
     /// The text of the file. Nothing when the engine used its budget.
-    pub(crate) fn format_file(&mut self, file: Id) -> Option<Vec<u8>> {
+    pub(crate) fn format_file(&mut self) -> Option<Vec<u8>> {
         let ast = self.ast;
+        let file = ast.root;
         let hi = pos(ast.src.len());
         let mut out = Vec::with_capacity(ast.src.len() + 64);
         // `skip_empty_lines`.
@@ -268,7 +269,7 @@ impl<'a> Engine<'a> {
         }
         let mark = self.mark();
         let names = (self.skip_macros.len(), self.skip_attrs.len());
-        if !member && !self.ast.attrs.is_empty() {
+        if !member {
             self.add_skips(id);
             let body = self.ast.item_of(id).body;
             if body != NONE {

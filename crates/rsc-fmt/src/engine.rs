@@ -432,7 +432,7 @@ impl<'a> Engine<'a> {
 mod tests {
     use super::{Cfg, Engine};
     use crate::{Options, StyleEdition};
-    use rsc_syntax::ast::{Ast, N};
+    use rsc_syntax::ast::Ast;
     use rsc_syntax::{Edition, parse};
 
     /// A pass that uses up its budget has no result. A rule that stops early could return a text without some tokens.
@@ -442,12 +442,11 @@ mod tests {
 #[derive(Clone)] struct S { a: u8, b: Vec<u8> }
 fn f() { let value = first(second, third.fourth().fifth(|x| { match x { A => b, _ => c } }))?; println!(\"{}\", a + b); }";
         let tree = parse(source, Edition::E2021);
-        let mut ast = Ast::new(&tree);
-        let file = ast.file(N::new(tree.root()));
+        let ast = Ast::new(&tree).expect("tree");
         let format = |steps| {
             let mut engine = Engine::new(&ast, Cfg::new(Options::new(StyleEdition::E2024)), Edition::E2021);
             engine.steps = steps;
-            (engine.format_file(file), steps.saturating_sub(engine.steps))
+            (engine.format_file(), steps.saturating_sub(engine.steps))
         };
         let (complete, used) = format(usize::MAX);
         assert!(complete.is_some());

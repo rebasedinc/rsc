@@ -44,7 +44,7 @@ pub const NONE: Id = u32::MAX;
 
 /// The expressions and types that can stand in each other. The rules call themselves for each level, so the limit keeps
 /// them on the 2 MiB stack of a thread. The files of 1,783 published crates need 65 levels at most.
-pub const MOST_NESTED: usize = 256;
+const MOST_NESTED: usize = 256;
 
 /// The expressions on the left side of each other whose rules can call themselves. A longer list uses a loop.
 pub const SHORT_LIST: usize = 16;
@@ -340,19 +340,21 @@ pub struct Node {
     pub b: u32,
 }
 
-/// The tree of one file or of one macro argument.
+/// The tree of one file with the arguments of its macro calls.
 #[derive(Debug)]
 pub struct Ast<'a> {
-    /// The complete source, also for the tree of a macro argument.
+    /// The source.
     pub src: &'a [u8],
+    /// The node of the file.
+    pub root: Id,
     /// Each node. A child stands in front of its parent.
     pub nodes: Vec<Node>,
     /// The items and variants. The field `a` of their node is the index.
     pub items: Vec<Item>,
     /// The children of all nodes.
-    pub ids: Vec<Id>,
+    ids: Vec<Id>,
     /// The attributes in the order of their nodes.
-    pub attrs: Vec<Attr>,
+    attrs: Vec<Attr>,
     /// Each comment: start, end, `true` for a line comment.
     pub comments: Vec<(u32, u32, bool)>,
     /// A literal holds `//` or `/*`.
@@ -360,7 +362,7 @@ pub struct Ast<'a> {
     /// The expressions and types around the current one.
     depth: usize,
     /// More than [`MOST_NESTED`] parts nest, so the tree is not complete.
-    pub too_deep: bool,
+    too_deep: bool,
     /// An expression has more than [`SHORT_LIST`] others on its left side.
     pub has_long_list: bool,
     /// The finished left side of the next expression.
@@ -368,18 +370,13 @@ pub struct Ast<'a> {
 }
 
 /// A node of a syntax tree. The tree of a macro argument starts at the source position `base`.
-#[derive(Clone, Copy, Debug)]
-pub struct N<'t> {
+#[derive(Clone, Copy)]
+struct N<'t> {
     node: SyntaxNode<'t>,
     base: u32,
 }
 
 impl<'t> N<'t> {
-    /// A node of the tree of the complete source.
-    pub fn new(node: SyntaxNode<'t>) -> Self {
-        Self { node, base: 0 }
-    }
-
     fn kind(self) -> NodeKind {
         self.node.kind()
     }
@@ -513,34 +510,37 @@ fn lit_class(kind: Option<Kind>) -> u32 {
 }
 
 impl<'a> Ast<'a> {
-    /// An empty tree with the comments of `tree`.
-    pub fn new(tree: &'a SyntaxTree<'a>) -> Self {
-        let mut comments = Vec::new();
-        let mut quoted_marks = false;
-        for (kind, r) in tree.root().tokens() {
-            match kind {
-                Kind::LineComment(_) => comments.push((pos(r.start), pos(r.end), true)),
-                Kind::BlockComment(_) => comments.push((pos(r.start), pos(r.end), false)),
-                Kind::Literal(_) => {
-                    let text = &tree.source()[r];
-                    quoted_marks |= text.windows(2).any(|w| w == b"//" || w == b"/*");
-                }
-                _ => {}
-            }
-        }
-        Self {
+    /// The tree of a file. Nothing when more than 256 expressions and types nest.
+    #[must_use]
+    pub fn new(tree: &'a SyntaxTree<'a>) -> Option<Self> {
+        let mut ast = Self {
             src: tree.source(),
+            root: NONE,
             nodes: Vec::new(),
             items: Vec::new(),
             ids: Vec::new(),
             attrs: Vec::new(),
-            comments,
-            quoted_marks,
+            comments: Vec::new(),
+            quoted_marks: false,
             depth: 0,
             too_deep: false,
             has_long_list: false,
             left: None,
+        };
+        let node = tree.root();
+        for (kind, r) in node.tokens() {
+            match kind {
+                Kind::LineComment(_) => ast.comments.push((pos(r.start), pos(r.end), true)),
+                Kind::BlockComment(_) => ast.comments.push((pos(r.start), pos(r.end), false)),
+                Kind::Literal(_) => {
+                    let text = &tree.source()[r];
+                    ast.quoted_marks |= text.windows(2).any(|w| w == b"//" || w == b"/*");
+                }
+                _ => {}
+            }
         }
+        ast.root = ast.file(N { node, base: 0 });
+        (!ast.too_deep).then_some(ast)
     }
 
     /// The node of an index.
@@ -717,7 +717,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower one expression.
-    pub fn expr(&mut self, n: N<'_>) -> Id {
+    fn expr(&mut self, n: N<'_>) -> Id {
         self.nested(n, Self::expr_list)
     }
 
@@ -1194,7 +1194,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower one path.
-    pub fn path(&mut self, n: N<'_>) -> Id {
+    fn path(&mut self, n: N<'_>) -> Id {
         let (lo, hi) = n.span();
         let els = self.els(n);
         // Most paths are one name.
@@ -1599,7 +1599,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower a block. `lo` is the start of its first keyword.
-    pub fn block(&mut self, n: N<'_>, lo: u32, label: u32, flags: u16) -> Id {
+    fn block(&mut self, n: N<'_>, lo: u32, label: u32, flags: u16) -> Id {
         let hi = n.hi();
         let mut kids = Kids::new();
         let mut inner = Vec::new();
@@ -1707,7 +1707,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower one pattern.
-    pub fn pat(&mut self, n: N<'_>) -> Id {
+    fn pat(&mut self, n: N<'_>) -> Id {
         let (lo, hi) = n.span();
         let els = self.els(n);
         let mut i = 0;
@@ -1990,7 +1990,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Lower one type.
-    pub fn ty(&mut self, n: N<'_>) -> Id {
+    fn ty(&mut self, n: N<'_>) -> Id {
         self.nested(n, Self::ty_rule)
     }
 

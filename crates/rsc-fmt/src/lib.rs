@@ -42,7 +42,7 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::ops::Range;
 use engine::{Cfg, Engine, R};
-use rsc_syntax::ast::{Ast, N};
+use rsc_syntax::ast::Ast;
 use rsc_syntax::{ParseDiagnostic, SyntaxTree, parse};
 pub use settings::{Migration, Refusal, Settings, Value, Values};
 use stable::{Stop, stable};
@@ -400,10 +400,5 @@ fn row_range(source: &[u8], row: usize) -> Range<usize> {
 /// One pass over a source without `\r\n` and without a syntax error. Nothing when the source is too deep, or when the
 /// engine used its budget.
 fn pass(tree: &SyntaxTree<'_>, options: Options) -> Option<Vec<u8>> {
-    let mut ast = Ast::new(tree);
-    let file = ast.file(N::new(tree.root()));
-    if ast.too_deep {
-        return None;
-    }
-    Engine::new(&ast, Cfg::new(options), tree.edition()).format_file(file)
+    Engine::new(&Ast::new(tree)?, Cfg::new(options), tree.edition()).format_file()
 }
