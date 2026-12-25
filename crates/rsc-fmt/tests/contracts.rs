@@ -13646,6 +13646,30 @@ fn source_rows_of_a_macro_call_stay_in_each_pass() {
     check_launch_pairs(source, source);
 }
 
+/// A colon without a bound goes away, as in rustfmt. The complete item kept its source.
+#[test]
+fn a_colon_without_a_bound_goes_away() {
+    let source = b"struct S<'a: , T: , const N: usize>(&'a [T; N])   ;
+impl<'a: , T: , const N: usize> S<'a, T, N> { fn f<'b: >(x: &'b u8)   {} }
+trait C<T: = u8>: { type D: ; }
+trait E: where Self: Sized { fn   f(); }
+";
+    let expected = b"struct S<'a, T, const N: usize>(&'a [T; N]);
+impl<'a, T, const N: usize> S<'a, T, N> {
+    fn f<'b>(x: &'b u8) {}
+}
+trait C<T = u8> {
+    type D;
+}
+trait E where
+    Self: Sized,
+{
+    fn f();
+}
+";
+    check_launch_pairs(source, expected);
+}
+
 /// A macro call that is only too deep at its place has a layout at another one. The call kept its source rows at the
 /// deep place, so each pass moved the closure around it to the right.
 #[test]

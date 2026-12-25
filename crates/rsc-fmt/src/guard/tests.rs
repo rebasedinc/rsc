@@ -205,6 +205,10 @@ fn tree_comparison_accepts_only_spellings_without_effect() {
         ("pub(in super) extern crate a;", "pub(super) extern crate a;"),
         ("use a::{b as b, c as r#c};", "use a::{b, c};"),
         ("fn f() { S { a: a, #[x] r#b: r#b } }", "fn f() { S { a, #[x] r#b } }"),
+        (
+            "trait A: { type B<'a: >: where Self: 'a; } fn f<T: = u8,>() {}",
+            "trait A { type B<'a> where Self: 'a; } fn f<T = u8>() {}",
+        ),
     ] {
         assert!(same(old, new), "{old}");
     }
@@ -243,6 +247,8 @@ fn tree_comparison_accepts_only_spellings_without_effect() {
         ("fn f() { S { a: a::<u8> } }", "fn f() { S { a } }"),
         ("fn f() { S { a: #[x] a } }", "fn f() { S { a } }"),
         ("fn f() { let S { a: a } = b; }", "fn f() { let S { a } = b; }"),
+        ("type A = dyn B<C: >;", "type A = dyn B<C>;"),
+        ("type A = dyn B<C<'a>: >;", "type A = dyn B<C<'a>>;"),
     ] {
         assert!(!same(old, new), "{old}");
     }

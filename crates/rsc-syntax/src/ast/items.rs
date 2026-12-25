@@ -404,9 +404,6 @@ impl<'a> Ast<'a> {
                 }
                 if cur.punct(b':').is_some() {
                     it.bounds = self.bounds_node(cur);
-                    if it.bounds == NONE {
-                        return None;
-                    }
                 }
                 it.preds = self.opt_where(cur)?;
                 self.item_body(cur, it, kids, inner)?;
@@ -417,9 +414,6 @@ impl<'a> Ast<'a> {
                 it.generics = self.opt_generics(cur)?;
                 if cur.punct(b':').is_some() {
                     it.bounds = self.bounds_node(cur);
-                    if it.bounds == NONE {
-                        return None;
-                    }
                 }
                 it.preds = self.opt_where(cur)?;
                 if let Some(at) = cur.punct(b'=') {
@@ -616,6 +610,7 @@ impl<'a> Ast<'a> {
         }
     }
 
+    /// The bounds behind a colon. Rust also accepts a colon without a bound.
     fn bounds_node(&mut self, cur: &mut Cur<'_, '_>) -> Id {
         let mut all = Kids::new();
         let hi = self.bounds(cur.els, &mut cur.i, &mut all);
@@ -670,17 +665,17 @@ impl<'a> Ast<'a> {
                 cur.token()?
             };
             let mut hi = name.1;
-            if cur.punct(b':').is_some() {
+            if let Some(at) = cur.punct(b':') {
+                hi = at + 1;
                 if flags == CONST {
                     let t = cur.node(NodeKind::Type)?;
                     hi = t.span().1;
                     parts[1] = self.ty(t);
                 } else {
                     parts[0] = self.bounds_node(&mut cur);
-                    if parts[0] == NONE {
-                        return None;
+                    if parts[0] != NONE {
+                        hi = self.get(parts[0]).hi;
                     }
-                    hi = self.get(parts[0]).hi;
                 }
             }
             if cur.punct(b'=').is_some() {

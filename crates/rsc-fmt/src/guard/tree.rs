@@ -314,6 +314,7 @@ enum Previous {
     ArmArrow,
     ArmBody,
     ClosureParameter,
+    GenericParameter,
     Label,
 }
 
@@ -354,6 +355,8 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Events<
                     Previous::ArmBody
                 } else if node.kind() == NodeKind::Expression && inner.kind() == NodeKind::Parameter {
                     Previous::ClosureParameter
+                } else if matches!(inner.kind(), NodeKind::TypeParameter | NodeKind::LifetimeParameter) {
+                    Previous::GenericParameter
                 } else {
                     Previous::Other
                 };
@@ -514,7 +517,7 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Events<
                 if kind == Kind::Punct(b'(') && node.kind() == NodeKind::Path && separator(&events.last) {
                     events.cut(2);
                 }
-                if text == b"+" && last_plus(*node, children.peek()) {
+                if last_mark(text, *node, *prior, children.peek()) {
                     continue;
                 }
                 if text == b"\"C\"" && *prior == Previous::Extern {
@@ -571,16 +574,23 @@ fn separator(events: &[(Event<'_>, Range<usize>)]) -> bool {
     matches!(events, [.., (Event::Token(_, b":"), _), (Event::Token(_, b":"), _)])
 }
 
-/// Is this `+` the last mark of a list of bounds?
-fn last_plus(node: SyntaxNode<'_>, next: Option<&Element<'_>>) -> bool {
-    matches!(
-        node.kind(),
-        NodeKind::Generics | NodeKind::Where | NodeKind::Type | NodeKind::Item
-    ) && match next {
-        None => true,
-        Some(Element::Token(kind, _)) => matches!(kind, Kind::Punct(b',' | b'>' | b'=' | b';' | b'{' | b')')),
-        Some(Element::Node(n)) => matches!(n.kind(), NodeKind::Where | NodeKind::Block),
-    }
+/// Is this the last `+` of a list of bounds, or the colon of a list without a bound? A predicate needs that colon, and in
+/// an argument such as `Item:` it has a meaning.
+fn last_mark(mark: &[u8], node: SyntaxNode<'_>, prior: Previous, next: Option<&Element<'_>>) -> bool {
+    let ends_bounds = match mark {
+        b"+" => matches!(
+            node.kind(),
+            NodeKind::Generics | NodeKind::Where | NodeKind::Type | NodeKind::Item
+        ),
+        b":" => node.kind() == NodeKind::Item || prior == Previous::GenericParameter,
+        _ => false,
+    };
+    ends_bounds
+        && match next {
+            None => true,
+            Some(Element::Token(kind, _)) => matches!(kind, Kind::Punct(b',' | b'>' | b'=' | b';' | b'{' | b')')),
+            Some(Element::Node(n)) => matches!(n.kind(), NodeKind::Where | NodeKind::Block),
+        }
 }
 
 /// Two spaces at the end of a documentation row are a line break in Markdown. One space has no meaning.
