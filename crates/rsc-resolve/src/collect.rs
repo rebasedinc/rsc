@@ -1442,7 +1442,7 @@ impl<'t> Collector<'t, '_> {
     }
 
     fn item(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize) {
-        let attrs = Attrs::read(node, self.cfg, false);
+        let mut attrs = Attrs::read(node, self.cfg, false);
         match attrs.active {
             Some(true) => {}
             Some(false) => return,
@@ -1472,10 +1472,14 @@ impl<'t> Collector<'t, '_> {
             } else {
                 self.links.get(&(file, node.range().start)).map(|&f| files[f].1.root())
             };
-            match body.map(|b| Attrs::read(b, self.cfg, true).active) {
-                Some(Some(false)) => return,
-                Some(None) => return self.partial("cfg"),
-                _ => {}
+            if let Some(own) = body.map(|b| Attrs::read(b, self.cfg, true)) {
+                match own.active {
+                    Some(true) => {}
+                    Some(false) => return,
+                    None => return self.partial("cfg"),
+                }
+                // `#![macro_use]` in the body has the same effect as the attribute of the item.
+                attrs.macro_use = attrs.macro_use.or(own.macro_use);
             }
         }
         let nominal = self.visibility(node, module);

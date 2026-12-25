@@ -300,7 +300,7 @@ impl<'s> Project<'s> {
                     .extend(dep.links.dependencies.iter().map(|(&k, v)| (k, v.clone())));
             }
             let view = view.expand(|path| host.file(key, path), Some(host), &cancel)?;
-            let interface = Arc::new(view.interface()?);
+            let interface = Arc::new(view.interface());
             project.by_key.insert(key, slot);
             project.units.push((*unit, view, interface));
             for user in users.get(key).into_iter().flatten() {
@@ -460,7 +460,7 @@ impl Expanded<'_> {
             .filter(|&slot| slot != self.links.slot)
     }
 
-    fn interface(&self) -> Result<Interface, Error> {
+    fn interface(&self) -> Interface {
         let loaded = self.loaded();
         let model = loaded.model(&self.input, true, Some(self));
         let mut symbols = Vec::with_capacity(model.defs.len());
@@ -501,7 +501,8 @@ impl Expanded<'_> {
                             && !model.builtins.contains_key(&def)
                             && symbols[def].rules.is_none()
                         {
-                            symbols[def].rules = Some(self.rule_tokens(self.id(&loaded.files, item.file), item)?);
+                            // A definition that a person has not finished has no rules. Each call of it is a gap.
+                            symbols[def].rules = self.rule_tokens(self.id(&loaded.files, item.file), item).ok();
                         }
                         Ok(Address { unit: self.slot(), def })
                     }
@@ -535,12 +536,12 @@ impl Expanded<'_> {
         let builtins = builtins.collect();
         let missing = model.unavailable;
         let paths = self.files.iter().map(|(path, file)| (file.id, path.clone())).collect();
-        Ok(Interface {
+        Interface {
             symbols,
             builtins,
             paths,
             names,
             missing,
-        })
+        }
     }
 }

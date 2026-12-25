@@ -168,7 +168,8 @@ pub struct Crate<'s> {
     resolving: Scopes,
     /// The scope that each module, enum and trait opens.
     opened: Scopes,
-    externs: Vec<String>,
+    /// The crate behind each name that a path can start with in every module. `self` is this crate.
+    crates: BTreeMap<String, String>,
     partial: Option<&'static str>,
     /// The size of a pointer of the target in bytes, from `target_pointer_width`.
     pointer: Option<u64>,
@@ -330,7 +331,7 @@ impl<'s> Crate<'s> {
     }
 
     fn from_loaded(loaded: Loaded<'s>, input: &Input<'_>, view: Option<&'s expand::Expanded<'s>>) -> Self {
-        let (parents, items, modules, incomplete, (features, library), (names, resolving, opened)) = {
+        let (parents, items, modules, incomplete, (features, library, crates), (names, resolving, opened)) = {
             let mut model = loaded.model(input, false, view);
             let (lower, done) = levels::compute(&model, false);
             let (upper, bounded) = levels::compute(&model, true);
@@ -377,7 +378,7 @@ impl<'s> Crate<'s> {
             // An attribute that the host cannot decide can state a feature or another library.
             let library = model.library.filter(|_| model.partial != Some("cfg"));
             let features = model.features.iter().map(|f| (*f).to_owned()).collect();
-            let root = (features, library);
+            let root = (features, library, model.crates());
             (parents, items, modules, model.partial, root, model.tables())
         };
         let Loaded {
@@ -401,7 +402,7 @@ impl<'s> Crate<'s> {
             names,
             resolving,
             opened,
-            externs: input.crates.iter().map(|c| (*c).to_owned()).collect(),
+            crates,
             partial: partial.or(incomplete),
             pointer: [("64", 8), ("32", 4), ("16", 2)].into_iter().find_map(|(bits, bytes)| {
                 (input.cfg)("target_pointer_width", Some(bits))
@@ -430,7 +431,7 @@ impl<'s> Crate<'s> {
     /// What `path` names where the definition at `start` of file `file` writes it: a type, a module or, with `value`,
     /// a function, a constant or a static. The lookup starts at the scope of the definition, so a body that declares
     /// items of its own needs the start of an item of that block. `None` when the facts cannot tell: a definition
-    /// without facts, a path below a name that a glob import can bind, or a crate that `extern crate` renames.
+    /// without facts, or a path below a name that a glob import can bind.
     #[must_use]
     pub fn named(&self, file: usize, start: usize, path: &[&str], value: bool) -> Option<Named> {
         // A parent has a smaller index than its scope, so each walk ends.
@@ -492,9 +493,12 @@ impl<'s> Crate<'s> {
                 }
                 Some(_) => return None,
                 None if i == 0
-                    && (matches!(*part, "std" | "core" | "alloc") || self.externs.iter().any(|c| c == part)) =>
+                    && let Some(name) = self.crates.get(*part) =>
                 {
-                    foreign = Some((*part).to_owned());
+                    match &**name {
+                        "self" => scope = 0,
+                        _ => foreign = Some(name.clone()),
+                    }
                 }
                 None if path.len() == 1 => return Some(open.map_or(Named::Free, Named::Glob)),
                 None => return None,

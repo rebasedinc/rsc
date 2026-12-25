@@ -1208,6 +1208,76 @@ fn outside_items_behind_globs() {
     assert_eq!(facts.globs(0, outer).count(), 0);
 }
 
+/// Contract: a local name of an outside item gives its path from the name of its crate.
+/// Catches a crate that `extern crate` renames, a renamed module behind `self` or `crate`, an item with the name of its
+/// crate and a name of the prelude. Each of them hid an item of a pinned package.
+/// Oracle: the Rust reference (Extern crate declarations; Use declarations; Preludes).
+#[test]
+fn renamed_outside_items() {
+    let source = "
+        extern crate alloc as heap;
+        extern crate self as own;
+        use core::mem as memory;
+        mod item { pub struct Local; }
+        mod inner {
+            use Option::{self as Maybe, Some as Just};
+            use heap::vec as list;
+            use heap::{alloc, vec::Vec as List, string::*};
+            use self::list::IntoIter;
+            use crate::memory::MaybeUninit;
+            fn probe() {}
+        }
+    ";
+    let facts = Crate::read("lib.rs", &input(Edition::E2024), &mut |_| Some(source.as_bytes()));
+    let probe = source.find("fn probe").expect("probe");
+    let named = |path: &[&str]| facts.named(0, probe, path, false);
+    let outside = |path: &str| Some(Named::Foreign(path.to_owned()));
+    for (path, expected) in [
+        (&["heap", "rc", "Rc"][..], "alloc::rc::Rc"),
+        (&["alloc"], "alloc::alloc"),
+        (&["alloc", "Layout"], "alloc::alloc::Layout"),
+        (&["List"], "alloc::vec::Vec"),
+        (&["IntoIter"], "alloc::vec::IntoIter"),
+        (&["MaybeUninit"], "core::mem::MaybeUninit"),
+        (&["Maybe"], "std::prelude::v1::Option"),
+        (&["Just"], "std::prelude::v1::Option::Some"),
+    ] {
+        assert_eq!(named(path), outside(expected), "{path:?}");
+    }
+    let local = source.find("pub struct Local").expect("local type");
+    assert_eq!(named(&["own", "item", "Local"]), Some(Named::Local(0, local)));
+    assert_eq!(facts.globs(0, probe).collect::<Vec<_>>(), ["alloc::string"]);
+}
+
+/// Contract: an inner `#![macro_use]` has the effect of the attribute on the `mod` item.
+/// Catches a crate that keeps each macro of such a file to itself, as the pinned `object` would.
+/// Oracle: the Rust reference (The macro_use attribute).
+#[test]
+fn inner_macro_use() {
+    let files = [
+        ("lib.rs", "mod macros; const V: u8 = seven!();"),
+        ("macros.rs", "#![macro_use] macro_rules! seven { () => { 7 } }"),
+    ];
+    let load = |path: &str| files.iter().find(|f| f.0 == path).map(|f| f.1.as_bytes());
+    let view = Expanded::read("test", "lib.rs", input(Edition::E2024), load, || false).expect("bounded crate");
+    assert_eq!(view.gaps(), &[]);
+    assert_eq!(view.calls().len(), 1);
+}
+
+/// Contract: a macro or a call that a person has not finished is a gap of that call.
+/// Catches a refusal of the whole crate. It takes each type and each name from the editor during such an edit.
+#[test]
+fn unfinished_macros() {
+    let source = "macro_rules! one { () => { 1 } } macro_rules! half const A: u8 = half!(); const B: u8 = one!(); fn f() { one!(";
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.calls().iter().map(|c| &*c.name).collect::<Vec<_>>(), ["one"]);
+    let gaps = view.gaps().iter().filter(|g| g.site.is_some());
+    assert_eq!(
+        gaps.map(|g| (&*g.name, &g.reason)).collect::<Vec<_>>(),
+        [("half", &Error::Definition), ("one", &Error::Definition)]
+    );
+}
+
 /// The compiler removes a `#[test]` function without `cfg(test)`. The host states this configuration.
 #[test]
 fn test_functions() {

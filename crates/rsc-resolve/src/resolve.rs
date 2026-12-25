@@ -3,6 +3,7 @@
 use crate::collect::{DEPTH, Decl, DefKind, Key, Model, Ns, Space, Target};
 use crate::expand::{Address, Error};
 use crate::{Named, Names, Scopes, Visibility};
+use std::collections::BTreeMap;
 
 /// The first segment selects the starting module. A captured last segment retains its own access.
 #[derive(Clone, Copy, Default)]
@@ -181,6 +182,32 @@ impl<'t> Model<'t> {
             .map_or(Decl::Foreign, Decl::Linked)
     }
 
+    /// A type of the standard prelude, without the source of the library.
+    fn prelude(&self, name: &str, ns: Ns) -> Option<Decl<'t>> {
+        let known = ns == Ns::Type && self.links.is_none() && self.library.is_some() && PRELUDE.contains(&name);
+        known.then_some(Decl::Foreign)
+    }
+
+    /// The crate that an `extern crate` item names.
+    fn original(&self, d: usize) -> Option<&'t str> {
+        let words = (self.defs[d].kind == DefKind::ExternCrate).then(|| crate::collect::direct(self.defs[d].node))?;
+        words.get(2).map(|w| w.0)
+    }
+
+    /// Each crate that a path can start with in every module. An `extern crate` item of the root can rename one.
+    pub(crate) fn crates(&self) -> BTreeMap<String, String> {
+        let known = ["std", "core", "alloc"]
+            .into_iter()
+            .chain(self.externs.iter().map(String::as_str));
+        let root = self.scopes.first().into_iter().flat_map(|root| &root.names);
+        let own = root.filter_map(|(key, decl)| match decl {
+            Decl::Def(d) => Some((key.name, self.original(*d)?)),
+            _ => None,
+        });
+        let named = known.map(|name| (name, name)).chain(own);
+        named.map(|(name, own)| (name.to_owned(), own.to_owned())).collect()
+    }
+
     /// The binding that import `i` names in one namespace.
     fn lookup(&self, i: usize, name: &'t str, ns: Ns) -> Option<Decl<'t>> {
         if ns == Ns::Macro
@@ -198,7 +225,9 @@ impl<'t> Model<'t> {
             }
             Target::Lexical => self
                 .first(self.imports[i].scope, name, ns, Some(i))
-                .or_else(|| (ns == Ns::Type && self.external(name)).then(|| self.extern_decl(name))),
+                .or_else(|| (ns == Ns::Type && self.external(name)).then(|| self.extern_decl(name)))
+                .or_else(|| self.prelude(name, ns)),
+            Target::External if !self.imports[i].path.is_empty() => (ns == Ns::Type).then_some(Decl::Foreign),
             Target::External => (ns == Ns::Type).then(|| self.extern_decl(name)),
             Target::Linked(module) => self.links?.get(module, name, ns).ok().map(Decl::Linked),
             Target::Missing | Target::Unknown => None,
@@ -277,15 +306,12 @@ impl<'t> Model<'t> {
         match self.end(decl) {
             Some(Decl::Def(d)) => match self.defs[d].kind {
                 DefKind::Mod(s) | DefKind::Enum(s) | DefKind::Trait(s) => Target::Scope(s),
-                DefKind::ExternCrate => {
-                    let words = crate::collect::direct(self.defs[d].node);
-                    let original = words.get(2).map(|w| w.0);
-                    match original.and_then(|name| self.links?.root(name)) {
-                        Some(address) => Target::Linked(address),
-                        None if original == Some("self") && self.links.is_some() => Target::Scope(0),
-                        None => Target::External,
-                    }
-                }
+                DefKind::ExternCrate => match self.original(d) {
+                    Some("self") => Target::Scope(0),
+                    name => name
+                        .and_then(|name| self.links?.root(name))
+                        .map_or(Target::External, Target::Linked),
+                },
                 _ => Target::Missing,
             },
             Some(Decl::Linked(addr)) => Target::Linked(addr),
@@ -344,7 +370,9 @@ impl<'t> Model<'t> {
                 None if self.external(name) || matches!(self.extern_decl(name), Decl::Def(_)) => {
                     self.follow(self.extern_decl(name))
                 }
-                None => Target::Missing,
+                None => self
+                    .prelude(name, Ns::Type)
+                    .map_or(Target::Missing, |decl| self.follow(decl)),
             },
         };
         for &name in rest {
@@ -582,40 +610,61 @@ impl<'t> Model<'t> {
         }
     }
 
-    /// The path of the item of another crate that an import binding names, from the name of that crate.
-    /// A crate that `extern crate` renames gives none.
+    /// The path of the item of another crate that a binding names, from the name of that crate.
     fn foreign_path(&self, decl: Decl<'t>, depth: usize) -> Option<String> {
         let depth = depth.checked_sub(1)?;
+        if let Decl::Def(d) = decl {
+            return self.original(d).map(str::to_owned);
+        }
         let source = self.source(decl)?;
         if !matches!(source, Decl::Foreign | Decl::Linked(_)) {
             return self.foreign_path(source, depth);
         }
         // A glob import of another crate does not state the module of the item.
         let Decl::Single(i, _) = decl else { return None };
+        let name = self.imports[i].name?;
+        if self.imports[i].path.is_empty() {
+            return Some(self.outer(name));
+        }
+        Some(self.foreign_module(i, depth)? + "::" + name)
+    }
+
+    /// The path of the module of another crate that holds the names of import `i`.
+    fn foreign_module(&self, i: usize, depth: usize) -> Option<String> {
         let import = &self.imports[i];
-        let name = import.name?;
-        let Some((&head, rest)) = import.path.split_first() else {
-            return Some(name.to_owned());
+        let mut scope = if self.modern { import.scope } else { 0 };
+        let mut parts = import.path.iter();
+        // Modules of this crate can come before the local name of a crate or of a module of one.
+        let mut path = loop {
+            let part = *parts.next()?;
+            scope = match part {
+                _ if import.global && self.modern => break self.outer(part),
+                "crate" => 0,
+                "self" => self.normal(scope),
+                "super" => self.parent_module(self.normal(scope))?,
+                _ => match self.first(scope, part, Ns::Type, Some(i)) {
+                    None => break self.outer(part),
+                    Some(decl) => match self.follow(decl) {
+                        Target::Scope(inner) => inner,
+                        _ => break self.foreign_path(decl, depth)?,
+                    },
+                },
+            };
         };
-        // The first name is a crate, or a local name for a crate or for a module of one.
-        let alias = if import.global && self.modern {
-            None
-        } else {
-            self.first(if self.modern { import.scope } else { 0 }, head, Ns::Type, Some(i))
-        };
-        let mut path = match alias {
-            None => head.to_owned(),
-            Some(local) => match self.end(local)? {
-                Decl::Def(_) if self.external(head) => head.to_owned(),
-                Decl::Foreign | Decl::Linked(_) => self.foreign_path(local, depth)?,
-                _ => return None,
-            },
-        };
-        for part in rest.iter().chain([&name]) {
+        for part in parts {
             path.push_str("::");
             path.push_str(part);
         }
         Some(path)
+    }
+
+    /// The path of a name that no scope binds: a crate, or an item of the standard prelude.
+    fn outer(&self, name: &str) -> String {
+        match (self.extern_decl(name), self.library) {
+            (Decl::Def(d), _) if let Some(original) = self.original(d) => original.to_owned(),
+            (_, Some(library)) if !self.external(name) => format!("{library}::prelude::v1::{name}"),
+            _ => name.to_owned(),
+        }
     }
 
     /// The names of each scope in owned form, the scope that resolves the paths of each definition, and the scope
@@ -628,8 +677,8 @@ impl<'t> Model<'t> {
             .map(|scope| {
                 // The key of a glob import of another crate holds the index of the import after its own.
                 let globs = scope.names.keys().filter(|k| k.name == "*").map(|k| {
-                    let import = k.anon.checked_sub(1).and_then(|i| self.imports.get(i));
-                    import.map_or_else(Box::default, |i| i.path.join("::").into())
+                    let path = k.anon.checked_sub(1).and_then(|i| self.foreign_module(i, DEPTH));
+                    path.unwrap_or_default().into()
                 });
                 let mut names = Names {
                     parent: scope.parent,
@@ -639,6 +688,9 @@ impl<'t> Model<'t> {
                 };
                 for (k, decl) in scope.names.iter().filter(|(k, _)| k.anon == 0) {
                     let named = match self.end(*decl) {
+                        Some(end @ Decl::Def(d)) if self.follow(end) == Target::External => {
+                            self.original(d).map(|name| Named::Foreign(name.to_owned()))
+                        }
                         Some(Decl::Def(d)) => Some(Named::Local(key(d).0, key(d).1)),
                         Some(Decl::Foreign | Decl::Linked(_)) => self.foreign_path(*decl, DEPTH).map(Named::Foreign),
                         _ => None,
@@ -665,8 +717,8 @@ impl<'t> Model<'t> {
         }
         let resolving = (1..self.defs.len()).map(|d| (key(d), self.defs[d].at)).collect();
         let opened = (1..self.defs.len())
-            .filter_map(|d| match self.defs[d].kind {
-                DefKind::Mod(s) | DefKind::Enum(s) | DefKind::Trait(s) => Some((key(d), s)),
+            .filter_map(|d| match self.follow(Decl::Def(d)) {
+                Target::Scope(s) => Some((key(d), s)),
                 _ => None,
             })
             .collect();
