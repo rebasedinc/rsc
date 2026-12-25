@@ -534,6 +534,13 @@ impl<'a> Ast<'a> {
         self.first_comment(lo, hi).is_some()
     }
 
+    /// Is there a comment in `lo..hi` that is no documentation?
+    pub(crate) fn has_plain_comment(&self, lo: u32, hi: u32) -> bool {
+        let first = self.comments.partition_point(|c| c.1 <= lo);
+        let mut comments = self.comments[first..].iter().take_while(|c| c.0 < hi);
+        comments.any(|c| !is_doc(self.text(c.0, c.1)))
+    }
+
     /// The end of the comments behind `at` in its row. It is `at` when other text follows them in that row.
     pub(crate) fn row_comments(&self, at: u32) -> u32 {
         let first = self.comments.partition_point(|c| c.1 <= at);
@@ -1172,6 +1179,8 @@ impl<'a> Ast<'a> {
         while let Some(e) = els.get(i) {
             match e {
                 El::T(Kind::Punct(b':'), ..) => i += 1,
+                // `$name` outside a macro definition is no Rust, but the parser accepts it.
+                El::T(Kind::Punct(b'$'), ..) => return self.raw(n),
                 El::T(_, a, b) => {
                     let (a, b) = (*a, *b);
                     i += 1;

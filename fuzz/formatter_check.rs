@@ -3,8 +3,8 @@
 //! when only one item keeps its source. An item whose layout never settles can keep its source.
 
 use rsc_fmt::{
-    FormatError, Heuristics, HexLiteralCase, Layout, LeadingPipes, NewlineStyle, Options, ParamsLayout, Row,
-    StyleEdition, TabSpaces, Width, format,
+    FormatError, GroupImports, Heuristics, HexLiteralCase, ImportsGranularity, Layout, LeadingPipes, NewlineStyle,
+    Options, ParamsLayout, Row, StyleEdition, TabSpaces, Width, format,
 };
 use rsc_syntax::{Edition, parse};
 
@@ -18,6 +18,18 @@ pub(crate) fn input(source: &[u8]) {
     let params = [ParamsLayout::Tall, ParamsLayout::Compressed, ParamsLayout::Vertical][mix / 107 % 3];
     let case = [HexLiteralCase::Preserve, HexLiteralCase::Upper, HexLiteralCase::Lower][mix / 109 % 3];
     let pipes = [LeadingPipes::Never, LeadingPipes::Always, LeadingPipes::Preserve][mix / 113 % 3];
+    let granularity = [
+        ImportsGranularity::Preserve,
+        ImportsGranularity::Crate,
+        ImportsGranularity::Module,
+        ImportsGranularity::Item,
+        ImportsGranularity::One,
+    ][mix / 149 % 5];
+    let groups = [
+        GroupImports::Preserve,
+        GroupImports::StdExternalCrate,
+        GroupImports::One,
+    ][mix / 151 % 3];
     let mut width = Width::new(10 + mix / 9 % 300, heuristics).expect("a supported width");
     let mut rest = mix / 138_816;
     for row in [
@@ -49,6 +61,8 @@ pub(crate) fn input(source: &[u8]) {
                 comment_width: mix / 101 % 200,
                 hard_tabs: mix / 103 % 2 == 0,
                 reorder_imports: mix / 127 % 3 != 0,
+                imports_granularity: granularity,
+                group_imports: groups,
                 fn_params_layout: params,
                 force_explicit_abi: mix / 131 % 3 != 0,
                 remove_nested_parens: mix / 137 % 3 != 0,

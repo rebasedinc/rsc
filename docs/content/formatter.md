@@ -39,7 +39,7 @@ Adjacent imports keep their source together. `layout.kept` holds the reason and 
 | Reason | Meaning |
 | --- | --- |
 | `Changed(range)` | The layout would change the program. No published file of the [qualification](#qualification) has this reason. |
-| `Unqualified(range)` | The layout still changes in the last of four passes. It needs unusual settings: 4 of 238,020 files with random settings do this, each with 8 or 13 columns per indentation. |
+| `Unqualified(range)` | The layout still changes in the last of eight passes. It needs unusual settings: 8 of 476,040 files with random settings do this, each with `hard_tabs` or 8 columns per indentation. |
 
 A comment between two items belongs to no item. A defect there returns `Err`, and so does a file with too many defects.
 
@@ -78,11 +78,12 @@ Every value of a stable option works, except `max_width` below 10, `tab_spaces` 
 | `merge_derives` | With `false`, adjacent derives stay apart, and a derive list has the layout of another attribute. |
 | `reorder_imports` | With `false`, each import keeps its place and its braces. As in rustfmt, its row can pass `max_width` by a few columns. |
 | `reorder_modules` | The formatter [keeps the order](#a-child-module-can-export-a-macro-to-later-siblings) with both values. |
-| `use_try_shorthand` | `try!` is no macro call since Rust 2018. `r#try!(x)` stays. |
+| `use_try_shorthand` | `try!(x)` and `r#try!(x)` stay. Rustfmt writes `x?`. For a source with such calls, run rustfmt with this key one time. |
 | `disable_all_formatting` | The formatter returns the source. |
 | `print_misformatted_file_names` | It changes no layout. |
 
-An option of nightly rustfmt has one supported value, its default, except in this table.
+The [import keys](#join-and-group-imports) work with each toolchain.
+Each other option of nightly rustfmt has one supported value, its default, except in this table.
 
 | Nightly option | Supported values |
 | --- | --- |
@@ -99,6 +100,32 @@ A tab character in the source counts as one indentation.
 With `use_field_init_shorthand`, `S { a: a }` becomes `S { a }`.
 In a macro definition, `$a: $a` keeps its value when `$a` can be an integer, as with `$a:tt`. Rustfmt writes `$a`, and `S { 0 }` is no Rust.
 
+### Join and group imports
+
+`imports_granularity` and `group_imports` work with a stable toolchain too, although only nightly rustfmt reads them.
+Without these keys, no import joins another one, and a blank row ends each group.
+
+| Key | Values |
+| --- | --- |
+| `imports_granularity` | `"Preserve"`, `"Crate"`, `"Module"`, `"Item"` or `"One"` |
+| `group_imports` | `"Preserve"`, `"StdExternalCrate"` or `"One"` |
+| `merge_imports` | The old name of `imports_granularity`, which wins. `true` means `"Crate"`. |
+
+As in rustfmt, no import joins when `reorder_imports` is `false` and `group_imports` is not set.
+Comments can change the result of nightly rustfmt in its next runs ([issue 6195](https://github.com/rust-lang/rustfmt/issues/6195)). The formatter gives the last result in one call.
+
+Nightly rustfmt can lose an import or a comment. The formatter keeps them:
+
+| Source | Nightly rustfmt | Formatter |
+| --- | --- | --- |
+| `#[cfg(unix)] use a::b;` and `#[cfg(windows)] use a::b;` | keeps one of them with `"Item"` ([issue 6806](https://github.com/rust-lang/rustfmt/issues/6806)) | keeps both |
+| `use a::b as c;` and `use a::b as d;` | can delete `d` with `"One"` ([issue 6027](https://github.com/rust-lang/rustfmt/issues/6027)) | `use a::{b as c, b as d};` |
+| `use a::{b, vec, vec::Vec};` | writes `vec::{self, Vec}` with `"One"`, which does not import the macro `vec!` ([issue 6717](https://github.com/rust-lang/rustfmt/issues/6717)) | keeps `vec, vec::Vec` |
+| `use a;` and `use a::b;` | `use a::{self, b};` | The same since Rust 2018, because `a` is a crate. `a` and `a::b` stay apart in Rust 2015, and when the file defines a macro `a`. |
+| An import with a comment inside it or on its row | copies or deletes the comment with `"Item"` ([issue 7319](https://github.com/rust-lang/rustfmt/issues/7319)) | keeps the import apart |
+
+A path with more than 64 names joins no other import. Nothing joins in a group with more than 4 MiB of names.
+
 ### Refused keys
 
 `Settings::new` takes the channel of the project's toolchain. `Refusal::is_warning` marks the keys that rustfmt ignores with a warning.
@@ -114,7 +141,7 @@ In a macro definition, `$a: $a` keeps its value when `$a` can be an integer, as 
 
 | `Migration` | Keys | Action |
 | --- | --- | --- |
-| `RunOnce` | `imports_granularity`, `group_imports`, `merge_imports`, `reorder_impl_items`, `wrap_comments`, `normalize_comments`, `normalize_doc_attributes`, `format_code_in_doc_comments`, `format_strings`, `format_macro_matchers`, `condense_wildcard_suffixes`, `float_literal_trailing_zero` | Run rustfmt with the key once more. Then remove the key. The formatter keeps the result. |
+| `RunOnce` | `reorder_impl_items`, `wrap_comments`, `normalize_comments`, `normalize_doc_attributes`, `format_code_in_doc_comments`, `format_strings`, `format_macro_matchers`, `condense_wildcard_suffixes`, `float_literal_trailing_zero` | Run rustfmt with the key once more. Then remove the key. The formatter keeps the result. |
 | `Remove` | `color`, `emit_mode`, `make_backup`, `show_parse_errors`, `hide_parse_errors`, `error_on_line_overflow`, `error_on_unformatted`, `required_version` | Remove the key. It changes no layout. |
 | `Reformat` | Each other key, such as `imports_layout` or `indent_style` | Remove the key and accept the new layout, or keep rustfmt. |
 
@@ -323,7 +350,7 @@ Other macro input must keep its tokens and joint punctuation. The following rule
 | --- | --- |
 | Attributes | Adjacent `derive` lists count as one list. The last comma in parentheses is optional. |
 | Numbers | `0xAb` equals `0xab`. |
-| Imports | Expand grouped imports. Compare each binding with its attributes, visibility, path and alias. An alias equal to the imported name has no effect. [Pinned](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/imports.rs#L554) |
+| Imports | Expand grouped imports. Compare each binding with its attributes, visibility, path and alias. An alias equal to the imported name has no effect, and neither has an equal import. Since Rust 2018, `use a;` equals `use a::{self};`. [Pinned](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/imports.rs#L554) |
 | External crates | Compare adjacent `extern crate` items as a group. `#[macro_use]` ends the group. |
 | Rust 2015 paths | An import or restricted visibility can omit the initial `::`. |
 | Type arguments | A type can omit the `::` in front of its arguments. |

@@ -7,8 +7,20 @@ use crate::items::Brace;
 use crate::lists::{Format, Tactic, ends_in_line_comment};
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, contains, last_line, pos};
-use crate::{Engine, R};
+use crate::{Engine, GroupImports, ImportsGranularity, R};
+use alloc::vec;
 use alloc::vec::Vec;
+
+/// The most imports that the turns of one group read.
+const MOST_READ: usize = 1 << 14;
+
+/// `wrap_reorderable_items`: one row for each item.
+fn group_format(shape: Shape) -> Format {
+    let mut f = Format::new(shape, Tactic::Vertical);
+    f.sep = "";
+    f.align = false;
+    f
+}
 
 impl<'a> Engine<'a> {
     /// The text of the file. Nothing when the engine used its budget.
@@ -81,11 +93,14 @@ impl<'a> Engine<'a> {
                 i += 1;
                 continue;
             };
-            let alone = form != Form::Mod && !self.cfg.options.reorder_imports;
+            let options = &self.cfg.options;
+            // With another `group_imports`, a blank row ends no group.
+            let regroups = form == Form::Use && options.group_imports != GroupImports::Preserve && !self.exact;
+            let alone = form != Form::Mod && !options.reorder_imports && !regroups;
             let mut end = i + 1;
             while !alone && end < items.len() && self.group_form(items[end]) == Some(form) {
                 let (lo, hi) = (self.ast.get(items[end - 1]).hi, self.ast.lo(items[end]));
-                if newlines(self.ast.text(lo, hi)) > 1 {
+                if !regroups && newlines(self.ast.text(lo, hi)) > 1 {
                     break;
                 }
                 end += 1;
@@ -113,71 +128,105 @@ impl<'a> Engine<'a> {
     /// `rewrite_reorderable_or_regroupable_items`. The group takes the comment behind its last item when that item
     /// moves.
     fn group(&mut self, items: &[Id], form: Form, lo: u32, hi: &mut u32, indent: Indent) -> R {
+        if form == Form::Use {
+            return self.imports(items, lo, hi, indent);
+        }
         let shape = Shape::indented(self.cfg.max, indent);
         let mut order: Vec<usize> = (0..items.len()).collect();
         let mut texts = Vec::with_capacity(items.len());
-        if form == Form::Use {
-            let trees: Vec<_> = items
-                .iter()
-                .map(|i| self.use_tree(self.ast.item_of(*i).value))
-                .collect();
-            // rustfmt counts `use ` and `;` only for a group.
-            let at = if self.cfg.options.reorder_imports {
-                shape.offset_left(4)?.sub_width(1)?
-            } else {
-                shape
-            };
-            for (tree, id) in trees.iter().zip(items) {
-                let mut t = self.import(*id, tree, at)?;
-                if self.exact {
-                    let n = self.ast.get(*id);
-                    t = self.marked(n.lo, n.hi, t).unwrap_or_else(|| self.source(*id));
-                }
-                texts.push(Some(self.with_rows(*id, t, at)?));
-            }
-            if !self.exact {
-                order.sort_by(|a, b| trees[*a].order(&trees[*b], self.cfg.e24));
-            }
-        } else {
-            for id in items {
-                texts.push(Some(self.declaration(*id, shape)?));
-            }
-            // A new order of modules can change the meaning of the crate. They keep their places.
-            if form == Form::ExternCrate && !self.exact {
-                let key = |i: usize| {
-                    let it = self.ast.item_of(items[i]);
-                    let name = self.ast.text(it.name.0, it.name.1);
-                    (name, (it.abi.0 != it.abi.1).then(|| self.ast.text(it.abi.0, it.abi.1)))
-                };
-                order.sort_by(|a, b| key(*a).cmp(&key(*b)));
-            }
+        for id in items {
+            texts.push(Some(self.declaration(*id, shape)?));
         }
-        // An import ends in front of its semicolon, so that a comment there goes behind it.
-        let end = |i: Id| {
-            self.ast
-                .get(if form == Form::Use {
-                    self.ast.item_of(i).value
-                } else {
-                    i
-                })
-                .hi
-        };
-        if items.len() == 1 && !self.ast.has_comment(end(items[0]), *hi) {
+        // A new order of modules can change the meaning of the crate. They keep their places.
+        if form == Form::ExternCrate && !self.exact {
+            let key = |i: usize| {
+                let it = self.ast.item_of(items[i]);
+                let name = self.ast.text(it.name.0, it.name.1);
+                (name, (it.abi.0 != it.abi.1).then(|| self.ast.text(it.abi.0, it.abi.1)))
+            };
+            order.sort_by(|a, b| key(*a).cmp(&key(*b)));
+        }
+        if items.len() == 1 {
             return texts[0];
         }
-        // The next comment needs its own row when a line comment goes behind the semicolon.
-        let front = self.ast.text(end(items[items.len() - 1]), *hi);
-        let moved = front.ends_with(b";") && ends_in_line_comment(front[..front.len() - 1].trim_ascii_end());
-        if order.last() != Some(&(items.len() - 1)) || moved {
+        if order.last() != Some(&(items.len() - 1)) {
             *hi = self.ast.row_comments(*hi);
         }
-        let spans: Vec<(u32, u32)> = items.iter().map(|i| (self.ast.lo(*i), end(*i))).collect();
+        let spans: Vec<(u32, u32)> = items.iter().map(|i| (self.ast.lo(*i), self.ast.get(*i).hi)).collect();
         let list = self.itemize(&spans, &texts, lo, *hi, "", ";");
         let list: Vec<_> = order.iter().map(|i| list[*i]).collect();
-        let mut f = Format::new(shape, Tactic::Vertical);
-        f.sep = "";
-        f.align = false;
-        self.write_list(&list, &f)
+        self.write_list(&list, &group_format(shape))
+    }
+
+    /// The same for imports. The last import also moves when it joins an import that is not the last one.
+    fn imports(&mut self, ids: &[Id], lo: u32, hi: &mut u32, indent: Indent) -> R {
+        let shape = Shape::indented(self.cfg.max, indent);
+        // An import ends in front of its semicolon, so that a comment there goes behind it.
+        let end = |id: Id| self.ast.get(self.ast.item_of(id).value).hi;
+        let spans: Vec<(u32, u32)> = ids.iter().map(|id| (self.ast.lo(*id), end(*id))).collect();
+        // The next comment needs its own row when a line comment goes behind the semicolon.
+        let tail = self.ast.text(end(ids[ids.len() - 1]), *hi);
+        let moves = tail.ends_with(b";") && ends_in_line_comment(tail[..tail.len() - 1].trim_ascii_end());
+        let texts = vec![None; ids.len()];
+        let mut comments = self.itemize(&spans, &texts, lo, *hi, "", ";");
+        let mut front = Text::EMPTY;
+        let joins = self.cfg.options.imports_granularity != ImportsGranularity::Preserve;
+        let mut turns = ids.len().min(MOST_READ / ids.len());
+        let mut uses = loop {
+            let mut uses = self.uses(ids, &comments);
+            let row = if moves || !uses.last().is_some_and(|u| u.is_last) {
+                self.ast.row_comments(*hi)
+            } else {
+                *hi
+            };
+            // This occurs one time, because the last import then has its comment.
+            if row != *hi {
+                *hi = row;
+                comments = self.itemize(&spans, &texts, lo, *hi, "", ";");
+                front = Text::EMPTY;
+                continue;
+            }
+            // The comment of the first import stays in front of the group. In the next format this import has no comment,
+            // so it can join another one. Rustfmt needs one format for each such import.
+            let first = &mut uses[0];
+            if first.item.pre.is_empty() {
+                first.item.pre = front;
+                break uses;
+            }
+            let link = if front.is_empty() { "" } else { "\n" };
+            front = self.buf.cat(&[P::T(front), P::S(link), P::T(first.item.pre)]);
+            let source = ids.iter().position(|id| *id == first.id);
+            let Some(source) = source.filter(|_| joins && turns > 0 && !first.item.same_line) else {
+                first.item.pre = front;
+                break uses;
+            };
+            comments[source].pre = Text::EMPTY;
+            turns -= 1;
+        };
+        // rustfmt counts `use ` and `;` only for a group.
+        let at = if self.moves_imports() {
+            shape.offset_left(4)?.sub_width(1)?
+        } else {
+            shape
+        };
+        for u in &mut uses {
+            let mut t = self.import(u.id, &u.tree, at)?;
+            if self.exact {
+                let n = self.ast.get(u.id);
+                t = self.marked(n.lo, n.hi, t).unwrap_or_else(|| self.source(u.id));
+            }
+            u.item.text = self.with_rows(u.id, t, at);
+        }
+        let mut all: R = None;
+        for group in uses.chunk_by(|a, b| a.group == b.group) {
+            let list: Vec<_> = group.iter().map(|u| u.item).collect();
+            let t = self.write_list(&list, &group_format(shape))?;
+            all = Some(match all {
+                Some(all) => self.buf.cat(&[P::T(all), P::S("\n"), P::N(indent), P::T(t)]),
+                None => t,
+            });
+        }
+        all
     }
 
     /// `mod x;` and `extern crate x;` with their attributes.

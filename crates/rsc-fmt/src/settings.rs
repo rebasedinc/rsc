@@ -6,8 +6,8 @@
 use self::Migration::{Reformat, Remove, RunOnce};
 use self::Values::{Compatible, Empty, Flag, List, Name, Number, Only, Version};
 use crate::{
-    Heuristics, HexLiteralCase, LeadingPipes, NewlineStyle, Options, ParamsLayout, ROWS, Row, StyleEdition, TabSpaces,
-    Width,
+    GroupImports, Heuristics, HexLiteralCase, ImportsGranularity, LeadingPipes, NewlineStyle, Options, ParamsLayout,
+    ROWS, Row, StyleEdition, TabSpaces, Width,
 };
 use core::fmt;
 use rsc_syntax::Edition;
@@ -97,6 +97,9 @@ pub struct Settings {
     params: Option<ParamsLayout>,
     /// The key `fn_args_layout`, which `fn_params_layout` replaced.
     args: Option<ParamsLayout>,
+    granularity: Option<ImportsGranularity>,
+    /// The key `merge_imports`, which `imports_granularity` replaced.
+    merge: bool,
 }
 
 impl Settings {
@@ -114,6 +117,8 @@ impl Settings {
             version: None,
             params: None,
             args: None,
+            granularity: None,
+            merge: false,
         }
     }
 
@@ -143,6 +148,7 @@ impl Settings {
                 "remove_nested_parens" => options.remove_nested_parens = on,
                 "force_explicit_abi" => options.force_explicit_abi = on,
                 "disable_all_formatting" => options.disable_all_formatting = on,
+                "merge_imports" => self.merge = on,
                 _ => {}
             },
             Value::Number(n) => {
@@ -200,6 +206,21 @@ impl Settings {
                             &mut self.params
                         }) = Some(layout);
                     }
+                    "imports_granularity" => {
+                        self.granularity = Some(if is("Crate") {
+                            ImportsGranularity::Crate
+                        } else if is("Module") {
+                            ImportsGranularity::Module
+                        } else if is("Item") {
+                            ImportsGranularity::Item
+                        } else if is("One") {
+                            ImportsGranularity::One
+                        } else {
+                            ImportsGranularity::Preserve
+                        });
+                    }
+                    "group_imports" if is("StdExternalCrate") => options.group_imports = GroupImports::StdExternalCrate,
+                    "group_imports" if is("One") => options.group_imports = GroupImports::One,
                     "edition" if is("2015") => self.edition = Some(Edition::E2015),
                     "edition" if is("2018") => self.edition = Some(Edition::E2018),
                     "edition" if is("2021") => self.edition = Some(Edition::E2021),
@@ -231,6 +252,11 @@ impl Settings {
         Options {
             style_edition,
             fn_params_layout: self.params.or(self.args).unwrap_or(ParamsLayout::Tall),
+            imports_granularity: self.granularity.unwrap_or(if self.merge {
+                ImportsGranularity::Crate
+            } else {
+                ImportsGranularity::Preserve
+            }),
             width: Width {
                 max,
                 heuristics,
@@ -442,19 +468,13 @@ static OPTIONS: [Known; 87] = [
         Name(&["Mixed"]),
         Reformat,
     ),
-    nightly(
+    // Stable rustfmt ignores the next three. This formatter reads them with each toolchain.
+    stable(
         "imports_granularity",
         Name(&["Preserve", "Crate", "Module", "Item", "One"]),
-        Name(&["Preserve"]),
-        RunOnce,
     ),
-    nightly("merge_imports", Flag, Only(false), RunOnce),
-    nightly(
-        "group_imports",
-        Name(&["Preserve", "StdExternalCrate", "One"]),
-        Name(&["Preserve"]),
-        RunOnce,
-    ),
+    stable("merge_imports", Flag),
+    stable("group_imports", Name(&["Preserve", "StdExternalCrate", "One"])),
     stable("reorder_imports", Flag),
     // This formatter keeps the order of the modules with both values.
     stable("reorder_modules", Flag),
@@ -551,12 +571,12 @@ static OPTIONS: [Known; 87] = [
 #[cfg(test)]
 mod tests {
     use super::{OPTIONS, Refusal, Settings, Value};
-    use crate::{Heuristics, NewlineStyle, Options, ParamsLayout, Row, StyleEdition, TabSpaces};
+    use crate::{Heuristics, ImportsGranularity, NewlineStyle, Options, ParamsLayout, Row, StyleEdition, TabSpaces};
     use alloc::vec::Vec;
     use rsc_syntax::Edition;
 
     /// The list has the options of pinned rustfmt with their values, defaults and channels, and no other option. Each
-    /// value of a stable option works, except in three options.
+    /// value of a stable option works, except in three options. The import options work with each toolchain.
     /// `options.txt` is the output of `rustfmt --unstable-features --help=config`. A wrong row refuses a project that sets
     /// a default value, or accepts a value that changes the layout only in rustfmt.
     #[test]
@@ -597,7 +617,9 @@ mod tests {
                 let (nightly, stable) = (set(name, value), Settings::new(false).set(name, value));
                 let refused = matches!(nightly, Err(Refusal::Unsupported { .. }));
                 assert!(refused || nightly == Ok(()), "{name} {value:?}");
-                if row.ends_with("(unstable)") {
+                if matches!(name, "imports_granularity" | "group_imports") {
+                    assert_eq!((nightly, stable), (Ok(()), Ok(())), "{name} {value:?}");
+                } else if row.ends_with("(unstable)") {
                     assert_eq!(stable, Err(Refusal::Nightly), "{name}");
                 } else {
                     let partial = matches!(name, "max_width" | "tab_spaces" | "style_edition");
@@ -675,6 +697,20 @@ mod tests {
             assert_eq!((options.use_field_init_shorthand, options.merge_derives), (true, false));
             assert_eq!((options.match_block_trailing_comma, options.comment_width), (true, 100));
             assert_eq!(options.fn_params_layout, ParamsLayout::Vertical);
+        }
+        // Rustfmt reads the old name only without the new one.
+        for (keys, granularity) in [
+            (&[("merge_imports", Value::Flag(true))][..], ImportsGranularity::Crate),
+            (&[("merge_imports", Value::Flag(false))], ImportsGranularity::Preserve),
+            (
+                &[
+                    ("imports_granularity", Value::Text("item")),
+                    ("merge_imports", Value::Flag(true)),
+                ],
+                ImportsGranularity::Item,
+            ),
+        ] {
+            assert_eq!(read(keys).options(Edition::E2021).imports_granularity, granularity);
         }
         for version in ["2.0", "1.13.0", "1.12.1", "=1.12.0", ">=99", "", "1.2.3.4"] {
             let found = Settings::new(true).set("required_version", Value::Text(version));

@@ -78,6 +78,10 @@ pub struct Options {
     /// Sort the external crates and the imports between two blank rows, and the names in an import. Without it, a list
     /// with one name also keeps its braces.
     pub reorder_imports: bool,
+    /// Which imports join. As in rustfmt, it needs `reorder_imports` or `group_imports`.
+    pub imports_granularity: ImportsGranularity,
+    /// The groups of adjacent imports. A blank row stands between two groups.
+    pub group_imports: GroupImports,
     /// The layout of parameters that need more than one row.
     pub fn_params_layout: ParamsLayout,
     /// Write `extern` as `extern "C"`. Without it, `extern "C"` becomes `extern`.
@@ -98,6 +102,35 @@ pub struct Options {
     pub match_block_trailing_comma: bool,
     /// The line end between tokens.
     pub newline_style: NewlineStyle,
+}
+
+/// The rustfmt setting `imports_granularity`: which adjacent imports with one visibility join.
+///
+/// An import with a comment stays as it is, and so does one with an attribute, except with `Item`. Two equal imports
+/// become one. `a::b` and `a::b::c` stay two names in a list, because `b` can also be a macro or a function.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImportsGranularity {
+    /// The imports of the source.
+    Preserve,
+    /// One import for each crate, or for each other first name.
+    Crate,
+    /// One import for each module.
+    Module,
+    /// One import for each name, with the attributes of its source.
+    Item,
+    /// One import.
+    One,
+}
+
+/// The rustfmt setting `group_imports`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GroupImports {
+    /// The groups of the source.
+    Preserve,
+    /// First `std`, `core` and `alloc`, then the other crates, then `self`, `super` and `crate`.
+    StdExternalCrate,
+    /// One group.
+    One,
 }
 
 /// The rustfmt setting `fn_params_layout`.
@@ -158,6 +191,8 @@ impl Options {
             disable_all_formatting: false,
             comment_width: 80,
             reorder_imports: true,
+            imports_granularity: ImportsGranularity::Preserve,
+            group_imports: GroupImports::Preserve,
             fn_params_layout: ParamsLayout::Tall,
             force_explicit_abi: true,
             remove_nested_parens: true,

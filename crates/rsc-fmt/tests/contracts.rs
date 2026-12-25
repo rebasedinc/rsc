@@ -3,7 +3,8 @@
 use std::borrow::Cow;
 
 use rsc_fmt::{
-    FormatError, Heuristics, NewlineStyle, Options, Row, Settings, StyleEdition, TabSpaces, Value, Width, format,
+    FormatError, GroupImports, Heuristics, ImportsGranularity, NewlineStyle, Options, Row, Settings, StyleEdition,
+    TabSpaces, Value, Width, format,
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
@@ -9396,10 +9397,11 @@ fn comment_width_moves_a_comment_behind_the_last_statement() {
     }
 }
 
-/// Each option of stable rustfmt works. Before, the native engine refused a project with one of these values. The
-/// targets are the second pass of pinned rustfmt with the option, and both styles give the same bytes.
+/// Each option of stable rustfmt works, and so do two options of imports that only nightly rustfmt reads. Before, the
+/// native engine refused a project with one of these values, or it ignored the value. The targets are the second pass of
+/// pinned rustfmt with the option, and both styles give the same bytes.
 #[test]
-fn each_stable_option_gives_the_layout_of_rustfmt() {
+fn each_option_of_a_stable_toolchain_gives_the_layout_of_rustfmt() {
     macro_rules! case {
         ($key:literal, $value:literal, $name:literal) => {
             (
@@ -9414,6 +9416,12 @@ fn each_stable_option_gives_the_layout_of_rustfmt() {
         case!("fn_params_layout", "Compressed", "params"),
         case!("fn_params_layout", "Vertical", "params"),
         case!("reorder_imports", "false", "imports"),
+        case!("imports_granularity", "Crate", "granularity"),
+        case!("imports_granularity", "Module", "granularity"),
+        case!("imports_granularity", "Item", "granularity"),
+        case!("imports_granularity", "One", "granularity"),
+        case!("group_imports", "StdExternalCrate", "groups"),
+        case!("group_imports", "One", "groups"),
         case!("force_explicit_abi", "false", "abi"),
         case!("remove_nested_parens", "false", "parens"),
         case!("hex_literal_case", "Upper", "hex"),
@@ -9439,6 +9447,260 @@ fn each_stable_option_gives_the_layout_of_rustfmt() {
             options.style_edition = style;
             check_layout(source, target, Edition::E2021, options);
         }
+    }
+}
+
+/// No import, name or comment gets lost, and a comment stays with its import. Nightly rustfmt changes the program or
+/// moves the comment in each case. Only the two cases with an equal import and with a crate give its bytes.
+#[test]
+fn joined_imports_keep_each_name_and_comment() {
+    use GroupImports::{Preserve as Groups, StdExternalCrate};
+    use ImportsGranularity::{Crate, Item, Module, One, Preserve};
+    for (imports_granularity, group_imports, edition, source, expected) in [
+        // The same path with another attribute or visibility is another import.
+        (
+            Item,
+            Groups,
+            Edition::E2021,
+            "#[cfg(unix)]\nuse a::{b, c};\n#[cfg(windows)]\nuse a::b;\n#[cfg(windows)]\npub use a::b;\n",
+            "#[cfg(unix)]\nuse a::b;\n#[cfg(windows)]\nuse a::b;\n#[cfg(windows)]\npub use a::b;\n#[cfg(unix)]\nuse a::c;\n",
+        ),
+        // A name can have more than one new name.
+        (
+            One,
+            Groups,
+            Edition::E2021,
+            "use a::b as d;\nuse a::b as c;\nuse a::b;\nuse e as f;\nuse e as g;\n",
+            "use {\n    a::{b as d, b as c, b},\n    e as f, e as g,\n};\n",
+        ),
+        // `vec` is also a macro, and `vec::{self}` does not import it.
+        (
+            One,
+            Groups,
+            Edition::E2021,
+            "use alloc::vec::Vec;\nuse alloc::vec;\nuse alloc::vec::IntoIter;\nuse alloc::format;\n",
+            "use alloc::{\n    format, vec,\n    vec::{IntoIter, Vec},\n};\n",
+        ),
+        // One name is a crate since Rust 2018, or a macro of the file. In Rust 2015 it can be each item of the crate.
+        (
+            Module,
+            Groups,
+            Edition::E2018,
+            "use log;\nuse log::Level;\n",
+            "use log::{self, Level};\n",
+        ),
+        (
+            Crate,
+            Groups,
+            Edition::E2018,
+            "macro_rules! log {\n    () => {};\n}\nuse log;\nuse log::{Level, Log};\n",
+            "macro_rules! log {\n    () => {};\n}\nuse log;\nuse log::{Level, Log};\n",
+        ),
+        (
+            One,
+            Groups,
+            Edition::E2015,
+            "use log;\nuse log::Level;\n",
+            "use {log, log::Level};\n",
+        ),
+        // An equal import has no effect.
+        (Crate, Groups, Edition::E2021, "use a::*;\nuse a::*;\n", "use a::*;\n"),
+        // An empty import can start a lint.
+        (
+            Crate,
+            Groups,
+            Edition::E2021,
+            "use a::{};\nuse a::c;\nuse a::b;\n",
+            "use a::{};\nuse a::{b, c};\n",
+        ),
+        // A comment has no place in a new import, or it stands behind the last import that joins another one.
+        (
+            Item,
+            Groups,
+            Edition::E2021,
+            "#[a] // why\nuse b::{c, d};\nuse e /* f */ ::{g, h};\n",
+            "#[a] // why\nuse b::{c, d};\nuse e /* f */ ::{g, h};\n",
+        ),
+        (
+            Crate,
+            Groups,
+            Edition::E2021,
+            "use a::c;\nuse b::d;\nuse a::e; // e\n",
+            "use a::c;\nuse a::e; // e\nuse b::d;\n",
+        ),
+        (
+            Preserve,
+            StdExternalCrate,
+            Edition::E2021,
+            "use crate::a;\n\nuse std::b; // b\n",
+            "use std::b; // b\n\nuse crate::a;\n",
+        ),
+    ] {
+        for style in STYLES {
+            let options = Options {
+                imports_granularity,
+                group_imports,
+                ..Options::new(style)
+            };
+            check_layout(source.as_bytes(), expected.as_bytes(), edition, options);
+        }
+    }
+}
+
+/// `vec!` stays the standard macro when a list imports it from the standard library, so its elements are Rust and the last
+/// one gets a comma. The first name of each path decides that. Before, only the text behind `use` decided it, so a split
+/// import changed the layout of the macro in the next pass, and `format` reported a changed program. The targets come
+/// from pinned rustfmt, except the missing comma of a macro that can read it.
+#[test]
+fn a_list_can_import_a_standard_macro() {
+    let call = "fn f() {
+    let x = vec![aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa(1), bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb(2), ccccccccccccccccc(3)];
+}
+";
+    let rows = "fn f() {
+    let x = vec![
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa(1),
+        bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb(2),
+        ccccccccccccccccc(3)";
+    for (imports_granularity, source, target, comma) in [
+        (
+            ImportsGranularity::Preserve,
+            "use {alloc::{vec, vec::Vec}, b::c};",
+            "use {\n    alloc::{vec, vec::Vec},\n    b::c,\n};",
+            ",",
+        ),
+        (
+            ImportsGranularity::Module,
+            "use {alloc::{vec, vec::Vec}, b::c};",
+            "use alloc::vec;\nuse alloc::vec::Vec;\nuse b::c;",
+            ",",
+        ),
+        // Another crate can have a macro with the same name.
+        (
+            ImportsGranularity::Module,
+            "use {alloc::{b, c}, self::{alloc::vec}};",
+            "use self::alloc::vec;\nuse alloc::{b, c};",
+            "",
+        ),
+    ] {
+        for style in STYLES {
+            let options = Options {
+                imports_granularity,
+                ..Options::new(style)
+            };
+            let (source, target) = (
+                format!("{source}\n{call}"),
+                format!("{target}\n{rows}{comma}\n    ];\n}}\n"),
+            );
+            check_layout(source.as_bytes(), target.as_bytes(), Edition::E2021, options);
+        }
+    }
+}
+
+/// The comment of the first import stays in front of the group, so rustfmt joins that import only in its next format.
+/// It needs three formats for this source, and more comments kept the source of a published file. One format gives the
+/// last result here. The target comes from pinned rustfmt.
+#[test]
+fn imports_behind_comments_join_in_one_format() {
+    let source = b"// The header.
+use a::b;
+// About c.
+use a::c;
+use a::d;
+// About e.
+use a::e;
+use f::g;
+// The end.
+";
+    let target = b"// The header.
+// About c.
+// About e.
+use a::{b, c, d, e};
+use f::g;
+// The end.
+";
+    for style in STYLES {
+        let options = Options {
+            imports_granularity: ImportsGranularity::Crate,
+            group_imports: GroupImports::StdExternalCrate,
+            ..Options::new(style)
+        };
+        check_layout(source, target, Edition::E2021, options);
+    }
+}
+
+/// The body of a macro definition is Rust, so its imports join too. `$crate` then stands less often, and the definition
+/// kept its source because of that. The target comes from pinned rustfmt.
+#[test]
+fn imports_in_a_macro_definition_join() {
+    let source = b"macro_rules! m {
+    ($a:ident) => {
+        use $crate::{d::e, c};
+        use $crate::b;
+        fn f() {
+            use $a::{h, g};
+            use $a::i;
+        }
+    };
+}
+";
+    let expected = b"macro_rules! m {
+    ($a:ident) => {
+        use $crate::{b, c, d::e};
+        fn f() {
+            use $a::{g, h, i};
+        }
+    };
+}
+";
+    let options = Options {
+        imports_granularity: ImportsGranularity::Crate,
+        ..Options::new(StyleEdition::E2024)
+    };
+    check_options(source, expected, options);
+}
+
+/// A `$` can touch the word in front of it. Such a macro definition keeps its source, because its body has another meaning
+/// without the `$`. Joined imports hid the lost `$` once. Outside a definition, the parser accepts a name with a `$` as a
+/// pattern, and the layout was `let $::a = 1;`. Both came back as a changed program.
+#[test]
+fn a_dollar_sign_can_touch_a_word() {
+    let options = Options {
+        imports_granularity: ImportsGranularity::Crate,
+        ..Options::new(StyleEdition::E2024)
+    };
+    let source = b"macro_rules! m { ($a:ident) => { use$a::b; use c::{d, e}; use c::f; }; }\n";
+    check_options(source, source, options);
+    check_options(b"fn f() { let$a = 1; }\n", b"fn f() {\n    let $a = 1;\n}\n", options);
+}
+
+/// A short source can name a long path many times. An import with more than 64 names in a path stays as it is, and so
+/// does a group whose paths have more than 4 MiB. Each would need far more memory than its source.
+#[test]
+fn imports_with_too_many_names_stay() {
+    let path = |count, name: &str| vec![name; count].join("::");
+    let names = |count| (0..count).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", ");
+    let options = Options {
+        width: Width::new(60_000, Heuristics::Default).expect("supported width"),
+        imports_granularity: ImportsGranularity::Item,
+        ..Options::new(StyleEdition::E2024)
+    };
+    let long = "n".repeat(60);
+    for (front, count, splits) in [
+        (path(63, "p"), 2, true),
+        (path(64, "p"), 2, false),
+        (path(60, &long), 1_100, true),
+        (path(60, &long), 1_200, false),
+    ] {
+        let source = format!("use {front}::{{{}}};\n", names(count));
+        let expected = if splits {
+            let mut rows: Vec<_> = (0..count).map(|i| format!("use {front}::a{i};\n")).collect();
+            rows.sort_by_key(String::len);
+            rows.concat()
+        } else {
+            source.clone()
+        };
+        check_layout(source.as_bytes(), expected.as_bytes(), Edition::E2021, options);
     }
 }
 

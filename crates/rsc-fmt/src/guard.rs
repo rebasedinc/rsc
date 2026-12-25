@@ -9,7 +9,7 @@ mod tree;
 use alloc::vec::Vec;
 use core::hash::Hasher;
 use core::ops::Range;
-use rsc_syntax::{Kind, SyntaxTree};
+use rsc_syntax::{Doc, Kind, SyntaxTree};
 use tree::Digest;
 
 /// The source of the first element that a layout changes, or nothing when `after` holds everything of `before`.
@@ -20,9 +20,10 @@ pub(crate) fn difference(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>) -> Opt
 }
 
 /// The comments of a tree, each with a digest of its words. The margin of a block comment can change, and a list can put
-/// a comment behind another item, so the caller compares neither the space nor the order.
+/// a comment behind another item, so the caller compares neither the space nor the order. Documentation is an attribute,
+/// so the other two comparisons read it.
 fn comments<'a>(tree: &'a SyntaxTree<'_>) -> impl Iterator<Item = (Range<usize>, u64)> + 'a {
-    let comment = |(kind, _): &(Kind, _)| matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_));
+    let comment = |(kind, _): &(Kind, _)| matches!(kind, Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None));
     tree.root().tokens().filter(comment).map(|(_, range)| {
         let margin = |b: &u8| b.is_ascii_whitespace() || matches!(b, b'/' | b'*');
         let words = tree.source()[range.clone()]

@@ -6,7 +6,7 @@ use core::ops::Range;
 use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode, SyntaxTree, lex, parse};
 
 /// The passes behind the first one that a layout can need. Some rules read the line breaks of their input.
-const MORE_PASSES: usize = 3;
+const MORE_PASSES: usize = 7;
 
 /// The passes behind the first one for a source with defective layouts. Each item that keeps its source needs one to three.
 const MOST_PASSES: usize = 64;

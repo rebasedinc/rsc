@@ -104,8 +104,14 @@ impl<'a> Events<'a> {
     /// Move the first `count` events to the digest.
     fn settle(&mut self, count: usize) {
         for (mut event, at) in self.last.drain(..count) {
-            if let Event::Imports(paths) | Event::Crates(paths) = &mut event {
-                paths.sort_unstable();
+            match &mut event {
+                Event::Imports(paths) => {
+                    paths.sort_unstable();
+                    // Two equal imports bind the same name.
+                    paths.dedup();
+                }
+                Event::Crates(crates) => crates.sort_unstable(),
+                _ => {}
             }
             event.hash(&mut self.digest);
             if let Some(steps) = &mut self.steps {
@@ -692,7 +698,14 @@ fn import_paths<'a>(node: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>) -> Option<Ve
                     {
                         path.truncate(path.len() - 2);
                     }
-                    paths.push(path.clone());
+                    let mut binding = path.clone();
+                    let root = groups[0].0;
+                    let name = root + if path[root..].starts_with(&[b":", b":"]) { 2 } else { 0 };
+                    // Since Rust 2018, one name is a crate. Then `a` and `a::{self}` import the same.
+                    if tree.edition() >= Edition::E2018 && matches!(path[name..], [_, b":", b":", b"self", ..]) {
+                        binding.drain(name + 1..name + 4);
+                    }
+                    paths.push(binding);
                 }
                 if kind == Kind::Punct(b'}') {
                     if count == paths.len() {

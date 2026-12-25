@@ -56,24 +56,34 @@ impl Rebound {
 
     /// Note the names that an import binds. `tree` is the text behind `use`. The standard library binds its own macros.
     pub(super) fn import(&mut self, tree: &[u8], edition: Edition) {
-        let root = tree.strip_prefix(b"::").unwrap_or(tree);
-        if [b"std::".as_slice(), b"core::", b"alloc::"]
-            .iter()
-            .any(|k| root.starts_with(k))
-        {
-            return;
-        }
-        // A name before `::` is a path segment, and a name before `as` gets another name.
         let mut words = lex(tree, edition)
             .filter(|t| !matches!(t.kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
             .peekable();
+        // The open lists, and those of them without a name in front.
+        let (mut lists, mut roots) = (0_usize, 0_usize);
+        // Does the path start with a crate of the standard library?
+        let mut standard = None;
         while let Some(t) = words.next() {
-            if matches!(t.kind, Kind::Ident | Kind::RawIdent)
-                && !words
-                    .peek()
-                    .is_some_and(|n| matches!(&tree[n.range.clone()], b":" | b"as"))
-            {
-                self.bind(&tree[t.range]);
+            let text = &tree[t.range];
+            match t.kind {
+                Kind::Punct(b'{') => {
+                    lists += 1;
+                    roots += usize::from(standard.is_none());
+                }
+                Kind::Punct(b'}') => {
+                    lists = lists.saturating_sub(1);
+                    roots = roots.min(lists);
+                }
+                Kind::Punct(b',') if lists == roots => standard = None,
+                Kind::Ident | Kind::RawIdent | Kind::Keyword => {
+                    let is_standard = *standard.get_or_insert(matches!(text, b"std" | b"core" | b"alloc"));
+                    // A name before `::` is a path segment, and a name before `as` gets another name.
+                    let next = words.peek().map(|n| &tree[n.range.clone()]);
+                    if !is_standard && !matches!(next, Some(b":" | b"as")) {
+                        self.bind(text);
+                    }
+                }
+                _ => {}
             }
         }
     }

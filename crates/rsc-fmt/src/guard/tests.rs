@@ -584,6 +584,39 @@ fn an_import_with_an_attribute_macro_can_move() {
     }
 }
 
+/// An import can join another one. Since Rust 2018 one name is a crate, so `a::{self}` imports it too. A longer path can
+/// also name a macro or a function, which `self` does not import. The documentation of an import is one of its attributes:
+/// each new import has it, and a lost one shows.
+#[test]
+fn imports_can_join_without_a_loss() {
+    let same = |edition, before: &str, after: &str| {
+        let [before, after] = [before, after].map(|s| parse(s.as_bytes(), edition));
+        assert!(before.diagnostics().is_empty() && after.diagnostics().is_empty());
+        super::difference(&before, &after).is_none()
+    };
+    for (before, after) in [
+        ("use a; use a::b;", "use a::{self, b};"),
+        ("pub use ::a as c; pub use ::a::b;", "pub use ::a::{self as c, b};"),
+    ] {
+        for edition in [Edition::E2015, Edition::E2018, Edition::E2024] {
+            assert_eq!(same(edition, before, after), edition != Edition::E2015, "{before}");
+        }
+    }
+    for (before, after, is_same) in [
+        ("use a::b; use a::b::c;", "use a::{b, b::c};", true),
+        ("use a::b; use a::b::c;", "use a::b::{self, c};", false),
+        ("use a::b; use a::b; use a::c;", "use a::{b, c};", true),
+        ("use a::b as c; use a::b as d;", "use a::b as c;", false),
+        ("pub use a::b; use a::b;", "pub use a::b;", false),
+        ("/// A\nuse a::{b, c};", "/// A\nuse a::b;\n/// A\nuse a::c;", true),
+        ("/// A\nuse a::{b, c};", "/// A\nuse a::b;\nuse a::c;", false),
+        ("// A\nuse a::{b, c};", "// A\nuse a::b;\n// A\nuse a::c;", false),
+        ("/// A\nfn f() {}", "fn f() {}", false),
+    ] {
+        assert_eq!(same(Edition::E2021, before, after), is_same, "{before}");
+    }
+}
+
 /// `macro m { (a) => { b } }` and `macro m(a) { b }` define the same macro. The comparison counted the groups.
 #[test]
 fn a_macro_with_one_rule_has_a_short_form() {

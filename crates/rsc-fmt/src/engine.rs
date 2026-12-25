@@ -7,6 +7,7 @@ use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{Buf, Text, any_byte, pos};
 use crate::wide::{Wide, is_mark};
 use crate::{Heuristics, Options, ROWS, Row, StyleEdition};
+use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
 use rsc_syntax::Edition;
@@ -219,6 +220,8 @@ pub(crate) struct Engine<'a> {
     pub(crate) flat_mode: bool,
     /// The macros of the prelude that the file binds to other macros.
     pub(crate) rebound: Rebound,
+    /// The macros that the file defines, when an import asked for them.
+    pub(crate) macros: Option<BTreeSet<&'a [u8]>>,
     /// The first part of the innermost chain with more parts.
     pub(crate) receiver: Id,
     /// The columns that the rule of a one-row text needs behind it.
@@ -269,6 +272,7 @@ impl<'a> Engine<'a> {
             opaque: Vec::new(),
             flat_mode: false,
             rebound: rebound(ast, edition),
+            macros: None,
             receiver: NONE,
             slack: 0,
             in_macro: false,

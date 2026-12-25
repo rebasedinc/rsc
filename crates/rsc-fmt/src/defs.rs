@@ -7,7 +7,7 @@ use crate::shape::{Indent, Shape};
 use crate::text::{Buf, LEXED_AS, P, Text, pos};
 use crate::tokens::words;
 use crate::wide::shift;
-use crate::{Cfg, Engine, R};
+use crate::{Cfg, Engine, ImportsGranularity, R};
 use alloc::vec::Vec;
 use rsc_syntax::{Edition, Kind, lex, parse};
 
@@ -130,8 +130,13 @@ fn replace_names(text: &[u8], edition: Edition) -> Option<(Vec<u8>, Vec<&[u8]>)>
         if t.kind != Kind::Punct(b'$') {
             continue;
         }
+        // The letter would become a part of the word or literal in front of it, as in `let$name`.
+        let touches = |b: &u8| b.is_ascii_alphanumeric() || !b.is_ascii() || matches!(b, b'_' | b'"' | b'\'');
         let name = tokens.next()?;
-        if !matches!(name.kind, Kind::Ident | Kind::Keyword) || t.range.end != name.range.start {
+        if !matches!(name.kind, Kind::Ident | Kind::Keyword)
+            || t.range.end != name.range.start
+            || text[..t.range.start].last().is_some_and(touches)
+        {
             return None;
         }
         out[t.range.start] = b'z';
@@ -221,16 +226,29 @@ impl<'a> Engine<'a> {
         Some(if self.names(t) == self.names(source) { t } else { source })
     }
 
-    /// The number of names in a definition. The value of the field `$a: $a` does not count when the project wants `$a`.
+    /// The number of names in a definition. The value of the field `$a: $a` does not count when the project wants `$a`, and
+    /// the names of imports do not count when imports can join.
     fn names(&self, t: Text) -> usize {
         let s = self.buf.get(t);
-        let names = s.iter().filter(|b| **b == b'$').count();
-        if names == 0 || !self.cfg.options.use_field_init_shorthand {
+        let mut names = s.iter().filter(|b| **b == b'$').count();
+        let shorthand = self.cfg.options.use_field_init_shorthand;
+        let joins = self.cfg.options.imports_granularity != ImportsGranularity::Preserve;
+        if names == 0 || !shorthand && !joins {
             return names;
         }
         let words: Vec<_> = words(s, self.edition).map(|(_, r)| &s[r]).collect();
-        let twice = |w: &&[&[u8]]| matches!(w, [b"$", a, b":", b"$", b] if a == b);
-        names - words.windows(5).filter(twice).count()
+        if shorthand {
+            let twice = |w: &&[&[u8]]| matches!(w, [b"$", a, b":", b"$", b] if a == b);
+            names -= words.windows(5).filter(twice).count();
+        }
+        if joins {
+            let mut in_import = false;
+            for word in words {
+                in_import = (in_import || word == b"use") && word != b";";
+                names -= usize::from(in_import && word == b"$");
+            }
+        }
+        names
     }
 
     fn macro_def_rows(&mut self, id: Id, indent: Indent) -> R {
