@@ -145,7 +145,7 @@ impl<'a> Engine<'a> {
         if t.is_some() || more || list.len() > SHORT_LIST {
             return t;
         }
-        self.pair(id, "", op, "", true, shape)
+        self.pair(id, "", op, "", self.cfg.front, shape)
     }
 
     /// `rewrite_all_pairs`: all operands on one row, or each on its own row.
@@ -158,8 +158,10 @@ impl<'a> Engine<'a> {
         for (i, x) in list.iter().enumerate() {
             let at = if i == 0 {
                 Some(shape)
-            } else {
+            } else if self.cfg.front {
                 nested.and_then(|s| s.offset_left(op.len() - 1))
+            } else {
+                nested.and_then(|s| s.sub_width(op.len() - 1))
             };
             texts.push(at.and_then(|s| self.expr(*x, s)));
         }
@@ -201,6 +203,11 @@ impl<'a> Engine<'a> {
     }
 
     fn pairs_rows(&mut self, list: &[Id], texts: &[R], op: &'static str, shape: Shape, nested: Shape) -> R {
+        let (behind, front) = if self.cfg.front {
+            ("", op.trim_start())
+        } else {
+            (op.trim_end(), "")
+        };
         let mut rows = Vec::new();
         // The last row, with the line end in front of it.
         let mut t = texts[0]?;
@@ -214,8 +221,8 @@ impl<'a> Engine<'a> {
                 continue;
             }
             let text = (*text)?;
-            rows.push(P::T(t));
-            t = self.buf.cat(&[P::N(nested.indent), P::S(op.trim_start()), P::T(text)]);
+            rows.extend([P::T(t), P::S(behind)]);
+            t = self.buf.cat(&[P::N(nested.indent), P::S(front), P::T(text)]);
         }
         rows.push(P::T(t));
         Some(self.buf.cat(&rows))

@@ -84,16 +84,19 @@ impl<'a> Engine<'a> {
             self.tactic(&items, Wish::HorizontalVertical, 3, shape.width)
         };
         let indent = shape.indent;
+        let front = self.cfg.front;
         let start = self.buf.out.len();
         let mut line = 0;
         for (i, item) in items.iter().enumerate() {
             let t = item.text?;
             let first = i == 0;
+            // The item without a `|`.
+            let alone = if front { first } else { i + 1 == items.len() };
             match tactic {
                 Tactic::Horizontal if !first => self.buf.push(P::S(" ")),
                 Tactic::Vertical if !first => self.buf.push(P::N(indent)),
                 Tactic::Mixed => {
-                    let sep = if first { 0 } else { 2 };
+                    let sep = if alone { 0 } else { 2 };
                     let total = self.item_width(item) + sep;
                     if line > 0 && line + 1 + total > shape.width {
                         self.buf.push(P::N(indent));
@@ -106,10 +109,13 @@ impl<'a> Engine<'a> {
                 }
                 _ => {}
             }
-            if !first {
+            if front && !alone {
                 self.buf.push(P::S("| "));
             }
             self.buf.push(P::T(t));
+            if !front && !alone {
+                self.buf.push(P::S(" |"));
+            }
         }
         Some(self.buf.since(start))
     }
@@ -245,7 +251,7 @@ impl<'a> Engine<'a> {
                 let t = self.bound_expr(lhs, shape.sub_width(op.len())?)?;
                 Some(self.buf.cat(&[P::T(t), P::S(op)]))
             }
-            _ => self.pair(id, "", op, "", true, shape),
+            _ => self.pair(id, "", op, "", self.cfg.front, shape),
         }
     }
 

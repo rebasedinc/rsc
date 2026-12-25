@@ -9,7 +9,7 @@ mod tree;
 use alloc::vec::Vec;
 use core::hash::Hasher;
 use core::ops::Range;
-use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxTree};
+use rsc_syntax::{Doc, Edition, Element, Kind, NodeKind, SyntaxTree, lex};
 use tree::Digest;
 
 /// The source of the first element that a layout changes, or nothing when `after` holds everything of `before`.
@@ -17,6 +17,19 @@ pub(crate) fn difference(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>) -> Opt
     tree::difference(before, after)
         .or_else(|| macros::difference(before, after))
         .or_else(|| lost_comment(before, after))
+}
+
+/// Do two texts have the same tokens in any order?
+pub(crate) fn same_tokens(before: &[u8], after: &[u8], edition: Edition) -> bool {
+    let sum = |text: &[u8]| {
+        let tokens = lex(text, edition).filter(|t| t.kind != Kind::Whitespace);
+        tokens.fold((0_usize, 0_u64), |(count, sum), token| {
+            let mut digest = Digest::default();
+            digest.write(&text[token.range]);
+            (count + 1, sum.wrapping_add(digest.finish()))
+        })
+    };
+    sum(before) == sum(after)
 }
 
 /// Documentation is an attribute, so the structure of a tree holds it.

@@ -101,11 +101,12 @@ impl<'a> Engine<'a> {
         match self.kind(id) {
             K::Ret | K::Break | K::Continue => {
                 // The column of a semicolon stays free, also when there is none.
-                let shape = shape.sub_width(1)?;
+                let semi = usize::from(self.cfg.options.trailing_semicolon);
+                let shape = shape.sub_width(semi)?;
                 let slack = core::mem::replace(&mut self.slack, 0);
                 let t = self.expr(id, shape);
                 let valued = self.ast.kids(id).iter().any(|k| *k != NONE);
-                self.slack = slack.max(self.slack + usize::from(valued));
+                self.slack = slack.max(self.slack + if valued { semi } else { 0 });
                 t
             }
             K::If | K::Block => self.expr_full(id, shape, true),
@@ -474,7 +475,7 @@ impl<'a> Engine<'a> {
                 let t = self.expr(lhs, shape.sub_width(op.len())?)?;
                 Some(self.buf.cat(&[P::T(t), P::S(op)]))
             }
-            _ => self.pair(id, "", op, "", true, shape),
+            _ => self.pair(id, "", op, "", self.cfg.front, shape),
         }
     }
 

@@ -9496,9 +9496,9 @@ fn comment_width_moves_a_comment_behind_the_last_statement() {
     }
 }
 
-/// Each option of stable rustfmt works, and so do two options of imports that only nightly rustfmt reads. Before, the
-/// native engine refused a project with one of these values, or it ignored the value. The targets are the second pass of
-/// pinned rustfmt with the option, and both styles give the same bytes.
+/// Each option of stable rustfmt works, and so do the options of nightly rustfmt that a published project sets. Before,
+/// the native engine refused a project with one of these values, or it ignored the value. The targets are the second pass
+/// of pinned rustfmt with the option, and both styles give the same bytes.
 #[test]
 fn each_option_of_a_stable_toolchain_gives_the_layout_of_rustfmt() {
     macro_rules! case {
@@ -9530,10 +9530,17 @@ fn each_option_of_a_stable_toolchain_gives_the_layout_of_rustfmt() {
         case!("match_arm_leading_pipes", "Preserve", "pipes"),
         case!("match_arm_leading_pipes", "Never", "pipes"),
         case!("max_width", "800", "wide"),
+        case!("binop_separator", "Back", "binop"),
+        case!("match_arm_blocks", "false", "arms"),
+        case!("force_multiline_blocks", "true", "arms"),
+        case!("trailing_semicolon", "false", "semicolon"),
+        case!("overflow_delimited_expr", "true", "overflow"),
+        case!("condense_wildcard_suffixes", "true", "wildcards"),
+        case!("reorder_impl_items", "true", "impl"),
     ] {
         let value = match name.parse() {
             Ok(number) => Value::Number(number),
-            Err(_) if name == "false" => Value::Flag(false),
+            Err(_) if matches!(name, "false" | "true") => Value::Flag(name == "true"),
             Err(_) => Value::Text(name),
         };
         for style in STYLES {
@@ -9725,6 +9732,52 @@ use f::g;
             ..Options::new(style)
         };
         check_layout(source, target, Edition::E2021, options);
+    }
+}
+
+/// A pattern with short wildcards and a sorted implementation keep the program and its comments. Nightly rustfmt writes a
+/// second `..`, which is an error. It loses the comment between two wildcards, and it moves the comment of an item to the
+/// item below. It also changes the input of a macro, which the macro can read.
+#[test]
+fn short_wildcards_and_sorted_items_keep_the_program() {
+    let source = b"fn f() {
+    let (.., _, _) = a;
+    let (b, _, /* why */ _) = c;
+    let d = matches!(e, (_, _));
+}
+impl S {
+    fn g() {} // about g
+    const H: u8 = 1; // about H
+    const I: u8 = 1;
+}
+macro_rules! m {
+    ($t:ty) => {
+        impl $t {
+            fn g() {}
+            const H: u8 = 1;
+        }
+    };
+}
+";
+    let items = b"    fn g() {} // about g
+    const H: u8 = 1; // about H
+    const I: u8 = 1;
+";
+    let sorted = b"    const H: u8 = 1; // about H
+    const I: u8 = 1;
+
+    fn g() {} // about g
+";
+    let at = source.windows(items.len()).position(|w| w == items).expect("the items");
+    let mut expected = source.to_vec();
+    expected.splice(at..at + items.len(), sorted.iter().copied());
+    for style in STYLES {
+        let options = Options {
+            condense_wildcard_suffixes: true,
+            reorder_impl_items: true,
+            ..Options::new(style)
+        };
+        check_layout(source, &expected, Edition::E2021, options);
     }
 }
 

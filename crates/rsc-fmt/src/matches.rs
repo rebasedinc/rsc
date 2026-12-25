@@ -236,6 +236,9 @@ impl<'a> Engine<'a> {
 
     /// `can_flatten_block_around_this`.
     fn can_extend(&self, mut id: Id) -> bool {
+        if self.cfg.options.force_multiline_blocks {
+            return false;
+        }
         while matches!(self.kind(id), K::Ref | K::Try | K::Unary | K::Index | K::Cast) {
             id = self.ast.kid(id, 0);
         }
@@ -359,7 +362,7 @@ impl<'a> Engine<'a> {
             self.buf.out.extend_from_slice(&comment);
         }
         // `a!{} || b` is one value behind the arrow, and two statements in a block. rustfmt adds the block.
-        let braces = !self.keeps_tokens() && !self.splits(body);
+        let braces = self.cfg.options.match_arm_blocks && !self.keeps_tokens() && !self.splits(body);
         if braces {
             if forbid || !comment.is_empty() {
                 self.buf.push(P::N(indent));
@@ -374,7 +377,7 @@ impl<'a> Engine<'a> {
             self.buf.push(P::S(","));
         } else {
             let jump = matches!(n.kind, K::Ret | K::Break | K::Continue);
-            if self.cfg.e24 && !self.definition && jump {
+            if self.cfg.e24 && !self.definition && jump && self.cfg.options.trailing_semicolon {
                 self.buf.push(P::S(";"));
             }
             self.buf.push(P::N(indent));

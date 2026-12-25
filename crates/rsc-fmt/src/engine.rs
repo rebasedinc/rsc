@@ -5,7 +5,7 @@ use crate::observable::Rebound;
 use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{Buf, Text, any_byte, pos};
 use crate::wide::{Wide, is_mark};
-use crate::{Heuristics, Options, ROWS, Row, StyleEdition};
+use crate::{Heuristics, Options, ROWS, Row, SeparatorPlace, StyleEdition};
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use rsc_syntax::Edition;
@@ -29,6 +29,8 @@ pub(crate) struct Cfg {
     pub(crate) comment: usize,
     /// Style edition 2024.
     pub(crate) e24: bool,
+    /// A binary operator starts the next row.
+    pub(crate) front: bool,
     /// The settings that a rule reads as they are.
     pub(crate) options: Options,
 }
@@ -60,6 +62,7 @@ impl Cfg {
             hard: options.hard_tabs.then(|| options.tab_spaces.get()),
             comment: options.comment_width.min(max),
             e24: options.style_edition == StyleEdition::E2024,
+            front: options.binop_separator == SeparatorPlace::Front,
             options,
         }
     }

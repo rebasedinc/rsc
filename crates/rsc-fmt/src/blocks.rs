@@ -411,7 +411,8 @@ impl<'a> Engine<'a> {
         }
         if let Some(&st) = kids.last() {
             let s = self.ast.get(st);
-            if !self.definition
+            if self.cfg.options.trailing_semicolon
+                && !self.definition
                 && !self.exact
                 && s.kind == K::StExpr
                 && s.flags & SEMI == 0
@@ -519,7 +520,11 @@ impl<'a> Engine<'a> {
         });
         let t = self.fixed_rows(t);
         let jump = matches!(self.kind(x), K::Ret | K::Continue | K::Break);
-        let semi = if jump { ";" } else { "" };
+        let semi = if jump && self.cfg.options.trailing_semicolon {
+            ";"
+        } else {
+            ""
+        };
         Some(self.buf.cat(&[
             P::S("{"),
             P::N(inner),

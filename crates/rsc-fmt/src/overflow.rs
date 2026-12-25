@@ -381,9 +381,12 @@ impl<'a> Engine<'a> {
         if !self.ast.attrs(id).is_empty() {
             return false;
         }
-        match self.kind(id) {
+        let n = self.ast.get(id);
+        match n.kind {
+            K::Match | K::Array | K::Struct if self.cfg.options.overflow_delimited_expr => true,
+            K::Mac if self.cfg.options.overflow_delimited_expr && self.ast.src[n.a as usize] != b'(' => true,
             // `const {}` is another expression in rustc.
-            K::Block => self.ast.get(id).flags & CONST == 0,
+            K::Block => n.flags & CONST == 0,
             K::Closure | K::TryAs => true,
             K::Match
             | K::If

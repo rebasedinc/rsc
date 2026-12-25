@@ -223,7 +223,8 @@ impl<'a> Engine<'a> {
     /// `rewrite_closure_expr`.
     fn closure_expr(&mut self, id: Id, decl: Text, shape: Shape) -> R {
         let t = self.expr(id, shape)?;
-        if self.buf.is_multi(t) && !self.keeps_tokens() && !self.may_use_rows(id) {
+        let may_use_rows = !self.cfg.options.force_multiline_blocks && self.may_use_rows(id);
+        if self.buf.is_multi(t) && !self.keeps_tokens() && !may_use_rows {
             return None;
         }
         Some(self.buf.cat(&[P::T(decl), P::S(" "), P::T(t)]))

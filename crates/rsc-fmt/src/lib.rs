@@ -29,6 +29,7 @@ mod observable;
 mod overflow;
 mod pairs;
 mod patterns;
+mod prepare;
 mod settings;
 mod shape;
 mod stable;
@@ -44,6 +45,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 pub use edits::edits;
 use engine::{Cfg, Engine, R};
+use prepare::prepared;
 use rsc_syntax::ast::Ast;
 use rsc_syntax::{ParseDiagnostic, SyntaxTree, parse};
 pub use settings::{Migration, Refusal, Settings, Value, Values};
@@ -100,6 +102,20 @@ pub struct Options {
     pub merge_derives: bool,
     /// Write a comma behind a match arm with a block. The input of an unknown macro keeps its commas.
     pub match_block_trailing_comma: bool,
+    /// Put braces around the value of a match arm on its own row. The input of a macro keeps its braces.
+    pub match_arm_blocks: bool,
+    /// Put braces around a match arm or closure value with more than one row. The input of a macro keeps its braces.
+    pub force_multiline_blocks: bool,
+    /// Write a semicolon behind `return`, `break` or `continue` at the end of a block. Without it, the source decides.
+    pub trailing_semicolon: bool,
+    /// Where a binary operator, a range or the `|` of a pattern stands between two rows.
+    pub binop_separator: SeparatorPlace,
+    /// A match, an array, a record or a macro with `[` or `{` can start in the row of the arguments in front of it.
+    pub overflow_delimited_expr: bool,
+    /// Write two or more `_` at the end of a tuple pattern as `..`. The input of an unknown macro keeps its tokens.
+    pub condense_wildcard_suffixes: bool,
+    /// Sort the items of an implementation: types and constants by name, then macro calls, then functions.
+    pub reorder_impl_items: bool,
     /// The line end between tokens.
     pub newline_style: NewlineStyle,
 }
@@ -166,6 +182,15 @@ pub enum LeadingPipes {
     Preserve,
 }
 
+/// The rustfmt setting `binop_separator`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SeparatorPlace {
+    /// At the start of the next row.
+    Front,
+    /// At the end of the row.
+    Back,
+}
+
 /// The rustfmt setting `newline_style`. [`Settings`] resolves `Native` for the platform of the program.
 ///
 /// A token keeps its bytes. The setting selects only the line ends between tokens.
@@ -202,6 +227,13 @@ impl Options {
             use_field_init_shorthand: false,
             merge_derives: true,
             match_block_trailing_comma: false,
+            match_arm_blocks: true,
+            force_multiline_blocks: false,
+            trailing_semicolon: true,
+            binop_separator: SeparatorPlace::Front,
+            overflow_delimited_expr: false,
+            condense_wildcard_suffixes: false,
+            reorder_impl_items: false,
             newline_style: NewlineStyle::Auto,
         }
     }
@@ -369,22 +401,42 @@ pub fn format(tree: SyntaxTree<'_>, options: Options) -> Result<Layout<'_>, Form
     if let Some(error) = tree.diagnostics().iter().find(|error| error.rejects_parse()) {
         return Err(FormatError::Syntax(error.clone()));
     }
+    if source.len() > LONGEST {
+        return Err(FormatError::Unqualified(0..source.len()));
+    }
+    let plain = line_ends::plain(source, edition);
+    let tree = match &plain {
+        Cow::Borrowed(_) => tree,
+        Cow::Owned(plain) => {
+            drop(tree);
+            parse(plain, edition)
+        }
+    };
+    let prepared = prepared(&tree, options);
+    let tree = match &prepared {
+        None => tree,
+        Some(text) => {
+            drop(tree);
+            parse(text, edition)
+        }
+    };
+    let row_range = |row| {
+        let Some(text) = &prepared else {
+            return row_range(source, row);
+        };
+        // A prepared text has the rows of the source in another order.
+        let code = &text[row_range(text, row)];
+        let row = source.split(|b| *b == b'\n').position(|row| row.trim_ascii() == code);
+        row_range(source, row.unwrap_or_default())
+    };
     let error = |stop| match stop {
         Stop::Source => FormatError::Unqualified(0..source.len()),
-        Stop::Unstable(row) => FormatError::Unqualified(row_range(source, row)),
-        Stop::Changed(row) => FormatError::Changed(row_range(source, row)),
+        Stop::Unstable(row) => FormatError::Unqualified(row_range(row)),
+        Stop::Changed(row) => FormatError::Changed(row_range(row)),
     };
     // Nothing when the engine used its budget.
     let pass = |ast: Ast<'_>| Engine::new(&ast, Cfg::new(options), edition).format_file();
-    let (layout, kept) = match line_ends::plain(source, edition) {
-        _ if source.len() > LONGEST => Err(Stop::Source),
-        Cow::Borrowed(_) => stable(tree, pass),
-        Cow::Owned(plain) => {
-            drop(tree);
-            stable(parse(&plain, edition), pass)
-        }
-    }
-    .map_err(error)?;
+    let (layout, kept) = stable(tree, pass).map_err(error)?;
     let out = line_ends::restore(layout, source, edition, options.newline_style);
     Ok(Layout {
         text: if out == source {

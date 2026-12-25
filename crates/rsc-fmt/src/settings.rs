@@ -7,7 +7,7 @@ use self::Migration::{Reformat, Remove, RunOnce};
 use self::Values::{Compatible, Empty, Flag, List, Name, Number, Only, Version};
 use crate::{
     GroupImports, Heuristics, HexLiteralCase, ImportsGranularity, LeadingPipes, NewlineStyle, Options, ParamsLayout,
-    ROWS, Row, StyleEdition, TabSpaces, Width,
+    ROWS, Row, SeparatorPlace, StyleEdition, TabSpaces, Width,
 };
 use core::fmt;
 use rsc_syntax::Edition;
@@ -144,6 +144,12 @@ impl Settings {
                 "use_field_init_shorthand" => options.use_field_init_shorthand = on,
                 "merge_derives" => options.merge_derives = on,
                 "match_block_trailing_comma" => options.match_block_trailing_comma = on,
+                "match_arm_blocks" => options.match_arm_blocks = on,
+                "force_multiline_blocks" => options.force_multiline_blocks = on,
+                "trailing_semicolon" => options.trailing_semicolon = on,
+                "overflow_delimited_expr" => options.overflow_delimited_expr = on,
+                "condense_wildcard_suffixes" => options.condense_wildcard_suffixes = on,
+                "reorder_impl_items" => options.reorder_impl_items = on,
                 "reorder_imports" => options.reorder_imports = on,
                 "remove_nested_parens" => options.remove_nested_parens = on,
                 "force_explicit_abi" => options.force_explicit_abi = on,
@@ -221,6 +227,7 @@ impl Settings {
                     }
                     "group_imports" if is("StdExternalCrate") => options.group_imports = GroupImports::StdExternalCrate,
                     "group_imports" if is("One") => options.group_imports = GroupImports::One,
+                    "binop_separator" if is("Back") => options.binop_separator = SeparatorPlace::Back,
                     "edition" if is("2015") => self.edition = Some(Edition::E2015),
                     "edition" if is("2018") => self.edition = Some(Edition::E2018),
                     "edition" if is("2021") => self.edition = Some(Edition::E2021),
@@ -354,7 +361,7 @@ struct Known {
     migration: Migration,
 }
 
-/// An option of stable rustfmt. The formatter supports each value.
+/// An option that works with each toolchain and each value. Stable rustfmt ignores some of these options.
 const fn stable(name: &'static str, values: Values) -> Known {
     Known {
         name,
@@ -374,7 +381,7 @@ const fn partial(name: &'static str, values: Values, native: Values) -> Known {
     }
 }
 
-/// An option that stable rustfmt ignores.
+/// An option that stable rustfmt ignores. This formatter also reads it only with a nightly toolchain.
 const fn nightly(name: &'static str, values: Values, native: Values, migration: Migration) -> Known {
     Known {
         nightly: true,
@@ -468,7 +475,6 @@ static OPTIONS: [Known; 87] = [
         Name(&["Mixed"]),
         Reformat,
     ),
-    // Stable rustfmt ignores the next three. This formatter reads them with each toolchain.
     stable(
         "imports_granularity",
         Name(&["Preserve", "Crate", "Module", "Item", "One"]),
@@ -478,7 +484,7 @@ static OPTIONS: [Known; 87] = [
     stable("reorder_imports", Flag),
     // This formatter keeps the order of the modules with both values.
     stable("reorder_modules", Flag),
-    nightly("reorder_impl_items", Flag, Only(false), RunOnce),
+    stable("reorder_impl_items", Flag),
     nightly(
         "type_punctuation_density",
         Name(&["Wide", "Compressed"]),
@@ -488,17 +494,17 @@ static OPTIONS: [Known; 87] = [
     nightly("space_before_colon", Flag, Only(false), Reformat),
     nightly("space_after_colon", Flag, Only(true), Reformat),
     nightly("spaces_around_ranges", Flag, Only(false), Reformat),
-    nightly("binop_separator", Name(&["Front", "Back"]), Name(&["Front"]), Reformat),
+    stable("binop_separator", Name(&["Front", "Back"])),
     stable("remove_nested_parens", Flag),
     nightly("combine_control_expr", Flag, Only(true), Reformat),
     stable("short_array_element_width_threshold", NUMBER),
-    nightly("overflow_delimited_expr", Flag, Only(false), Reformat),
+    stable("overflow_delimited_expr", Flag),
     nightly("struct_field_align_threshold", NUMBER, Number(0, 0), Reformat),
     nightly("enum_discrim_align_threshold", NUMBER, Number(0, 0), Reformat),
-    nightly("match_arm_blocks", Flag, Only(true), Reformat),
+    stable("match_arm_blocks", Flag),
     stable("match_arm_leading_pipes", Name(&["Never", "Always", "Preserve"])),
     nightly("match_arm_indent", Flag, Only(true), Reformat),
-    nightly("force_multiline_blocks", Flag, Only(false), Reformat),
+    stable("force_multiline_blocks", Flag),
     stable("fn_params_layout", PARAMETERS),
     stable("fn_args_layout", PARAMETERS),
     nightly(
@@ -513,7 +519,7 @@ static OPTIONS: [Known; 87] = [
         Name(&["AlwaysSameLine"]),
         Reformat,
     ),
-    nightly("trailing_semicolon", Flag, Only(true), Reformat),
+    stable("trailing_semicolon", Flag),
     nightly(
         "trailing_comma",
         Name(&["Vertical", "Always", "Never"]),
@@ -539,7 +545,7 @@ static OPTIONS: [Known; 87] = [
     stable("use_try_shorthand", Flag),
     stable("use_field_init_shorthand", Flag),
     stable("force_explicit_abi", Flag),
-    nightly("condense_wildcard_suffixes", Flag, Only(false), RunOnce),
+    stable("condense_wildcard_suffixes", Flag),
     nightly("color", Name(&["Auto", "Always", "Never"]), Name(&["Auto"]), Remove),
     nightly("required_version", Version, Compatible, Remove),
     nightly("unstable_features", Flag, Flag, Remove),
@@ -575,8 +581,21 @@ mod tests {
     use alloc::vec::Vec;
     use rsc_syntax::Edition;
 
+    /// The nightly options of rustfmt with a value that changes the layout, and that this formatter supports.
+    const WITH_EACH_TOOLCHAIN: [&str; 9] = [
+        "imports_granularity",
+        "group_imports",
+        "reorder_impl_items",
+        "binop_separator",
+        "overflow_delimited_expr",
+        "match_arm_blocks",
+        "force_multiline_blocks",
+        "trailing_semicolon",
+        "condense_wildcard_suffixes",
+    ];
+
     /// The list has the options of pinned rustfmt with their values, defaults and channels, and no other option. Each
-    /// value of a stable option works, except in three options. The import options work with each toolchain.
+    /// value of a stable option works, except in three options. Some nightly options work with each toolchain.
     /// `options.txt` is the output of `rustfmt --unstable-features --help=config`. A wrong row refuses a project that sets
     /// a default value, or accepts a value that changes the layout only in rustfmt.
     #[test]
@@ -617,7 +636,7 @@ mod tests {
                 let (nightly, stable) = (set(name, value), Settings::new(false).set(name, value));
                 let refused = matches!(nightly, Err(Refusal::Unsupported { .. }));
                 assert!(refused || nightly == Ok(()), "{name} {value:?}");
-                if matches!(name, "imports_granularity" | "group_imports") {
+                if WITH_EACH_TOOLCHAIN.contains(&name) {
                     assert_eq!((nightly, stable), (Ok(()), Ok(())), "{name} {value:?}");
                 } else if row.ends_with("(unstable)") {
                     assert_eq!(stable, Err(Refusal::Nightly), "{name}");

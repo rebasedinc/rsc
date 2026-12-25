@@ -5,7 +5,7 @@
 
 use rsc_fmt::{
     FormatError, GroupImports, Heuristics, HexLiteralCase, ImportsGranularity, Layout, LeadingPipes, NewlineStyle,
-    Options, ParamsLayout, Row, StyleEdition, TabSpaces, Width, edits, format,
+    Options, ParamsLayout, Row, SeparatorPlace, StyleEdition, TabSpaces, Width, edits, format,
 };
 use rsc_syntax::{Edition, parse};
 
@@ -70,6 +70,13 @@ pub(crate) fn input(source: &[u8]) {
                 hex_literal_case: case,
                 short_array_element_width_threshold: mix / 139 % 20,
                 match_arm_leading_pipes: pipes,
+                match_arm_blocks: mix / 157 % 2 == 0,
+                force_multiline_blocks: mix / 163 % 2 == 0,
+                trailing_semicolon: mix / 167 % 2 == 0,
+                binop_separator: [SeparatorPlace::Front, SeparatorPlace::Back][mix / 173 % 2],
+                overflow_delimited_expr: mix / 179 % 2 == 0,
+                condense_wildcard_suffixes: mix / 181 % 2 == 0,
+                reorder_impl_items: mix / 191 % 2 == 0,
                 ..Options::new(style_edition)
             };
             for options in [Options::new(style_edition), setting] {
