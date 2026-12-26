@@ -396,6 +396,8 @@ impl<'a> Engine<'a> {
             K::TyBounds => self.join_bounds(kids, shape, true),
             K::TyFn => {
                 let (binder, rest) = ast.binder_of(id);
+                // An attribute in the binder and the name of the ABI can hold a parenthesis.
+                let lo = binder.last().map_or(n.lo, |p| ast.get(*p).hi).max(n.b);
                 let binder = self.binder(binder, shape)?;
                 let start = self.buf.out.len();
                 self.buf.push(P::T(binder));
@@ -407,7 +409,7 @@ impl<'a> Engine<'a> {
                 }
                 self.buf.push(P::S("fn"));
                 let front = self.buf.since(start);
-                let lo = self.after_byte(self.after_byte(n.lo.max(n.b), b'f'), b'(');
+                let lo = self.after_byte(lo, b'(');
                 let t = self.fn_type(rest[0], &rest[1..], lo, n.hi, shape.offset_left(front.len())?)?;
                 Some(self.buf.cat(&[P::T(front), P::T(t)]))
             }

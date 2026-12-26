@@ -12060,6 +12060,17 @@ fn a_prefix_operator_after_return_counts_one_space() {
     }
 }
 
+/// The parameters of a function pointer stand behind its binder. With an attribute such as `#[a(b)]` in the binder, an
+/// empty list got the input of the attribute, so the formatter declined the file.
+#[test]
+fn a_function_pointer_finds_its_parameters_behind_the_binder() {
+    let source = b"type A=for<#[a(b)]'a>fn( );\ntype B=for<#[a(b)]'a>extern \"C(\" fn( );\n";
+    let expected = b"type A = for<#[a(b)] 'a> fn();\ntype B = for<#[a(b)] 'a> extern \"C(\" fn();\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// The trailing comments of a function pointer's parameters align as those of a function do. Before, each comment
 /// followed its own parameter (ring `unsafe extern "C" fn(r: *mut Limb, // ..`). The function is the control. The
 /// source is the pinned rustfmt output in both styles.
