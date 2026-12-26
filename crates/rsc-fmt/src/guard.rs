@@ -49,7 +49,7 @@ fn is_comment(kind: Kind) -> bool {
 }
 
 /// A digest of the words of a comment. The space and the marks in front of a row can change, so they do not count.
-fn words(comment: &[u8]) -> u64 {
+pub(crate) fn words(comment: &[u8]) -> u64 {
     let margin = |b: &u8| b.is_ascii_whitespace() || matches!(b, b'/' | b'*' | b'>');
     let words = comment.split(margin).filter(|word| !word.is_empty());
     words.fold(0, |sum, word| {

@@ -2,6 +2,7 @@
 
 use crate::blocks::newlines;
 use crate::fill::fill;
+use crate::guard::words;
 use crate::lists::ends_in_line_comment;
 use crate::shape::{Indent, Shape};
 use crate::text::{LEXED_AS, P, Text, first_line, last_line, width};
@@ -420,6 +421,11 @@ fn comments_in(text: &[u8], quoted_marks: bool) -> impl Iterator<Item = Range<us
             return Some(start..at);
         }
     })
+}
+
+/// A digest of the comments of an import in any order. An import holds no literal.
+pub(crate) fn digest(import: &[u8]) -> u64 {
+    comments_in(import, false).fold(0, |sum, at| sum.wrapping_add(words(&import[at])))
 }
 
 /// The rows of a text that do not end in a comment.

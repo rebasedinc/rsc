@@ -1,5 +1,6 @@
 //! Imports: the imports of a group, the order of their names and the rows of their lists.
 
+use crate::comments::digest;
 use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::shape::Shape;
 use crate::text::{P, Text};
@@ -582,8 +583,11 @@ impl<'a> Engine<'a> {
         let t = self.use_text(tree, shape.offset_left(vis.len())?)?;
         let t = self.buf.cat(&[P::T(vis), P::S("use "), P::T(t), P::S(";")]);
         let (lo, hi) = (self.ast.get(id).lo, self.ast.get(self.ast.item_of(id).value).hi);
+        // A sorted name takes its comments with it, so their order can change.
+        let kept = !self.ast.has_comment(lo, hi) || digest(self.ast.text(lo, hi)) == digest(&self.real(t));
+        self.lost |= !self.flat_mode && !kept;
         // The caller compares the tokens, because the text has a semicolon that the span does not have.
-        if self.keeps_comments(lo, hi, t) {
+        if kept {
             return Some(t);
         }
         Some(self.buf.cat(&[P::R(lo, hi), P::S(";")]))

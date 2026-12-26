@@ -5874,6 +5874,7 @@ let value = try bikeshed Foo<{v67},Bar>{{}};
 }
 
 /// A comment after the final comma follows the last source name when imports move. Dropping the group lost that attachment.
+/// Two comments that change places kept the whole list out of order.
 #[test]
 fn grouped_imports_keep_comments_with_their_names() {
     let source = br##"use source::{
@@ -5890,6 +5891,12 @@ use source::{
     Second,
     First,
 };
+
+use source::{
+    // To read
+    io,
+    fmt, // to write
+};
 "##;
     let expected = br##"use source::{
     Active,
@@ -5904,6 +5911,12 @@ use source::{
     // Reason
     Second,
     Third,
+};
+
+use source::{
+    fmt, // to write
+    // To read
+    io,
 };
 "##;
     for style in STYLES {

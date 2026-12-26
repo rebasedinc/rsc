@@ -165,7 +165,7 @@ Without these keys, a comment keeps its words and its rows.
 
 | Key | Effect |
 | --- | --- |
-| `wrap_comments` | A row that ends behind `comment_width` gets new rows. The next row of its paragraph joins the last one. |
+| `wrap_comments` | A row that ends behind `comment_width` gets new rows. The next row of its paragraph joins the last one. A `//` comment behind an item of a list keeps its row. Rustfmt makes a block comment of it. |
 | `comment_width` | The last column of a comment, 80 by default. In style 2021, a comment behind the last statement of a block also gets its own row when the statement ends behind this column. |
 | `normalize_comments` | `/* a */` becomes `// a` where no code follows in its row. `//a` becomes `// a`. |
 | `normalize_doc_attributes` | `#[doc = " a"]` becomes `/// a`. |
