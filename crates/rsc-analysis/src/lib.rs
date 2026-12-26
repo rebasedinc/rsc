@@ -7,6 +7,7 @@ mod coerce;
 mod locals;
 mod lower;
 mod method;
+mod outline;
 mod solve;
 pub mod stability;
 pub mod store;
@@ -17,6 +18,7 @@ use rsc_syntax::{Element, Kind, SyntaxNode};
 
 pub use locals::{Local, LocalKind, Locals};
 pub use lower::integer;
+pub use outline::outline;
 pub use rsc_resolve::{Written, written};
 pub use typed::{
     Expected, INTEGERS, Selection, SelfKind, Size, Source, Ty, Typed, Types, Value, bounds, operation, unescape,

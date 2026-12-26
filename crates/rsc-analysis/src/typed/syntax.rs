@@ -19,11 +19,11 @@ pub(super) fn words(node: SyntaxNode<'_>) -> impl Iterator<Item = (Token, &str)>
     })
 }
 
-pub(super) fn has(node: SyntaxNode<'_>, word: &str) -> bool {
+pub(crate) fn has(node: SyntaxNode<'_>, word: &str) -> bool {
     words(node).any(|(_, w)| w == word)
 }
 
-pub(super) fn child(node: SyntaxNode<'_>, kind: N) -> Option<SyntaxNode<'_>> {
+pub(crate) fn child(node: SyntaxNode<'_>, kind: N) -> Option<SyntaxNode<'_>> {
     node.child_nodes().find(|c| c.kind() == kind)
 }
 

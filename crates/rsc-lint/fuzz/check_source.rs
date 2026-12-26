@@ -3,9 +3,9 @@
 use rsc_lint::{
     CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
-    analysis::{Source, store::Store},
+    analysis::{Source, outline, store::Store},
     clippy::verified::{Package, check_crate},
-    resolve::expand::Traced,
+    resolve::expand::{Expanded, Traced},
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
@@ -45,6 +45,13 @@ pub(super) fn input(bytes: &[u8]) {
                 check_child(&rules, &after, next.findings());
             }
         }
+    }
+    if let Some((first, second)) = bytes
+        .iter()
+        .position(|&b| b == 0)
+        .map(|at| (&bytes[..at], &bytes[at + 1..]))
+    {
+        check_outlines([first, second]);
     }
     crate_check(bytes);
     let tree = parse(bytes, Edition::E2024);
@@ -188,6 +195,51 @@ fn check_scope(rows: &ModuleFindings<'_>, clean: &[Finding<'_>]) {
     }
 }
 
+// The input gives two files of one library. The findings of each one and the record stay the same when the other file is
+// its outline.
+fn check_outlines(files: [&[u8]; 2]) {
+    let check = |files: [&[u8]; 2], asked: &str| {
+        let input = rsc_lint::resolve::Input {
+            edition: Edition::E2024,
+            crates: &[],
+            cfg: &|name: &str, _: Option<&str>| (name != "open").then_some(false),
+        };
+        let load = |path: &str| match path {
+            "lib.rs" => Some(&b"pub mod a; pub mod b;"[..]),
+            "a.rs" => Some(files[0]),
+            "b.rs" => Some(files[1]),
+            _ => None,
+        };
+        let view = Expanded::read("fuzz", "lib.rs", input, load, || false).ok()?;
+        let (facts, expanded) = (view.written(), view.facts());
+        let config = rsc_lint::clippy::config::ClippyConfig::default();
+        let package = Package {
+            minor: u32::MAX,
+            patch: 0,
+            config: &config,
+            crates: &[],
+            macros: &[],
+            library: Some("fuzz"),
+        };
+        let code = Source::new(&expanded);
+        let asked = |path: &str| path == asked;
+        let found = check_crate(&facts, &code, Store::standard(), &package, asked, |_| Level::Warn);
+        let outlines = files.iter().zip(["a.rs", "b.rs"]);
+        let outlines: Vec<_> = outlines
+            .map(|(file, path)| outline(file, &code.bodies(&facts).remove(path).unwrap_or_default()))
+            .collect();
+        Some((format!("{found:?}"), outlines))
+    };
+    for (at, path) in ["a.rs", "b.rs"].into_iter().enumerate() {
+        let Some((clean, outlines)) = check(files, path) else {
+            return;
+        };
+        let mut shown = files;
+        shown[1 - at] = &outlines[1 - at];
+        assert_eq!(check(shown, path), Some((clean, outlines)), "{path}");
+    }
+}
+
 // The crate check reads the input as a crate root with each rule on. Each finding names a pinned rule, keeps an
 // effective level and lies in the file. A proved edit adds no syntax error to a file without one.
 fn crate_check(bytes: &[u8]) {
@@ -218,7 +270,7 @@ fn crate_check(bytes: &[u8]) {
         library: None,
     };
     let code = Source::new(&expanded);
-    let (hits, _) = check_crate(&facts, &code, Store::standard(), &package, |_| Level::Warn);
+    let (hits, _) = check_crate(&facts, &code, Store::standard(), &package, |_| true, |_| Level::Warn);
     for (file, found) in hits {
         assert_eq!(file, 0);
         let Ok((level, hit)) = found else { continue };

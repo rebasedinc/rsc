@@ -289,12 +289,15 @@ fn walk<'a>(mut cx: Cx<'a>, selected: &Selected, out: &mut Output) {
 /// `code` is the same crate with the output of its macros, and `store` holds the records of the other crates.
 /// A file with a syntax error or an unreadable policy gives its error and no finding. Syntax that only needs a nightly
 /// feature is no error: the compiler checks the feature, as for the driver.
+/// The result covers the files whose path `asked` selects. Each other file can be its outline
+/// ([`rsc_analysis::outline`]).
 /// The second result is the record of a library, as [`rsc_analysis::typed::record`] gives it.
 pub fn check_crate(
     facts: &rsc_resolve::Crate<'_>,
     code: &rsc_analysis::Source<'_>,
     store: rsc_analysis::store::Store,
     package: &Package<'_>,
+    asked: impl Fn(&str) -> bool,
     level: impl Fn(Entry<'static>) -> Level,
 ) -> (Vec<(usize, Found)>, Option<Vec<u8>>) {
     let types = rsc_analysis::Types::new(facts, code, store);
@@ -339,7 +342,7 @@ pub fn check_crate(
     let mut seen = BTreeSet::new();
     for (file, (path, tree)) in facts.files().enumerate() {
         // The selected branch of a `cfg_if!` is a second tree of its file. The file holds it as a macro call.
-        if !seen.insert(path) {
+        if !seen.insert(path) || !asked(path) {
             continue;
         }
         if let Some(error) = &errors[file] {
@@ -395,8 +398,9 @@ pub fn check_crate(
             out.push((file, Ok((level, report.finding))));
         }
     }
+    let asked: Vec<_> = facts.files().map(|(path, _)| asked(path)).collect();
     // This rule also reads the selected branch of a `cfg_if!`.
-    for (file, report) in reachability::run(facts) {
+    for (file, report) in reachability::run(facts).into_iter().filter(|(file, _)| asked[*file]) {
         let level = krate
             .levels
             .at(facts, file, reachability::RULE, report.finding.range.start);

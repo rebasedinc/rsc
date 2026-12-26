@@ -19,7 +19,7 @@ mod certain;
 mod consts;
 mod drops;
 mod places;
-mod syntax;
+pub(crate) mod syntax;
 mod ty;
 
 pub use consts::{Value, unescape};
