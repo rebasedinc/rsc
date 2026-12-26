@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rsc_syntax::{Edition, Element, Kind, NodeKind as N, ParseError, SyntaxNode, SyntaxTree, list_member};
 
 use crate::{
-    Input, Visibility,
+    Input, Rewritten, Visibility,
     expand::{Form, Site},
     join,
 };
@@ -323,6 +323,7 @@ pub(crate) struct Model<'t> {
     pub(crate) unavailable: BTreeMap<usize, crate::expand::Error>,
     pub(crate) sites: Vec<Site<'t>>,
     pub(crate) attributes: Vec<(usize, SyntaxNode<'t>, &'t str)>,
+    pub(crate) rewritten: Rewritten,
     pub(crate) scopes: Vec<Scope<'t>>,
     pub(crate) defs: Vec<Def<'t>>,
     pub(crate) imports: Vec<Import<'t>>,
@@ -1056,6 +1057,7 @@ pub(crate) fn collect<'t, 'c>(
             unavailable: BTreeMap::new(),
             sites: Vec::new(),
             attributes: Vec::new(),
+            rewritten: BTreeMap::new(),
             scopes: Vec::new(),
             defs: Vec::new(),
             imports: Vec::new(),
@@ -1162,6 +1164,14 @@ impl<'t> Collector<'t, '_> {
             (_, name) => vec![name],
         };
         self.model.undecided.extend(names.into_iter().map(|name| (scope, name)));
+    }
+
+    /// An attribute or a derive that is not known can repeat each name of its item.
+    fn rewrite(&mut self, file: usize, node: SyntaxNode<'t>, derive: bool) {
+        self.seed(node);
+        self.model.open |= !derive;
+        let range = node.range();
+        self.model.rewritten.insert((file, range.start), (range.end, derive));
     }
 
     /// Add each name in the tokens of a node to the seeds. A glob path in macro tokens can re-export any name.
@@ -1478,8 +1488,7 @@ impl<'t> Collector<'t, '_> {
                 self.model.attributes.push((file, node, name));
                 return;
             }
-            self.seed(node);
-            self.model.open |= !derive;
+            self.rewrite(file, node, derive);
         }
         let (kind, name) = header(&words);
         let module = self.model.normal(scope);
@@ -1747,13 +1756,12 @@ impl<'t> Collector<'t, '_> {
             if self.call(file, member, &words, at, Some((owner, space))) {
                 continue;
             }
-            if let Some((name, _)) = attrs.adds(&self.tools) {
+            if let Some((name, derive)) = attrs.adds(&self.tools) {
                 if self.expanding {
                     self.model.attributes.push((file, member, name));
                     continue;
                 }
-                self.seed(member);
-                self.model.open = true;
+                self.rewrite(file, member, derive);
             }
             let (kind, ns, keyword) = if words.iter().any(|t| t.0 == "fn") {
                 (DefKind::AssocFn, Ns::Value, "fn")

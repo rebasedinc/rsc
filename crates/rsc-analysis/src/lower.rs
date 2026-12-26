@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use rsc_resolve::{
     Crate, Named, Visibility,
-    expand::{Call, Tokens},
+    expand::{Call, Span, Tokens},
 };
 use rsc_syntax::{
     Edition,
@@ -23,7 +23,7 @@ pub struct Source<'a> {
     /// The number of the source of each file. Files with one path have one number.
     numbers: Vec<u32>,
     /// The tokens of each expanded file.
-    tokens: Vec<Option<Tokens<'a>>>,
+    pub(crate) tokens: Vec<Option<Tokens<'a>>>,
     /// The macro calls that the source writes: the file, the first and the last byte.
     calls: Vec<[usize; 3]>,
 }
@@ -63,6 +63,15 @@ impl<'a> Source<'a> {
         self.krate.expansion().map_or_else(own, |e| e.file(path)).map(row)
     }
 
+    /// The place in the source that gives a token: its own place, or that of the call whose expansion holds it. A call has
+    /// a larger number than the call around it, so the walk ends.
+    pub(crate) fn outer<'s>(&'s self, mut place: &'s Span) -> Option<&'s Span> {
+        while let Some(call) = place.context.checked_sub(1) {
+            place = &calls(self.krate).get(call)?.site;
+        }
+        Some(place)
+    }
+
     /// Where the source writes the code at a range of a file: the number of the source file and the range. Code of a
     /// macro has no place. `near` is the first token of the last code.
     pub(crate) fn written(&self, file: u32, lo: u32, hi: u32, near: &mut usize) -> Option<(u32, u32, u32)> {
@@ -74,17 +83,15 @@ impl<'a> Source<'a> {
         let (_, _, last) = tokens.at((hi as usize).checked_sub(1)?, index)?;
         let own = if first.context == 0 { &first } else { &last };
         // Code that starts or ends inside an expansion starts or ends with the call in the source.
-        let call = |context: usize| {
-            let mut site = &calls(self.krate).get(context.checked_sub(1)?)?.site;
-            while site.context != 0 {
-                site = &calls(self.krate).get(site.context - 1)?.site;
-            }
-            (site.file == own.file).then_some(&site.range)
+        let call = |place| {
+            self.outer(place)
+                .filter(|site| site.file == own.file)
+                .map(|site| &site.range)
         };
         let start = match first.context {
             // A name in a format string is a part of one token.
             0 => first.range.start + (lo as usize).saturating_sub(at),
-            context => call(context)?.start,
+            _ => call(&first)?.start,
         };
         let end = match last.context {
             // The delimiters around an expansion have the place of the path of the call.
@@ -93,7 +100,7 @@ impl<'a> Source<'a> {
                 let call = self.calls.binary_search_by_key(&path, |c| [c[0], c[1]]);
                 call.map_or(last.range.end, |i| self.calls[i][2])
             }
-            context => call(context)?.end,
+            _ => call(&last)?.end,
         };
         let one = first.file == last.file || first.context != last.context;
         (own.context == 0 && one && start < end).then(|| (row(own.file), row(start), row(end)))
@@ -134,20 +141,6 @@ impl<'a> Source<'a> {
             .filter_map(primitive)
             .find(|p| (I8..=USIZE).contains(p))
             .map(Terms::prim)
-    }
-
-    /// Whether an attribute macro that is not known can give the crate more impls with an item.
-    fn rewritten(&self, file: u32, id: Id) -> bool {
-        let ast = self.ast(file);
-        let on = |x: &&a::Attr| self.krate.active(file as usize, &(x.lo as usize..x.hi as usize)) != Some(false);
-        let known = |meta: Id| built_in(self.name(file, meta));
-        let mut attrs = ast.attrs(id).iter().filter(on);
-        attrs.any(|x| match x.meta {
-            _ if x.role == a::Role::Doc => false,
-            NONE => !built_in(self.text(file, (x.lo, x.hi))),
-            meta if ast.meta_is(meta, "cfg_attr") => !ast.kids(meta).iter().skip(1).all(|m| known(*m)),
-            meta => !known(meta),
-        })
     }
 
     /// The attribute that boxes the future of each `async` function of an item.
@@ -397,7 +390,10 @@ impl<'a> World<'a> {
         let d = self.add(kind, file, it.name, parent, id, start);
         self.at.insert(pair(file, start), d);
         let gains = matches!(kind, Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait);
-        self.cx.s.change(d).flags |= if gains && src.rewritten(file, id) { OPEN } else { 0 };
+        // A derive marks its type later, and `async_trait` adds no impl.
+        let unknown = src.krate.rewritten().get(&(file as usize, start as usize));
+        let open = gains && unknown.is_some_and(|(_, derive)| !derive) && src.boxes(file, id).is_none();
+        self.cx.s.change(d).flags |= if open { OPEN } else { 0 };
         match kind {
             Kind::Struct | Kind::Union => self.fields(file, id, d, start),
             Kind::Enum => {
@@ -1425,31 +1421,6 @@ fn attribute(text: &str) -> &str {
         .next()
         .unwrap_or("")
 }
-
-/// Whether an attribute belongs to the language or to a tool, or adds no impl.
-fn built_in(text: &str) -> bool {
-    let name = attribute(text);
-    let tool = [
-        "clippy::",
-        "rustfmt::",
-        "diagnostic::",
-        "miri::",
-        "rust_analyzer::",
-        "rustc_",
-    ]
-    .iter();
-    name.is_empty() || tool.into_iter().any(|t| name.starts_with(t)) || BUILT_IN.split_whitespace().any(|n| n == name)
-}
-
-/// The attributes of the language. `align`, `std` and `core` are the start of a path or of a list here.
-const BUILT_IN: &str = "allow async_trait automatically_derived bench cfg cfg_attr cfg_eval cfg_accessible cold const_trait \
-    coverage debugger_visualizer define_opaque deny deprecated deprecated_safe derive derive_const doc expect \
-    export_name feature ffi_const ffi_pure forbid fundamental global_allocator ignore inline instruction_set lang link \
-    link_name link_ordinal link_section linkage loop_match macro_export macro_use marker may_dangle must_not_suspend \
-    must_use naked no_builtins no_implicit_prelude no_link no_main no_mangle no_sanitize no_std non_exhaustive optimize \
-    panic_handler path prelude_import proc_macro proc_macro_attribute proc_macro_derive recursion_limit repr sanitize \
-    should_panic stable target_feature test thread_local track_caller type_const type_length_limit unstable used warn \
-    windows_subsystem allow_internal_unsafe allow_internal_unstable align std core";
 
 /// The standard traits that a derive names.
 const DERIVED: [&str; 9] = [

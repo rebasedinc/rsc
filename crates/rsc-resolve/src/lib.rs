@@ -18,6 +18,10 @@ use std::fmt;
 
 use rsc_syntax::{Edition, SyntaxNode, SyntaxTree, parse};
 
+/// The items that an attribute macro can write again, because it is not known here. The key holds the file and the start
+/// of the item. The value holds its end and whether only a derive is not known.
+pub type Rewritten = BTreeMap<(usize, usize), (usize, bool)>;
+
 /// The most files that one crate can load.
 const FILES: usize = 1 << 16;
 
@@ -181,6 +185,7 @@ pub struct Crate<'s> {
     partial: Option<&'static str>,
     /// A macro that is not known can add any item.
     open: bool,
+    rewritten: Rewritten,
     /// The size of a pointer of the target in bytes, from `target_pointer_width`.
     pointer: Option<u64>,
     /// The unstable features that the crate root enables.
@@ -342,7 +347,7 @@ impl<'s> Crate<'s> {
             .into_iter()
             .map(|(path, tree)| (path, open(tree)))
             .collect();
-        let (parents, items, modules, (incomplete, open), (features, library, crates), (names, resolving, opened)) = {
+        let (parents, items, modules, (incomplete, open, rewritten), root, (names, resolving, opened)) = {
             let mut model = loaded.model(input, false, view);
             // The rules on visibility read the code as the source writes it, with an upper bound for each macro.
             let (lower, upper, done) = match view {
@@ -404,11 +409,12 @@ impl<'s> Crate<'s> {
                 parents,
                 items,
                 modules,
-                (model.partial, model.open),
+                (model.partial, model.open, std::mem::take(&mut model.rewritten)),
                 root,
                 model.tables(),
             )
         };
+        let (features, library, crates) = root;
         let Loaded {
             files,
             partial,
@@ -433,6 +439,7 @@ impl<'s> Crate<'s> {
             crates,
             partial: partial.or(incomplete),
             open,
+            rewritten,
             pointer: [("64", 8), ("32", 4), ("16", 2)].into_iter().find_map(|(bits, bytes)| {
                 (input.cfg)("target_pointer_width", Some(bits))
                     .filter(|on| *on)
@@ -674,6 +681,12 @@ impl<'s> Crate<'s> {
     #[must_use]
     pub fn conditional(&self, file: usize) -> &[(core::ops::Range<usize>, Option<bool>)] {
         self.conditions.get(file).map_or(&[], Vec::as_slice)
+    }
+
+    /// The items with an attribute macro that is not known.
+    #[must_use]
+    pub const fn rewritten(&self) -> &Rewritten {
+        &self.rewritten
     }
 }
 
