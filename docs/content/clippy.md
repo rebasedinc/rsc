@@ -475,6 +475,7 @@ The check also stays silent or withholds the edit where it needs one of these fa
 - a [type](#types-of-the-crate) of another crate, when the store holds no record of it
 - the expansion of a macro other than a standard format macro
 - the file of an `include!`, or the document that a `doc` attribute includes
+- the value of a constant that only the compiler computes, or the `cfg` of a type of another crate
 
 ## Release condition
 
