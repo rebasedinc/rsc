@@ -902,13 +902,22 @@ impl Store {
             .unwrap_or(NO)
     }
 
-    /// The definition at a path from the root of a crate. With `value`, a function or a constant wins over a type.
+    /// The definition at a path from the root of a crate. With `value`, a function or a constant wins over a type. The
+    /// imports `use a::{a, X}` give `a::a::X`. When `a::a` is only a macro or a function, `a` is still the crate.
     pub(crate) fn path(&self, path: &str, value: bool) -> D {
-        let mut parts = path.split("::");
-        let mut at = parts.next().map_or(NO, |root| self.known(&format!("crate {root}")));
-        let mut parts = parts.peekable();
+        let mut parts = path.split("::").peekable();
+        let first = parts.next().unwrap_or_default();
+        let root = self.known(&format!("crate {first}"));
+        let mut at = root;
         while let Some(part) = parts.next() {
-            at = self.child(at, part, value && parts.peek().is_none());
+            let last = parts.peek().is_none();
+            let named = self.names.find(part).and_then(|s| self.children(at, s));
+            let opens = named.is_some_and(|[ty, _]| ty != NO);
+            at = if part == first && !last && !opens && root != NO && !self.flag(root, OPEN) {
+                root
+            } else {
+                self.child(at, part, value && last)
+            };
         }
         at
     }

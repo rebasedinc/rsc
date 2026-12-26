@@ -868,6 +868,11 @@ fn records() {
             "i8",
         ),
         ("async fn f() { «used::later(async { Some(1u8) }).await»; }", "Vec<u8>"),
+        // The import `alloc` is a function, so the first name of the other import is still the crate.
+        (
+            "extern crate alloc; mod m { use alloc::alloc::{alloc, Layout}; fn f(a: Layout) { «a.size()»; } }",
+            "usize",
+        ),
         // The function and the module are private.
         ("fn f() { «used::hidden()»; }", ""),
         ("fn f() { «used::shapes::all()»; }", ""),
