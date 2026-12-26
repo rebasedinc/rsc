@@ -393,11 +393,7 @@ fn name(kind: Kind) -> bool {
 }
 
 fn text(node: SyntaxNode<'_>, range: std::ops::Range<usize>) -> &str {
-    let text = node
-        .source()
-        .get(range)
-        .and_then(|b| str::from_utf8(b).ok())
-        .unwrap_or_default();
+    let text = node.slice(range).unwrap_or_default();
     text.strip_prefix("r#").unwrap_or(text)
 }
 

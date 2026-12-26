@@ -258,7 +258,7 @@ fn last_name(path: Node<'_>) -> Option<usize> {
 fn hides(path: Node<'_>, bounds: bool, i: Node<'_>, exports: Exports<'_>) -> bool {
     let names = defaults::words(path);
     let known = names.last().is_some_and(|name| FREE.contains(name));
-    match exports.facts.named(exports.file, i.range().start, &names, false) {
+    match exports.krate.facts.named(exports.file, i.range().start, &names, false) {
         Some(Named::Local(file, start)) => exports
             .definition(file, start)
             .is_none_or(|d| child(d, N::Generics).is_some_and(|g| child(g, N::LifetimeParameter).is_some())),

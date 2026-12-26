@@ -1,7 +1,6 @@
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
-    let mut types = Inferred::new(exports);
     for f in functions(root) {
         // An or-pattern needs one binding mode in each alternative.
         let mut alternatives = 0..0;
@@ -60,7 +59,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 condition(f, n, head, out);
             }
             if n.kind() == N::Expression {
-                braces(f, n, &mut types, out);
+                braces(f, n, exports, out);
             }
             if n.kind() == N::Pattern {
                 pattern(root, n, alternatives.contains(&n.range().start), out);
@@ -128,7 +127,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     }
 }
 // The pinned `blocks_in_conditions`: a plain block as the condition of an `if` or as the scrutinee of a `match`.
-fn braces(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) {
+fn braces(f: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
     const RULE: &str = "clippy::blocks_in_conditions";
     let (word, place, test) = if let Some((test, ..)) = branches(n) {
         ("if", "an `if` condition", test)
@@ -158,7 +157,7 @@ fn braces(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) 
             // Without the block, a value such as a guard lives until the end of the `if`.
             if !leaves(v)
                 && holder(f, n.range().start)
-                    .and_then(|f| types.of(f))
+                    .and_then(|f| exports.typed(f))
                     .is_some_and(|t| temporaries::kept(t, v, temporaries::Kept::Droppable) == Some(false))
             {
                 out.add(RULE, "omit braces around single expression condition", test.range())

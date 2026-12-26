@@ -6,11 +6,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
         let Some(block) = child(f, N::Block) else { continue };
         let typed = exports.typed(f);
         for inner in f.descendants().filter(|n| function(*n)) {
-            if inner.range() == f.range() {
-                semicolons(inner, typed.as_ref(), exports, out);
-            } else {
-                semicolons(inner, exports.typed(inner).as_ref(), exports, out);
-            }
+            semicolons(inner, exports.typed(inner), exports, out);
         }
         let statements: Vec<_> = block.child_nodes().collect();
         let assign = |s| one(s).and_then(|n| op(n, "="));
@@ -105,7 +101,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             }
             for n in s.descendants() {
                 if n.kind() == N::Prefix
-                    && let Some(typed) = &typed
+                    && let Some(typed) = typed
                 {
                     references::check(typed, f, n, true, out);
                 }
@@ -230,7 +226,7 @@ fn closures(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                     continue;
                 }
                 // The driver names the crate of `Vec`, which a `cfg_attr` on the crate root can choose.
-                match exports.no_std() {
+                match exports.krate.no_std {
                     Some(true) => "alloc::vec::Vec::new",
                     Some(false) => "std::vec::Vec::new",
                     None => continue,
@@ -289,7 +285,7 @@ fn semicolons(f: Node<'_>, typed: Option<&rsc_analysis::Typed<'_>>, exports: Exp
             // Without the semicolon, the attribute of a statement would stand on an expression.
             if s.kind() != N::Statement
                 || !word(*s, ";")
-                || child(*s, N::Attribute).is_some() && !exports.facts.feature("stmt_expr_attributes")
+                || child(*s, N::Attribute).is_some() && !exports.krate.facts.feature("stmt_expr_attributes")
             {
                 continue;
             }

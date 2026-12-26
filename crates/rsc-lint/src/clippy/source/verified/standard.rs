@@ -134,7 +134,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
                 .replace(MACHINE, "std::path::MAIN_SEPARATOR_STR");
             }
             if n.kind() == N::Postfix {
-                call(n, ancestors(b, n).last().copied(), typed.as_ref(), out);
+                call(n, ancestors(b, n).last().copied(), typed, out);
             }
         }
     }

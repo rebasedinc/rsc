@@ -35,7 +35,7 @@ const DEFAULTED: [&str; 22] = [
 ];
 
 pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
-    let Some(types) = exports.types else { return };
+    let types = exports.krate.types;
     let entry = entry(exports);
     // The implementation or the trait of each method, by the start of the method.
     let mut owners = BTreeMap::new();
@@ -76,7 +76,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
                 here: (exports.file, f.range().start),
                 node: f,
                 name: own,
-                typed: &typed,
+                typed,
                 owner,
             };
             function.parameters(root, body, out);
@@ -92,7 +92,7 @@ fn single(implementation: Node<'_>, exports: Exports<'_>, types: &Types<'_>) -> 
     let Some(path) = path.filter(|p| !src(*p).contains('<')) else {
         return false;
     };
-    let plain = match exports.facts.named(file, start, &defaults::words(path), false) {
+    let plain = match exports.krate.facts.named(file, start, &defaults::words(path), false) {
         Some(Named::Local(file, start)) => exports
             .definition(file, start)
             .is_some_and(|t| child(t, N::Generics).is_none()),
@@ -106,10 +106,11 @@ fn single(implementation: Node<'_>, exports: Exports<'_>, types: &Types<'_>) -> 
 // The `main` function of a program. A crate without the standard library can call it again.
 fn entry(exports: Exports<'_>) -> Option<(usize, usize)> {
     let (_, tree) = exports
+        .krate
         .facts
         .files()
         .next()
-        .filter(|_| exports.no_std() == Some(false))?;
+        .filter(|_| exports.krate.no_std == Some(false))?;
     let root = Exports { file: 0, ..exports };
     let main = |i: &Node<'_>| function(*i) && name(*i) == Some("main") && root.active(*i);
     Some((0, items(tree.root()).find(main)?.range().start))

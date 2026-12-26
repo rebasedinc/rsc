@@ -125,10 +125,7 @@ impl OwnedRevision {
 
     /// Bind this view while reading nodes. Views of the same revision share their syntax.
     pub fn tree(&self) -> SyntaxTree<'_> {
-        SyntaxTree {
-            source: &self.data.source,
-            tables: self.data.tables.clone(),
-        }
+        SyntaxTree::new(&self.data.source, self.data.tables.clone())
     }
 
     /// Return the changed node and its new byte range, or `None` for equal bytes.
@@ -174,10 +171,7 @@ impl<'s> ParseRevision<'s> {
 
     /// Borrow the source and share the immutable syntax tables with another reader of this revision.
     pub fn snapshot(&self) -> SyntaxTree<'s> {
-        SyntaxTree {
-            source: self.tree.source,
-            tables: self.tree.tables.clone(),
-        }
+        self.tree.clone()
     }
 
     /// The replacement grammar node and its byte range in the new source. Equal bytes require no parse.
@@ -191,10 +185,7 @@ impl<'s> ParseRevision<'s> {
         let old = &self.tree;
         if core::ptr::eq(old.source, source) || old.source == source {
             return ParseRevision {
-                tree: SyntaxTree {
-                    source,
-                    tables: old.tables.clone(),
-                },
+                tree: SyntaxTree::new(source, old.tables.clone()),
                 points: self.points.clone(),
                 reparsed: None,
             };
@@ -336,7 +327,7 @@ impl<'s> ParseRevision<'s> {
             tables.errors = self.retained_errors(end, range.end);
         }
         Some(ParseRevision {
-            tree: SyntaxTree { source, tables },
+            tree: SyntaxTree::new(source, tables),
             points: self.points.clone(),
             reparsed: Some((N::Literal, range)),
         })
@@ -484,16 +475,16 @@ impl<'s> ParseRevision<'s> {
                 }
             });
         Some(ParseRevision {
-            tree: SyntaxTree {
+            tree: SyntaxTree::new(
                 source,
-                tables: Tables {
+                Tables {
                     edition: old.edition(),
                     grammar: old.tables.grammar,
                     leaves,
                     nodes,
                     errors: self.retained_errors(old_end, range.end),
                 },
-            },
+            ),
             points,
             reparsed: Some((node.kind, range)),
         })

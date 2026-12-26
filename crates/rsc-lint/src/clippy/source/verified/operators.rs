@@ -35,7 +35,7 @@ pub(super) fn run<'a>(root: Node<'a>, exports: Exports<'a>, config: &ClippyConfi
         let body = Body {
             root,
             function,
-            typed: &typed,
+            typed,
             exports,
             config,
             minor,

@@ -156,11 +156,11 @@ pub(super) fn parameters(list: Node<'_>) -> Vec<Parameter<'_>> {
 // Whether the trait of a bound is of another crate or exported. A trait that the facts do not know counts as private.
 fn exported(bound: Node<'_>, f: Node<'_>, exports: Exports<'_>) -> bool {
     let names = defaults::words(bound);
-    match exports.facts.named(exports.file, f.range().start, &names, false) {
+    match exports.krate.facts.named(exports.file, f.range().start, &names, false) {
         None => false,
         Some(Named::Local(file, start)) => exports
             .definition(file, start)
-            .and_then(|t| exports.facts.item(file, t)?.effective)
+            .and_then(|t| exports.krate.facts.item(file, t)?.effective)
             .is_some_and(|e| e.reexported == Visibility::Public),
         Some(_) => true,
     }

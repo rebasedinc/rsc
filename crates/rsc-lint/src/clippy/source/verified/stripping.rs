@@ -63,7 +63,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
         let Some(typed) = exports.typed(f) else { continue };
         for n in body.descendants_pruned(|k| k == N::Item) {
             if let Some((condition, then, _)) = branches(n) {
-                check(f, n.range().start..then.range().start, condition, then, &typed, out);
+                check(f, n.range().start..then.range().start, condition, then, typed, out);
             }
         }
     }

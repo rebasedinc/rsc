@@ -6,11 +6,10 @@ use rsc_syntax::{Base, Literal};
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, grouped: bool) {
-    let mut types = Inferred::new(exports);
     // These rules read the statements of one body. A function inside another function needs its own visit.
     for item in root.descendants().filter(|n| function(*n)) {
         let Some(block) = child(item, N::Block) else { continue };
-        let typed = types.of(item);
+        let typed = exports.typed(item);
         if let Some(typed) = typed {
             super::units::check(item, typed, out);
             lets::check(item, typed, grouped, out);

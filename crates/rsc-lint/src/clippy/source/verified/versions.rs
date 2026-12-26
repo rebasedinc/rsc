@@ -40,7 +40,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, scopes
     };
     let imported = |name: &str| nodes(root, N::Item).any(|i| word(i, "use") && src(i).contains(name));
     let free = |start: usize, name: &str| {
-        exports.facts.named(exports.file, start, &[name], false) == Some(rsc_resolve::Named::Free)
+        exports.krate.facts.named(exports.file, start, &[name], false) == Some(rsc_resolve::Named::Free)
     };
     for item in nodes(root, N::Item)
         .filter(|i| exports.item(*i).is_some() && !skipped.iter().any(|w| word(*i, w)) && !rewritten(*i))
@@ -59,11 +59,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, scopes
             skip
         });
         for parent in walk.filter(|p| child(*p, N::TokenTree).is_none()) {
-            if let (Some(receiver), Some(typed), Some(name)) = (
-                parent.method_receiver(),
-                typed.as_ref(),
-                rsc_analysis::method_name(parent),
-            ) && let Some(ty) = typed.ty(receiver)
+            if let (Some(receiver), Some(typed), Some(name)) =
+                (parent.method_receiver(), typed, rsc_analysis::method_name(parent))
+                && let Some(ty) = typed.ty(receiver)
             {
                 let rest = slice(parent, receiver.range().end..parent.range().end);
                 if let Some(dot) = rest.find('.')
@@ -114,7 +112,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, scopes
                     .collect();
                 let called = parent.kind() == N::Postfix && first_child && after.starts_with('(');
                 let found = match (
-                    exports.facts.named(exports.file, start, &segments, value),
+                    exports.krate.facts.named(exports.file, start, &segments, value),
                     segments.as_slice(),
                 ) {
                     // An associated function by the path of its type, such as `std::sync::LazyLock::new`.

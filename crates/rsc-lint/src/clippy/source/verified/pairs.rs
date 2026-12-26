@@ -6,7 +6,7 @@ use rsc_analysis::{Ty, Types};
 pub(super) const RETURN: &str = "clippy::implicit_return";
 
 pub(super) fn run(root: Node<'_>, exports: Exports<'_>, returns: bool, out: &mut Output) {
-    let Some(types) = exports.types else { return };
+    let types = exports.krate.types;
     for i in nodes(root, N::Item) {
         if !word(i, "impl") {
             derives(i, exports, types, out);
@@ -290,7 +290,7 @@ impl Pair<'_, '_> {
         );
         let (Some(pattern), Some(library)) = (
             params(method).nth(1).and_then(|p| child(p, N::Pattern)),
-            exports.facts.library(),
+            exports.krate.facts.library(),
         ) else {
             return;
         };

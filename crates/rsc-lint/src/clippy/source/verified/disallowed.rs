@@ -53,13 +53,13 @@ struct Uses<'a, 'e> {
     /// The names of the type parameters of the file. Such a name can hide an item of the prelude.
     parameters: BTreeSet<&'a str>,
     /// The crates whose macros `#[macro_use]` brings into scope.
-    macros: Vec<&'a str>,
+    macros: &'e [&'e str],
 }
 
 pub(super) fn run(root: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, out: &mut Output) {
     placeholders(root, &config.strings("disallowed-names"), out);
     // Without `std`, none of its paths names an item.
-    let std = exports.no_std() == Some(false);
+    let std = exports.krate.no_std == Some(false);
     let lists = [
         ("macro", "clippy::disallowed_macros", "disallowed-macros"),
         ("method", "clippy::disallowed_methods", "disallowed-methods"),
@@ -81,7 +81,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, o
         entries,
         exports,
         parameters: nodes(root, N::TypeParameter).map(src).collect(),
-        macros: exports.macro_use(),
+        macros: &exports.krate.macro_use,
     };
     for item in nodes(root, N::Item) {
         // A macro call has no facts. Its names resolve as those of an item beside it.
@@ -148,7 +148,7 @@ impl Uses<'_, '_> {
 
     // Report each use in an item, without the items inside it. Its names resolve as in the item at `scope`.
     fn item(&self, item: Node<'_>, scope: usize, out: &mut Output) {
-        let Exports { facts, file, types, .. } = self.exports;
+        let Exports { krate, file, .. } = self.exports;
         let typed = self.exports.typed(item);
         // Only the typed view knows the names of a block with items.
         if typed.is_none() && child(item, N::Block).is_some() && nodes(item, N::Item).nth(1).is_some() {
@@ -160,16 +160,16 @@ impl Uses<'_, '_> {
             let path = path.map(|p| if p.contains("::") { format!("std::{p}") } else { p });
             path.into_iter().collect::<Vec<_>>()
         };
-        let macros = |name: &str| match self.macros.as_slice() {
-            _ if types.is_none_or(|t| t.defines_macro(name)) => Vec::new(),
+        let macros = |name: &str| match self.macros {
+            _ if krate.types.defines_macro(name) => Vec::new(),
             [] => vec![format!("std::{name}")],
             crates => crates.iter().map(|c| format!("{c}::{name}")).collect(),
         };
         // The canonical paths that a written path can have.
         let paths = |at: usize, names: &[&str], space: Namespace| -> Vec<String> {
-            let named = |names: &[&str], value| match &typed {
+            let named = |names: &[&str], value| match typed {
                 Some(typed) => typed.named(at, names, value),
-                None => facts.named(file, scope, names, value),
+                None => krate.facts.named(file, scope, names, value),
             };
             let Some((head, rest)) = names.split_first() else {
                 return Vec::new();
@@ -189,7 +189,11 @@ impl Uses<'_, '_> {
                 // A module or a type of the crate hides no macro.
                 (_, Some(Named::Local(..))) if space == Namespace::Macro && rest.is_empty() => (free(head), rest),
                 (_, Some(Named::Glob(standard))) => {
-                    let mut all: Vec<_> = facts.globs(file, scope).map(|glob| format!("{glob}::{head}")).collect();
+                    let mut all: Vec<_> = krate
+                        .facts
+                        .globs(file, scope)
+                        .map(|glob| format!("{glob}::{head}"))
+                        .collect();
                     // `std::fmt` and `std::io` give another `Result`.
                     if standard && *head != "Result" {
                         all.extend(free(head));
@@ -235,7 +239,7 @@ impl Uses<'_, '_> {
                 Some((Form::Method, name)) => {
                     callee = first(n).map(|member| member.range());
                     let called = symbol(slice(n, name.clone()));
-                    let typed = typed.as_ref().filter(|_| self.lists("method", called));
+                    let typed = typed.filter(|_| self.lists("method", called));
                     let own = typed
                         .zip(n.method_receiver())
                         .and_then(|(t, r)| t.method(&t.ty(r)?, called));
@@ -248,7 +252,7 @@ impl Uses<'_, '_> {
                 && callee != Some(n.range())
                 && let (Some(receiver), Some(field)) = (first(n), ident(n))
                 && self.lists("field", slice(n, field.clone()))
-                && let Some(own) = typed.as_ref().and_then(|t| t.ty(receiver)?.peeled().path())
+                && let Some(own) = typed.and_then(|t| t.ty(receiver)?.peeled().path())
             {
                 self.report("field", &[format!("{own}::{}", slice(n, field.clone()))], field, out);
             }
@@ -274,7 +278,7 @@ impl Uses<'_, '_> {
                     self.report("type", &paths(at, &whole, Namespace::Type), path.range(), out);
                     continue;
                 }
-                let local = typed.as_ref().is_none_or(|t| t.locals().at(at).is_some());
+                let local = typed.is_none_or(|t| t.locals().at(at).is_some());
                 if whole.len() > 1 || !local {
                     let found = paths(at, &whole, Namespace::Value).into_iter().map(provided);
                     self.report("method", &found.collect::<Vec<_>>(), path.range(), out);

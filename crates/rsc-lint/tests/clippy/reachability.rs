@@ -277,19 +277,14 @@ fn read(files: &[(&str, &'static str)]) -> Crate<'static> {
 /// core-foundation, euclid, fs_extra, proptest, secp256k1, 6 findings).
 #[test]
 fn single_imports_in_public_modules() {
-    use rsc_lint::clippy::{SourceChecks, verified::Exports};
     let lib = "pub mod a;\npub(crate) mod b;\npub mod c {\n    mod d;\n}\n";
     let used = "use std;\n";
     let facts = read(&[("lib.rs", lib), ("a.rs", used), ("b.rs", used), ("c/d.rs", used)]);
-    let mut found = Vec::new();
-    for (file, (path, tree)) in facts.files().enumerate() {
-        let mut checks = SourceChecks::default()
-            .exports(Exports::new(&facts, file))
-            .select(|rule| rule == "clippy::single_component_path_imports");
-        for node in tree.root().descendants() {
-            checks.visit(node, |_, _| true, |_| found.push(path));
-        }
-    }
+    let paths: Vec<&str> = facts.files().map(|(p, _)| p).collect();
+    let found: Vec<_> = checked(&facts, "clippy::single_component_path_imports", Level::Warn, u32::MAX)
+        .into_iter()
+        .map(|(file, _)| paths[file])
+        .collect();
     assert_eq!(found, ["b.rs"]);
 }
 

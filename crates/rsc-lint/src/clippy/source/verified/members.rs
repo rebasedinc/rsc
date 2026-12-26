@@ -100,10 +100,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             if !word(i, "for") {
                 // `to_*` reads whether the type is `Copy`. A derive on a generic type gives `Copy` only for `Copy`
                 // parameters, which the implementation may not bound.
-                let own = exports
-                    .types
-                    .and_then(|types| types.implementor(exports.file, i.range().start));
-                let copy = exports.types.zip(own.as_ref()).and_then(|(types, own)| {
+                let types = exports.krate.types;
+                let own = types.implementor(exports.file, i.range().start);
+                let copy = own.as_ref().and_then(|own| {
                     let copy = types.implements(own, "marker::Copy");
                     let generic = types.declaration(own).is_some_and(|(_, d)| {
                         child(d, N::Generics).is_some_and(|g| child(g, N::TypeParameter).is_some())
@@ -186,7 +185,7 @@ fn supertrait_copy(t: Node<'_>, file: usize, exports: Exports<'_>, depth: usize)
     let mut copy = false;
     for bound in t.child_nodes().filter(|n| n.kind() == N::Path).chain(stated) {
         let names = words(bound);
-        copy |= match exports.facts.named(file, t.range().start, &names, false)? {
+        copy |= match exports.krate.facts.named(file, t.range().start, &names, false)? {
             Named::Local(file, start) => supertrait_copy(exports.definition(file, start)?, file, exports, depth)?,
             Named::Free | Named::Glob(true) => names == ["Copy"],
             Named::Foreign(whole) if ["std::", "core::", "alloc::"].iter().any(|l| whole.starts_with(l)) => {
@@ -201,7 +200,11 @@ fn supertrait_copy(t: Node<'_>, file: usize, exports: Exports<'_>, depth: usize)
 // The pinned `new_ret_no_self`: a function `new` whose result cannot hold `Self`. `own` is the type of an inherent
 // implementation, and a trait has none. An alias and a name without facts can hold the type.
 fn constructor(m: Node<'_>, own: Option<&rsc_analysis::Ty>, exports: Exports<'_>, out: &mut Output) {
-    let holds = |p: Node<'_>| match exports.facts.named(exports.file, m.range().start, &words(p), false) {
+    let holds = |p: Node<'_>| match exports
+        .krate
+        .facts
+        .named(exports.file, m.range().start, &words(p), false)
+    {
         Some(Named::Local(file, start)) => {
             matches!(own, Some(rsc_analysis::Ty::Local(f, s, _)) if (*f, *s) == (file, start))
                 || exports.definition(file, start).is_none_or(|d| word(d, "type"))
@@ -441,7 +444,7 @@ fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, exports: Export
     if src(m).contains("default()") {
         for f in m.descendants().filter(|n| function(*n)) {
             if let Some(typed) = exports.typed(f) {
-                super::defaults::check(f, &typed, exports, out);
+                super::defaults::check(f, typed, exports, out);
             }
         }
     }

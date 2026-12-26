@@ -283,12 +283,8 @@ impl Limits {
             // The pinned rule compares the adjusted type of a use with the slice type of the signature. A lifetime in
             // the element type is bound there and erased in the use, so only an index, `len`, `is_empty` and
             // `as_ptr` pass (fancy-regex `&Vec<&Info<'_>>`). A type of the file can hide a lifetime.
-            let methods = if value.contains(['&', '\'']) || hides_lifetime(p.source(), value) {
-                SHADOWING
-            } else {
-                SLICE_METHODS
-            };
-            if text(ty)?.starts_with("&Vec<") && slice_uses(p, body, methods) {
+            let bound = || value.contains(['&', '\'']) || hides_lifetime(p.source(), value);
+            if text(ty)?.starts_with("&Vec<") && slice_uses(p, body, if bound() { SHADOWING } else { SLICE_METHODS }) {
                 out.push(
                     SourceMatch::new(
                         "clippy::ptr_arg",

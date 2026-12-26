@@ -8,7 +8,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
         let at = known.partition_point(|(f, _)| f.range().end <= n.range().start);
         known.get(at).filter(|(f, _)| f.range().start <= n.range().start)
     };
-    let mut types = Inferred::new(exports);
     for item in items(root) {
         for n in item.descendants() {
             match n.kind() {
@@ -52,14 +51,14 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 }
                 N::Prefix => {
                     borrow(item, n, out);
-                    let (f, typed) = around(n).map_or((item, None), |(f, typed)| (*f, Some(typed)));
+                    let (f, typed) = around(n).map_or((item, None), |(f, typed)| (*f, Some(*typed)));
                     references::deref_addrof(f, typed, n, exports, out);
                     if let Some((f, typed)) = around(n) {
                         references::check(typed, *f, n, false, out);
                         references::reborrow(typed, *f, n, out);
                     }
                 }
-                N::Postfix => postfix(root, item, n, &mut types, out),
+                N::Postfix => postfix(root, item, n, exports, out),
                 N::Binary => comparison(item, n, out),
                 _ => {}
             }
@@ -160,7 +159,7 @@ fn comparison(item: Node<'_>, n: Node<'_>, out: &mut Output) {
     }
 }
 
-fn postfix(root: Node<'_>, item: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) {
+fn postfix(root: Node<'_>, item: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
     if let Some(v) = method(n, "deref")
         && ty(item, src(v)).is_some_and(|t| t.starts_with("&Box<"))
     {
@@ -173,8 +172,7 @@ fn postfix(root: Node<'_>, item: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>
     }
     let (Some(v), Some(i)) = (first(n), arg(n)) else { return };
     if src(n).ends_with(']') {
-        let exports = types.exports;
-        if let Some(typed) = holder(item, n.range().start).and_then(|f| types.of(f)) {
+        if let Some(typed) = holder(item, n.range().start).and_then(|f| exports.typed(f)) {
             indexing::check(n, typed, exports, out);
         }
     } else if i.kind() == N::Prefix

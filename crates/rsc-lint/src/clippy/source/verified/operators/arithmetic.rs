@@ -529,7 +529,7 @@ pub(super) fn rounded<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Outp
     let Some([ty, other]) = numbers(body, [value, by]) else {
         return;
     };
-    let rounds = ty.starts_with('u') || body.exports.facts.feature("int_roundings");
+    let rounds = ty.starts_with('u') || body.exports.krate.facts.feature("int_roundings");
     if !rounds || !integral(ty) || !integral(other) {
         return;
     }

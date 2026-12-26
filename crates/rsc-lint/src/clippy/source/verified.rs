@@ -72,6 +72,8 @@ mod unwraps;
 mod variants;
 mod versions;
 
+use std::{cell::OnceCell, collections::BTreeMap};
+
 use super::{
     Change, Cow, Element, Kind, MACHINE, N, PLACEHOLDERS, REVIEW, Range, SourceMatch, SyntaxNode, UNSPECIFIED,
 };
@@ -315,13 +317,68 @@ impl Output {
     }
 }
 
-/// The module facts of one file of a crate. The rules that read exports use them.
+/// One file of a crate for its rules.
 #[derive(Clone, Copy, Debug)]
-pub struct Exports<'a> {
-    facts: &'a rsc_resolve::Crate<'a>,
+pub(super) struct Exports<'a> {
+    krate: &'a Krate<'a>,
     file: usize,
-    types: Option<&'a rsc_analysis::Types<'a>>,
     levels: Option<Levels<'a>>,
+}
+
+/// The facts of a crate that its rules read. Each fact is made one time.
+#[derive(Debug)]
+struct Krate<'a> {
+    facts: &'a rsc_resolve::Crate<'a>,
+    types: &'a rsc_analysis::Types<'a>,
+    files: Vec<Items<'a>>,
+    // The names of the local macros that `#[clippy::format_args]` marks.
+    marked: Vec<&'a str>,
+    // The crates that a `#[macro_use] extern crate` of the crate root names. Their exported macros are in scope in each
+    // module.
+    macro_use: Vec<&'a str>,
+    // Whether the crate root states `#![no_std]`. An attribute that the host cannot decide gives no answer.
+    no_std: Option<bool>,
+}
+
+/// The items of a file by their first byte, with the types of each body. The first rule that asks for types makes them.
+type Items<'a> = BTreeMap<usize, (Node<'a>, OnceCell<Option<rsc_analysis::Typed<'a>>>)>;
+
+impl<'a> Krate<'a> {
+    fn new(facts: &'a rsc_resolve::Crate<'a>, types: &'a rsc_analysis::Types<'a>) -> Self {
+        let roots: Vec<_> = facts.files().map(|(_, tree)| tree.root()).collect();
+        let top = |test: &dyn Fn(Node<'_>) -> bool| {
+            let nodes = roots.first().into_iter().flat_map(|r| r.child_nodes());
+            nodes.filter(|n| test(*n)).collect::<Vec<_>>()
+        };
+        let stated = top(&|a| a.kind() == N::Attribute && src(a).starts_with('#') && src(a).contains("no_std"));
+        let external = top(&|i| {
+            i.kind() == N::Item
+                && word(i, "extern")
+                && word(i, "crate")
+                && i.child_nodes()
+                    .any(|a| a.kind() == N::Attribute && src(a) == "#[macro_use]")
+        });
+        Self {
+            facts,
+            types,
+            files: roots
+                .iter()
+                .map(|root| {
+                    nodes(*root, N::Item)
+                        .map(|i| (i.range().start, (i, OnceCell::new())))
+                        .collect()
+                })
+                .collect(),
+            marked: roots.iter().flat_map(|root| marked(*root, false)).collect(),
+            macro_use: external.into_iter().filter_map(name).collect(),
+            no_std: match (facts.library(), stated.as_slice()) {
+                (Some(library), _) => Some(library == "core"),
+                (None, []) => Some(false),
+                (None, [a]) if src(*a).split_whitespace().collect::<String>() == "#![no_std]" => Some(true),
+                _ => None,
+            },
+        }
+    }
 }
 
 // The levels of the rules that another rule reads: the level above the file, and the policy of the file. A rule that the
@@ -333,30 +390,6 @@ struct Levels<'a> {
 }
 
 impl<'a> Exports<'a> {
-    /// The facts of the file with this index in `facts`.
-    pub fn new(facts: &'a rsc_resolve::Crate<'a>, file: usize) -> Self {
-        Self {
-            facts,
-            file,
-            types: None,
-            levels: None,
-        }
-    }
-
-    /// The same facts with the definitions of the crate, which a host builds once for all files.
-    #[must_use]
-    pub fn with_types<'b>(self, types: &'b rsc_analysis::Types<'b>) -> Exports<'b>
-    where
-        'a: 'b,
-    {
-        Exports {
-            facts: self.facts,
-            file: self.file,
-            types: Some(types),
-            levels: self.levels,
-        }
-    }
-
     // Whether the level of a rule at a byte of the file is not `allow`. A check of one file has no levels.
     fn on(self, rule: &str, at: usize) -> Option<bool> {
         let levels = self.levels?;
@@ -367,88 +400,48 @@ impl<'a> Exports<'a> {
     }
 
     // The types of the expressions of a function of the file.
-    fn typed(self, f: Node<'_>) -> Option<rsc_analysis::Typed<'a>> {
-        rsc_analysis::Typed::of(self.types?, self.file, &f.range())
+    fn typed(self, f: Node<'_>) -> Option<&'a rsc_analysis::Typed<'a>> {
+        let (_, typed) = self.krate.files[self.file].get(&f.range().start)?;
+        typed
+            .get_or_init(|| rsc_analysis::Typed::of(self.krate.types, self.file, &f.range()))
+            .as_ref()
     }
 
     fn item(self, n: Node<'_>) -> Option<rsc_resolve::Item> {
-        self.facts.item(self.file, n)
+        self.krate.facts.item(self.file, n)
     }
 
     // The item of the crate that starts at this byte of a file.
     fn definition(self, file: usize, start: usize) -> Option<Node<'a>> {
-        let (_, tree) = self.facts.files().nth(file)?;
-        tree.root()
-            .descendants()
-            .find(|n| n.kind() == N::Item && n.range().start == start)
+        self.krate.files.get(file)?.get(&start).map(|(item, _)| *item)
     }
 
     // The item that adds the file to the crate, in the tree of another file. The crate root has none.
     fn declaring(self) -> Option<Node<'a>> {
-        let (file, start) = self.facts.declaration(self.file)?;
+        let (file, start) = self.krate.facts.declaration(self.file)?;
         self.definition(file, start)
     }
 
     // Whether a `mod` item written `pub` holds the file at some depth.
     pub(super) fn public_module(self) -> bool {
-        let Some((file, start)) = self.facts.declaration(self.file) else {
+        let Some((file, start)) = self.krate.facts.declaration(self.file) else {
             return false;
         };
-        let Some(item) = self.definition(file, start).and_then(|n| self.facts.item(file, n)) else {
+        let Some(item) = self
+            .definition(file, start)
+            .and_then(|n| self.krate.facts.item(file, n))
+        else {
             return false;
         };
         let public = |i: rsc_resolve::Item| i.nominal == rsc_resolve::Visibility::Public;
         public(item)
-            || std::iter::successors(Some(item.module), |m| self.facts.parent(*m))
-                .any(|m| self.facts.module(m).is_some_and(public))
+            || std::iter::successors(Some(item.module), |m| self.krate.facts.parent(*m))
+                .any(|m| self.krate.facts.module(m).is_some_and(public))
     }
 
     // The node is active in the configuration of the host. A `cfg` that the host cannot decide counts as inactive.
     fn active(self, n: Node<'_>) -> bool {
-        self.facts.active(self.file, &n.range()) == Some(true)
-    }
-
-    // Whether the crate root states `#![no_std]`. An attribute that the host cannot decide gives no answer.
-    fn no_std(self) -> Option<bool> {
-        if let Some(library) = self.facts.library() {
-            return Some(library == "core");
-        }
-        let (_, tree) = self.facts.files().next()?;
-        let named: Vec<_> = tree
-            .root()
-            .child_nodes()
-            .filter(|a| a.kind() == N::Attribute && src(*a).starts_with('#') && src(*a).contains("no_std"))
-            .collect();
-        match named.as_slice() {
-            [] => Some(false),
-            [a] if src(*a).split_whitespace().collect::<String>() == "#![no_std]" => Some(true),
-            _ => None,
-        }
-    }
-
-    // The names of the local macros that `#[clippy::format_args]` marks, in each file of the crate.
-    fn format_macros(self) -> Vec<&'a str> {
-        self.facts
-            .files()
-            .flat_map(|(_, tree)| marked(tree.root(), false))
-            .collect()
-    }
-
-    // The crates that a `#[macro_use] extern crate` of the crate root names. Their exported macros are in scope in
-    // each module.
-    fn macro_use(self) -> Vec<&'a str> {
-        let Some((_, tree)) = self.facts.files().next() else {
-            return Vec::new();
-        };
-        items(tree.root())
-            .filter(|i| {
-                word(*i, "extern")
-                    && word(*i, "crate")
-                    && i.child_nodes()
-                        .any(|a| a.kind() == N::Attribute && src(a) == "#[macro_use]")
-            })
-            .filter_map(name)
-            .collect()
+        self.krate.facts.active(self.file, &n.range()) == Some(true)
     }
 
     // The source of the crate exports the definition at the re-exported level.
@@ -471,46 +464,27 @@ impl<'a> Exports<'a> {
     // Whether the test holds for the `mod` item of this file or of a file above it: the root of the file with that item
     // and the offset of the item.
     fn above(self, test: impl Fn(Node<'_>, usize) -> bool) -> bool {
-        let mut at = self.facts.declaration(self.file);
+        let mut at = self.krate.facts.declaration(self.file);
         for _ in 0..64 {
             let Some((file, start)) = at else { return false };
-            let Some((_, tree)) = self.facts.files().nth(file) else {
+            let Some((_, tree)) = self.krate.facts.files().nth(file) else {
                 return false;
             };
             if test(tree.root(), start) {
                 return true;
             }
-            at = self.facts.declaration(file);
+            at = self.krate.facts.declaration(file);
         }
         false
     }
 
     // No source and no macro output can export the definition. Partial facts prove no absence.
     fn private(self, n: Node<'_>) -> bool {
-        self.facts.partial().is_none()
+        self.krate.facts.partial().is_none()
             && self.item(n).is_some_and(|i| {
                 i.largest
                     .is_none_or(|e| e.reexported != rsc_resolve::Visibility::Public)
             })
-    }
-}
-
-// The types of the function that a rule reads last. A rule asks for them when the syntax matches.
-struct Inferred<'a> {
-    exports: Exports<'a>,
-    last: Option<(Span, Option<rsc_analysis::Typed<'a>>)>,
-}
-
-impl<'a> Inferred<'a> {
-    fn new(exports: Exports<'a>) -> Self {
-        Self { exports, last: None }
-    }
-
-    fn of(&mut self, f: Node<'_>) -> Option<&rsc_analysis::Typed<'a>> {
-        if self.last.as_ref().is_none_or(|(range, _)| *range != f.range()) {
-            self.last = Some((f.range(), self.exports.typed(f)));
-        }
-        self.last.as_ref()?.1.as_ref()
     }
 }
 
@@ -535,7 +509,7 @@ pub fn check(
     group: Group<'_>,
     enabled: impl Fn(&'static str) -> bool,
 ) -> Result<Vec<Report>, Range<usize>> {
-    check_with(root, group, enabled, None)
+    check_configured(root, group, enabled, &ClippyConfig::default())
 }
 
 /// The names of the macros that `#[clippy::format_args]` marks in one source file of a dependency: each `macro_rules!`
@@ -565,37 +539,32 @@ fn marked(root: Node<'_>, exported: bool) -> Vec<&str> {
         .collect()
 }
 
-/// Compare one resolved group with the module facts of the file. Without them, the file counts as a crate root,
-/// and each module file that it declares counts as empty.
-///
-/// # Errors
-/// Return the source range for invalid UTF-8.
-pub fn check_with<'a>(
-    root: SyntaxNode<'a>,
-    group: Group<'_>,
-    enabled: impl Fn(&'static str) -> bool,
-    exports: Option<Exports<'a>>,
-) -> Result<Vec<Report>, Range<usize>> {
-    check_configured(root, group, enabled, exports, &ClippyConfig::default())
-}
-
-/// Compare one resolved group with the module facts of the file and the settings of its `clippy.toml`.
+/// Compare one resolved group with the settings of its `clippy.toml`.
 /// A group reads its thresholds from `config`, such as `too-many-arguments-threshold`. The `msrv` of `config` takes
 /// precedence over the version that the host passed with the group, as in the pinned driver.
 ///
 /// # Errors
 /// Return the source range for invalid UTF-8.
-pub fn check_configured<'a>(
-    root: SyntaxNode<'a>,
+pub fn check_configured(
+    root: SyntaxNode<'_>,
     mut group: Group<'_>,
     enabled: impl Fn(&'static str) -> bool,
-    exports: Option<Exports<'a>>,
     config: &ClippyConfig,
 ) -> Result<Vec<Report>, Range<usize>> {
     if let Some(minor) = group.minor() {
         *minor = msrv(config, *minor);
     }
-    compare(root, group, enabled, exports, config)
+    let own = alone(root);
+    let source = rsc_analysis::Source::new(&own);
+    let types = rsc_analysis::Types::new(&own, &source, rsc_analysis::store::Store::standard());
+    let krate = Krate::new(&own, &types);
+    let exports = Exports {
+        krate: &krate,
+        file: 0,
+        levels: None,
+    };
+    let (_, tree) = own.files().next().ok_or_else(|| root.range())?;
+    Ok(compare(tree.root(), group, enabled, exports, config))
 }
 
 // The same comparison for the minimum version of the group.
@@ -603,49 +572,9 @@ fn compare<'a>(
     root: SyntaxNode<'a>,
     group: Group<'_>,
     enabled: impl Fn(&'static str) -> bool,
-    exports: Option<Exports<'a>>,
+    exports: Exports<'a>,
     config: &ClippyConfig,
-) -> Result<Vec<Report>, Range<usize>> {
-    str::from_utf8(root.source()).map_err(|_| 0..root.source().len())?;
-    let Some(exports) = exports else {
-        let own = alone(root);
-        return compare(root, group, enabled, Some(Exports::new(&own, 0)), config);
-    };
-    // The rules of these groups read the types of the crate. A host passes them once for all files.
-    if exports.types.is_none()
-        && matches!(
-            group,
-            Group::Spans
-                | Group::Expressions
-                | Group::Booleans(_)
-                | Group::Iterators(_)
-                | Group::Loops
-                | Group::Operators(_)
-                | Group::Signatures
-                | Group::Platform
-                | Group::Patterns(_)
-                | Group::Options
-                | Group::Collections
-                | Group::Numbers
-                | Group::Members
-                | Group::Definitions(_)
-                | Group::Statements
-                | Group::Storage
-                | Group::Branches
-                | Group::Traits
-                | Group::Arithmetic(_)
-                | Group::Flow(_)
-                | Group::Standard
-                | Group::Format { .. }
-                | Group::Futures { .. }
-                | Group::Methods(_)
-                | Group::Settings(_)
-        )
-    {
-        let source = rsc_analysis::Source::new(exports.facts);
-        let types = rsc_analysis::Types::new(exports.facts, &source, rsc_analysis::store::Store::standard());
-        return compare(root, group, enabled, Some(exports.with_types(&types)), config);
-    }
+) -> Vec<Report> {
     let mut out = Output::default();
     match configure(group, config) {
         Group::Imports { limit, rename, crates } => imports::run(root, &mut out, limit, rename, crates, exports),
@@ -709,7 +638,7 @@ fn compare<'a>(
         }
         Group::Macros(names) => macros::run(root, &mut out, names),
         Group::Methods(minor) => methods::run(root, exports, config, minor, &mut out),
-        Group::Unknown => return Ok(Vec::new()),
+        Group::Unknown => return Vec::new(),
         Group::Signatures => signatures::run(
             root,
             &mut out,
@@ -770,7 +699,7 @@ fn compare<'a>(
             }
         }
     }
-    Ok(out.0)
+    out.0
 }
 
 // A setting of `clippy.toml` replaces the threshold that the host passed with the group.
@@ -871,10 +800,10 @@ fn alone(root: Node<'_>) -> rsc_resolve::Crate<'_> {
 }
 
 fn src(node: Node<'_>) -> &str {
-    str::from_utf8(node.text()).expect("validated source")
+    slice(node, node.range())
 }
 fn slice(node: Node<'_>, span: Span) -> &str {
-    str::from_utf8(&node.source()[span]).expect("token boundaries")
+    node.slice(span).expect("token boundaries in valid text")
 }
 fn child(n: Node<'_>, k: N) -> Option<Node<'_>> {
     n.child_nodes().find(|c| c.kind() == k)
@@ -985,9 +914,11 @@ fn title(n: Node<'_>) -> Option<Span> {
         }
     })
 }
+// Whether a token of the node itself has this text.
+#[inline]
 fn word(n: Node<'_>, w: &str) -> bool {
     n.children().any(|c| match c {
-        Element::Token(_, r) => slice(n, r) == w,
+        Element::Token(_, r) => r.len() == w.len() && n.source()[r] == *w.as_bytes(),
         Element::Node(_) => false,
     })
 }

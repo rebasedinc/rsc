@@ -176,7 +176,7 @@ impl SelfKind {
                 Token::Whitespace | Token::LineComment(_) | Token::BlockComment(_) | Token::Lifetime
             )
         });
-        let words = words.filter_map(|(_, range)| str::from_utf8(parameter.source().get(range)?).ok());
+        let words = words.filter_map(|(_, range)| parameter.slice(range));
         match words.collect::<Vec<_>>()[..] {
             ["self"] | ["mut", "self"] => Some(Self::Value),
             ["&", "self"] => Some(Self::Shared),

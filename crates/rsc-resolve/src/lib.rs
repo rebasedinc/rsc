@@ -343,9 +343,8 @@ impl<'s> Crate<'s> {
             .collect();
         let (parents, items, modules, (incomplete, open), (features, library, crates), (names, resolving, opened)) = {
             let mut model = loaded.model(input, false, view);
-            let (lower, done) = levels::compute(&model, false);
-            let (upper, bounded) = levels::compute(&model, true);
-            if !done || !bounded {
+            let (lower, upper, done) = levels::compute(&model);
+            if !done {
                 model.partial.get_or_insert("visibility fixed point");
             }
             let parents = (0..model.scopes.len()).map(|s| model.parent_module(s)).collect();
@@ -384,8 +383,8 @@ impl<'s> Crate<'s> {
                     let item = Item {
                         module: def.module,
                         nominal: def.nominal,
-                        effective: lower.get(&d).copied().map(Effective::new),
-                        largest: upper.get(&d).copied().map(Effective::new),
+                        effective: lower[d].map(Effective::new),
+                        largest: upper[d].map(Effective::new),
                         owner,
                         macros: macros.contains(&d),
                     };

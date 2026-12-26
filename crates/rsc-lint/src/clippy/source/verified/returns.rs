@@ -167,7 +167,7 @@ pub(super) fn bound_values(f: Node<'_>, typed: Option<&Typed<'_>>, exports: Expo
             continue;
         }
         // The driver gives no finding for the value of a macro of another crate.
-        if called(value).is_some_and(|name| exports.types.is_none_or(|t| !t.defines_macro(name))) {
+        if called(value).is_some_and(|name| !exports.krate.types.defines_macro(name)) {
             continue;
         }
         // Before Rust 2024, a borrow in the value would live until the end of the block.

@@ -200,7 +200,7 @@ impl<'a> Typed<'a> {
                 let [.., (Token::Ident | Token::RawIdent, name), (Token::Punct(b':'), _)] = before.as_slice() else {
                     return None;
                 };
-                let name = str::from_utf8(parent.source().get(name.clone())?).ok()?;
+                let name = parent.slice(name.clone())?;
                 let path = parent.child_nodes().next().filter(|p| p.kind() == N::Path)?;
                 let (d, args) = self.callee(path)?;
                 let mut w = self.world();

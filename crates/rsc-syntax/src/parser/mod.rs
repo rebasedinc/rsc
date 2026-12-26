@@ -37,7 +37,7 @@ pub(crate) fn file<'s>(
     previous: Option<&edit::ParseRevision<'_>>,
 ) -> SyntaxTree<'s> {
     if source.len() >= u32::MAX as usize {
-        return oversized(source, edition, grammar, points.is_some());
+        return SyntaxTree::new(source, oversized(source.len(), edition, grammar, points.is_some()));
     }
     let mut p = Parser::new(source, edition);
     if points.is_some() {
@@ -54,11 +54,11 @@ pub(crate) fn file<'s>(
         leaves.push_with(p.leaf(token), push_syntax);
     }
     leaves.compact();
-    parse_tree(p, leaves, grammar, points)
+    SyntaxTree::new(source, parse_tree(p, leaves, grammar, points))
 }
 
 /// The group already has physical tokens. A group expression is the root of the temporary tree.
-pub(crate) fn group(source: &[u8], edition: Edition, leaves: Vec<Leaf>, grammar: Grammar) -> SyntaxTree<'_> {
+pub(crate) fn group(source: &[u8], edition: Edition, leaves: Vec<Leaf>, grammar: Grammar) -> Tables {
     let p = Parser::new(source, edition);
     parse_tree(p, Records::New(leaves), grammar, None)
 }
@@ -85,16 +85,14 @@ pub(crate) fn fragments<'s>(
         (p.tree.nodes, p.tree.errors)
     };
     preorder(&mut nodes);
-    Some(SyntaxTree {
-        source,
-        tables: Tables {
-            edition,
-            grammar: Grammar::Group,
-            nodes: Table::new(nodes, false),
-            errors: Table::new(errors, false),
-            leaves: leaves.finish(false),
-        },
-    })
+    let tables = Tables {
+        edition,
+        grammar: Grammar::Group,
+        nodes: Table::new(nodes, false),
+        errors: Table::new(errors, false),
+        leaves: leaves.finish(false),
+    };
+    Some(SyntaxTree::new(source, tables))
 }
 
 /// A cursor over the input of one macro. The caller selects the grammar of each part.
@@ -157,12 +155,12 @@ impl<'s> Fragments<'_, 's> {
     }
 }
 
-fn parse_tree<'s>(
-    parser: Parser<'s>,
+fn parse_tree(
+    parser: Parser<'_>,
     leaves: Records<Leaf>,
     grammar: Grammar,
     points: Option<&mut Table<edit::Point>>,
-) -> SyntaxTree<'s> {
+) -> Tables {
     let source = parser.tree.source;
     let mut p = parser;
     p.tree.leaves = leaves.slice();
@@ -194,7 +192,7 @@ fn parse_tree<'s>(
         p.finish(root, N::File);
     }
     if p.overflow || p.tree.nodes.len().saturating_add(p.damaged.len()) >= u32::MAX as usize {
-        return oversized(source, p.edition, grammar, p.points.is_some());
+        return oversized(source.len(), p.edition, grammar, p.points.is_some());
     }
     p.check_delimiters();
     preorder(&mut p.tree.nodes);
@@ -213,19 +211,16 @@ fn parse_tree<'s>(
         entries.compact();
         *points = entries.finish(true);
     }
-    SyntaxTree {
-        source,
-        tables: Tables {
-            edition: p.edition,
-            grammar,
-            nodes: Table::new(p.tree.nodes, shared),
-            errors: Table::new(p.tree.errors, shared),
-            leaves: leaves.finish(shared),
-        },
+    Tables {
+        edition: p.edition,
+        grammar,
+        nodes: Table::new(p.tree.nodes, shared),
+        errors: Table::new(p.tree.errors, shared),
+        leaves: leaves.finish(shared),
     }
 }
 
-fn oversized(source: &[u8], edition: Edition, grammar: Grammar, editable: bool) -> SyntaxTree<'_> {
+fn oversized(length: usize, edition: Edition, grammar: Grammar, editable: bool) -> Tables {
     let root = Record {
         first: 0,
         end: 1,
@@ -238,17 +233,14 @@ fn oversized(source: &[u8], edition: Edition, grammar: Grammar, editable: bool) 
     };
     let error = ParseDiagnostic {
         reason: E::SizeLimit,
-        range: 0..source.len(),
+        range: 0..length,
     };
-    SyntaxTree {
-        source,
-        tables: Tables {
-            edition,
-            grammar,
-            leaves: Table::new(vec![invalid], editable),
-            nodes: Table::new(vec![root, Record { kind: N::Error, ..root }], editable),
-            errors: Table::new(vec![error], editable),
-        },
+    Tables {
+        edition,
+        grammar,
+        leaves: Table::new(vec![invalid], editable),
+        nodes: Table::new(vec![root, Record { kind: N::Error, ..root }], editable),
+        errors: Table::new(vec![error], editable),
     }
 }
 

@@ -49,7 +49,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
         let item = n.kind() == N::Item;
         if n.kind() == N::File || item && word(n, "mod") {
             // The first item that `cfg` keeps.
-            let kept = |i: &Node<'_>| exports.facts.active(exports.file, &i.range()) != Some(false);
+            let kept = |i: &Node<'_>| exports.krate.facts.active(exports.file, &i.range()) != Some(false);
             leading.extend(items(n).find(kept).map(|i| i.range().start));
         }
         // The pass reads no item of an `extern` block. It runs after the expansion, which removes each macro call.
@@ -104,7 +104,7 @@ fn check(item: Node<'_>, leading: bool, exports: Exports<'_>, out: &mut Output) 
         };
         gap.before.push(n);
         // An active `cfg_attr` stays, and its attributes follow it. Their ranges lie in it.
-        plain = path != Some("cfg_attr") || exports.facts.active(exports.file, &n.range()) == Some(false);
+        plain = path != Some("cfg_attr") || exports.krate.facts.active(exports.file, &n.range()) == Some(false);
     }
     let end = gaps.last().and_then(|g| g.runs.last()).map(|r| r.end);
     let (Some(end), Some(owner)) = (end, gaps.first().and_then(|g| g.before.last())) else {
@@ -161,7 +161,12 @@ pub(super) fn external(path: &str) -> bool {
 // Whether a macro takes the attribute away from the item. Its text then stands between the attributes that stay.
 fn taken(path: &str, item: Node<'_>, exports: Exports<'_>) -> bool {
     use rsc_resolve::Named;
-    let named = || exports.facts.named(exports.file, item.range().start, &[path], false);
+    let named = || {
+        exports
+            .krate
+            .facts
+            .named(exports.file, item.range().start, &[path], false)
+    };
     matches!(path, "derive" | "global_allocator")
         || external(path)
         || matches!(named(), Some(Named::Foreign(whole)) if whole.contains("::"))

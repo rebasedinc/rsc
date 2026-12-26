@@ -7,24 +7,23 @@ use rsc_analysis::{Ty, Typed};
 const UNSIGNED: [&str; 6] = ["u8", "u16", "u32", "u64", "u128", "usize"];
 
 pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
-    let mut types = Inferred::new(exports);
     for f in nodes(root, N::Item).filter(|f| function(*f)) {
         let Some(body) = child(f, N::Block) else { continue };
         for n in body.descendants_pruned(|k| k == N::Item) {
-            if overflows(f, n, &mut types) {
+            if overflows(f, n, exports) {
                 out.add(
                     "clippy::panicking_overflow_checks",
                     "you are trying to use classic C overflow conditions that will fail in Rust",
                     references::spanned(body, n),
                 );
             }
-            nonzero(root, f, n, &mut types, out);
+            nonzero(root, f, n, exports, out);
         }
     }
 }
 
 // `a + b < a` and `a < a - b` of unsigned integers, also with the sides in the other order.
-fn overflows(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>) -> bool {
+fn overflows(f: Node<'_>, n: Node<'_>, exports: Exports<'_>) -> bool {
     let (less, more) = match binary(n).map(|[a, o, b]| (src(o), unwrapped(a), unwrapped(b))) {
         Some(("<", a, b)) => (a, b),
         Some((">", a, b)) => (b, a),
@@ -38,7 +37,7 @@ fn overflows(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>) -> bool {
     if !(equal::value(a, other) || sum && equal::value(b, other)) {
         return false;
     }
-    let Some(typed) = types.of(f) else { return false };
+    let Some(typed) = exports.typed(f) else { return false };
     // A literal without a suffix takes the type of the other operand.
     let mut stated = [a, b, other]
         .into_iter()
@@ -59,7 +58,7 @@ fn integer_of(typed: &Typed<'_>, e: Node<'_>) -> Option<&'static str> {
 }
 
 // A `get` of a `NonZero` before a method or an operator that `NonZero` has with the same result.
-fn nonzero(root: Node<'_>, f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) {
+fn nonzero(root: Node<'_>, f: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
     let (operation, left, get) = if let Some([a, o, b]) = binary(n) {
         (src(o), Some(a), unwrapped(b))
     } else if let (Some(name), Some(x), None) = (method_name(n), n.method_receiver(), arg(n)) {
@@ -80,7 +79,7 @@ fn nonzero(root: Node<'_>, f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, o
     let (Some(x), Some(name)) = (method(get, "get"), first(get)) else {
         return;
     };
-    let Some(typed) = types.of(f) else { return };
+    let Some(typed) = exports.typed(f) else { return };
     let Some(ty) = typed.ty(x) else { return };
     let Some(integer) = nonzero_integer(&ty) else { return };
     if only.is_some_and(|unsigned| UNSIGNED.contains(&integer) != unsigned)

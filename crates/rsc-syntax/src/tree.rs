@@ -150,6 +150,8 @@ const _: () = assert!(size_of::<Leaf>() <= 6 && size_of::<Record>() <= 13);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SyntaxTree<'s> {
     pub(crate) source: &'s [u8],
+    /// The same bytes as text. Malformed UTF-8 gives none.
+    pub(crate) text: Option<&'s str>,
     pub(crate) tables: Tables,
 }
 
@@ -199,6 +201,24 @@ impl<T: PartialEq> PartialEq for Table<T> {
 impl<T: Eq> Eq for Table<T> {}
 
 impl<'s> SyntaxTree<'s> {
+    pub(crate) fn new(source: &'s [u8], tables: Tables) -> Self {
+        Self {
+            source,
+            text: str::from_utf8(source).ok(),
+            tables,
+        }
+    }
+
+    /// The tree of tokens that all stand before the byte `end` of this source.
+    fn part(&self, end: usize, leaves: Vec<Leaf>, grammar: crate::parser::Grammar) -> Self {
+        let source = &self.source[..end];
+        Self {
+            source,
+            text: self.text.and_then(|t| t.get(..end)),
+            tables: crate::parser::group(source, self.edition(), leaves, grammar),
+        }
+    }
+
     /// Returns the language edition used to tokenize and parse this source.
     pub fn edition(&self) -> Edition {
         self.tables.edition
@@ -233,13 +253,7 @@ impl<'s> SyntaxTree<'s> {
             .leaves
             .get(record.first as usize + 1..close as usize)?
             .to_vec();
-        let source = &self.source[..self.offset(close)];
-        Some(crate::parser::group(
-            source,
-            self.edition(),
-            leaves,
-            crate::parser::Grammar::Items,
-        ))
+        Some(self.part(self.offset(close), leaves, crate::parser::Grammar::Items))
     }
 
     /// Returns the diagnostics in source order, including required unstable features.
@@ -316,6 +330,12 @@ impl<'a> SyntaxNode<'a> {
         &self.tree.source[self.range()]
     }
 
+    /// Borrows the text at a byte range of the original file. A file with malformed UTF-8 has none.
+    #[inline]
+    pub fn slice(self, range: Range<usize>) -> Option<&'a str> {
+        self.tree.text?.get(range)
+    }
+
     /// Does this node belong to this exact tree view?
     /// Two files can share syntax and still have different bindings.
     pub fn belongs_to(self, tree: &SyntaxTree<'_>) -> bool {
@@ -346,8 +366,7 @@ impl<'a> SyntaxNode<'a> {
         }
         let (span, record) = (self.range(), self.record());
         let leaves = self.tree.tables.leaves[record.first as usize..record.end as usize].to_vec();
-        let source = self.tree.source.get(..span.end)?;
-        let expression = crate::parser::group(source, self.edition(), leaves, crate::parser::Grammar::Group);
+        let expression = self.tree.part(span.end, leaves, crate::parser::Grammar::Group);
         (expression.tables.errors.is_empty() && expression.root().range() == span).then_some(expression)
     }
 

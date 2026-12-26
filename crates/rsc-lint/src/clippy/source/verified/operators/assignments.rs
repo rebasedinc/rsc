@@ -79,7 +79,7 @@ fn operated<'a>(body: &Body<'_, 'a>, o: &Operation<'a>) -> Option<(&'a str, Node
     if uses.nth(1).is_some() || nodes(value, N::TokenTree).any(|g| opaque(g) && token(g, base).is_some()) {
         return None;
     }
-    let (types, facts) = (body.exports.types?, body.exports.facts);
+    let Krate { types, facts, .. } = body.exports.krate;
     let path = format!("{path}Assign");
     let [own, to] = operands(body, [o.left, other])?;
     let around = ancestors(body.root, body.function).pop();

@@ -14,7 +14,8 @@ pub(super) fn run<'a>(
     let large = config.integer("large-error-threshold").unwrap_or(128);
     let ignored = config.strings("large-error-ignored");
     // Without the target, a pointer has the smallest size that Rust supports.
-    let pointer = exports.facts.pointer().unwrap_or(2);
+    let Krate { facts, types, .. } = exports.krate;
+    let pointer = facts.pointer().unwrap_or(2);
     let functions = || root.descendants().filter(|n| n.kind() == N::Item && word(*n, "fn"));
     for f in functions() {
         for p in params(f).filter_map(first) {
@@ -100,7 +101,7 @@ pub(super) fn run<'a>(
         // the crate does not state stays silent. A type of the `large-error-ignored` list stays silent too.
         if !fixed
             && ignored.is_empty()
-            && let (Some(t), Some(types)) = (child(f, N::Type), exports.types)
+            && let Some(t) = child(f, N::Type)
             && let Some(rsc_analysis::Ty::Std("Result", args)) = exports.typed(f).map(|d| d.result())
             && let Some(error) = args.get(1)
             && types

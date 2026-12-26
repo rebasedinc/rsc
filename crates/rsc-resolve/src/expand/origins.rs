@@ -278,7 +278,7 @@ pub(super) fn physical(unit: usize, id: usize, node: SyntaxNode<'_>) -> Result<V
             Some((Kind::Punct(_), _)) if matches!(kind, Kind::Punct(_)) => Spacing::Joint,
             _ => Spacing::JointHidden,
         };
-        let text = std::str::from_utf8(&node.source()[range.clone()]).map_err(|_| Error::Definition)?;
+        let text = node.slice(range.clone()).ok_or(Error::Definition)?;
         pieces.push(Piece {
             kind,
             spelling: Arc::from(text),

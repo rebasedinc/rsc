@@ -293,8 +293,14 @@ fn in_union(typed: Option<&Typed<'_>>, place: Node<'_>, exports: Exports<'_>) ->
         // The bound covers a type whose `Deref` target is the type itself.
         let mut targets =
             std::iter::successors(Some(ty), |t| Some(typed.deref(t)).filter(|t| *t != Ty::Unknown)).take(16);
-        let declaration = |t: &Ty| exports.types.and_then(|types| types.declaration(t));
-        if targets.any(|t| declaration(&t).is_some_and(|(_, item)| word(item, "union"))) {
+        let union = |t: Ty| {
+            exports
+                .krate
+                .types
+                .declaration(&t)
+                .is_some_and(|(_, item)| word(item, "union"))
+        };
+        if targets.any(union) {
             return Some(true);
         }
     }

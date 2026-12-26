@@ -18,7 +18,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports
             legacy(n, &mut uses, &mut imported, out);
         }
     }
-    let mut types = Inferred::new(exports);
     for f in functions(root) {
         for s in nodes(f, N::Statement) {
             if let Some((p, v)) = binding(s)
@@ -59,7 +58,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports
                     && integer(z) == Some(0)
                     && place(a)
                     && let Some(div) = nodes(b, N::Binary).find(|d| op(*d, "/").is_some_and(|(_, r)| src(r) == src(a)))
-                    && matches!(types.of(f).and_then(|t| t.ty(a)), Some(Ty::Std(name, _)) if name.starts_with('u'))
+                    && matches!(exports.typed(f).and_then(|t| t.ty(a)), Some(Ty::Std(name, _)) if name.starts_with('u'))
                 {
                     out.add("clippy::manual_checked_ops", "manual checked division", c.range())
                         .also(div.range());

@@ -18,7 +18,7 @@ const RESULTS: [&str; 9] = [
 ];
 
 pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
-    let Some(types) = exports.types else { return };
+    let types = exports.krate.types;
     // An implementation of these traits knows more about its calls.
     let own: BTreeSet<_> = nodes(root, N::Item)
         .filter(|i| word(*i, "impl"))
@@ -35,7 +35,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
             continue;
         };
         let Some(typed) = exports.typed(f) else { continue };
-        let calls = Calls { typed: &typed };
+        let calls = Calls { typed };
         for block in body
             .descendants_pruned(|k| k == N::Item)
             .filter(|n| n.kind() == N::Block)

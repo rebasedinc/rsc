@@ -47,7 +47,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
             && let Some(typed) = exports.typed(f)
         {
             for n in body.child_nodes() {
-                visit(n, &typed, &mut Vec::new(), out);
+                visit(n, typed, &mut Vec::new(), out);
             }
         }
     }

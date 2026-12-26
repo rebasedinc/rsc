@@ -8,7 +8,6 @@ use rsc_analysis::{Ty, Typed};
 const RULE: &str = "clippy::unnecessary_map_or";
 
 pub(super) fn run(root: Node<'_>, minor: u32, exports: Exports<'_>, out: &mut Output) {
-    let mut types = Inferred::new(exports);
     for f in nodes(root, N::Item).filter(|f| function(*f)) {
         let Some(body) = child(f, N::Block) else { continue };
         let calls: Vec<_> = body
@@ -18,7 +17,7 @@ pub(super) fn run(root: Node<'_>, minor: u32, exports: Exports<'_>, out: &mut Ou
         if calls.is_empty() {
             continue;
         }
-        let Some(typed) = types.of(f) else { continue };
+        let Some(typed) = exports.typed(f) else { continue };
         for (n, name) in calls {
             let (Some(receiver), Some(member)) = (n.method_receiver(), first(n).and_then(ident)) else {
                 continue;

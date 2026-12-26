@@ -26,7 +26,6 @@ fn configured(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>
                 tree.root(),
                 group,
                 |rule| selected.map_or_else(|| rule != style || rules.contains(rule), |r| r == rule),
-                None,
                 config,
             )
             .expect("valid source");

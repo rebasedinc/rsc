@@ -1,6 +1,7 @@
 //! Effective visibility in the two passes of rustc. The resolver pass follows modules and import chains.
 //! The privacy pass follows the types of each reachable interface through a queue.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
@@ -10,6 +11,9 @@ use crate::collect::{DEPTH, Decl, DefKind, Model, direct, tokens};
 
 /// The levels direct, re-exported and reachable, in this order.
 pub(crate) type Levels = [Visibility; 3];
+
+/// The levels of each definition that a module or an interface raises.
+pub(crate) type Table = Vec<Option<Levels>>;
 
 const DIRECT: usize = 0;
 const REEXPORTED: usize = 1;
@@ -33,17 +37,26 @@ impl Parent<'_> {
     }
 }
 
+/// The types and traits that each definition names. They depend on no level, so both computations read them.
+struct Interfaces<'m, 't> {
+    model: &'m Model<'t>,
+    reached: Vec<OnceCell<Vec<usize>>>,
+    /// The shallow heads of each implementation. `None` when a head names no definition that the source shows.
+    heads: BTreeMap<usize, Option<Vec<usize>>>,
+    /// The implementations of each type or trait at such a head.
+    impls: BTreeMap<usize, Vec<usize>>,
+}
+
 struct Pass<'m, 't> {
     model: &'m Model<'t>,
-    defs: BTreeMap<usize, Levels>,
+    interfaces: &'m Interfaces<'m, 't>,
+    defs: Table,
     imports: BTreeMap<Decl<'t>, Levels>,
     /// The private visibility in the module that the resolver pass walks.
     private: Visibility,
     changed: bool,
     queue: Vec<usize>,
-    queued: BTreeSet<usize>,
-    /// The implementations of each type or trait at the head of their self type or trait.
-    impls: BTreeMap<usize, Vec<usize>>,
+    queued: Vec<bool>,
     seeded: bool,
 }
 
@@ -63,91 +76,87 @@ fn raise(model: &Model<'_>, current: &mut Levels, max: Option<Visibility>, inher
     changed
 }
 
-/// Compute the levels of each definition. With `seeded`, each name in an unexpanded macro counts as re-exported
-/// from the crate root, and each unresolved `use` item counts as public. Return whether the queue finished.
-pub(crate) fn compute(model: &Model<'_>, seeded: bool) -> (BTreeMap<usize, Levels>, bool) {
+/// Compute the levels of each definition from the source, and the levels when each name in an unexpanded macro counts as
+/// re-exported from the crate root and each unresolved `use` item counts as public. Return whether both queues finished.
+pub(crate) fn compute(model: &Model<'_>) -> (Table, Table, bool) {
     // Without a root file the crate has no module and no level.
     if model.scopes.is_empty() {
-        return (BTreeMap::new(), true);
+        return (Table::new(), Table::new(), true);
     }
-    let mut pass = Pass {
-        model,
-        defs: BTreeMap::new(),
-        imports: BTreeMap::new(),
-        private: Visibility::Restricted(0),
-        changed: true,
-        queue: Vec::new(),
-        queued: BTreeSet::new(),
-        impls: BTreeMap::new(),
-        seeded,
-    };
-    pass.defs.insert(0, [Visibility::Public; 3]);
-    pass.bindings(0);
-    if seeded {
-        for scope in &model.scopes {
-            for (key, decl) in &scope.names {
-                if model.seeds.contains(key.name) {
-                    pass.chain(*decl, Parent::Seed);
-                }
-            }
-        }
-        // A definition without its binding is the input of a macro rewrite. Its output can be re-exported.
-        for &d in &model.lost {
-            pass.chain(Decl::Def(d), Parent::Seed);
-        }
-    }
-    // Each round that changes a level raises one of finitely many levels.
-    for _ in 0..DEPTH {
-        if !pass.changed {
-            break;
-        }
-        pass.changed = false;
-        pass.walk(0, 0);
-    }
-    // A `use` item has the largest levels of its imports.
-    let raised: Vec<(usize, Levels)> = pass
-        .imports
-        .iter()
-        .filter_map(|(decl, levels)| match decl {
-            Decl::Single(i, _) | Decl::Glob(i, _) => Some((model.imports[*i].def, *levels)),
-            Decl::Def(_) | Decl::Linked(_) | Decl::Foreign => None,
-        })
+    let interfaces = Interfaces::new(model);
+    let named = model.scopes.iter().flat_map(|scope| &scope.names);
+    // A definition without its binding is the input of a macro rewrite. Its output can be re-exported.
+    let seeds: Vec<Decl<'_>> = named
+        .filter(|(key, _)| model.seeds.contains(key.name))
+        .map(|(_, decl)| *decl)
+        .chain(model.lost.iter().map(|&d| Decl::Def(d)))
         .collect();
-    for (d, levels) in raised {
-        pass.widen(d, levels);
+    let (lower, done) = Pass::run(&interfaces, None);
+    if seeds.is_empty() && model.imports.iter().all(|i| i.resolved) && interfaces.heads.values().all(Option::is_some) {
+        return (lower.clone(), lower, done);
     }
-    if seeded {
-        for import in model.imports.iter().filter(|i| !i.resolved) {
-            pass.widen(import.def, [Visibility::Public; 3]);
-        }
-    }
-    for (d, def) in model.defs.iter().enumerate() {
-        if matches!(def.kind, DefKind::Impl(_)) {
-            for head in pass.heads(d).into_iter().flatten() {
-                pass.impls.entry(head).or_default().push(d);
-            }
-        }
-    }
-    // Each item without an owner. Fields, variants and members follow their owner.
-    for (d, def) in model.defs.iter().enumerate() {
-        if def.owner.is_none() {
-            pass.check(d);
-        }
-    }
-    let limit = model.defs.len().saturating_mul(16).saturating_add(64);
-    let mut steps = 0;
-    while let Some(d) = pass.queue.pop() {
-        pass.queued.remove(&d);
-        pass.check(d);
-        steps += 1;
-        if steps > limit {
-            return (pass.defs, false);
-        }
-    }
-    (pass.defs, true)
+    let (upper, bounded) = Pass::run(&interfaces, Some(&seeds));
+    (lower, upper, done && bounded)
 }
 
-impl<'t> Pass<'_, 't> {
+impl<'m, 't> Pass<'m, 't> {
+    /// One computation. The seeds make it the upper bound.
+    fn run(interfaces: &'m Interfaces<'m, 't>, seeds: Option<&[Decl<'t>]>) -> (Table, bool) {
+        let model = interfaces.model;
+        let mut pass = Self {
+            model,
+            interfaces,
+            defs: vec![None; model.defs.len()],
+            imports: BTreeMap::new(),
+            private: Visibility::Restricted(0),
+            changed: true,
+            queue: Vec::new(),
+            queued: vec![false; model.defs.len()],
+            seeded: seeds.is_some(),
+        };
+        pass.defs[0] = Some([Visibility::Public; 3]);
+        pass.bindings(0);
+        for decl in seeds.unwrap_or_default() {
+            pass.chain(*decl, Parent::Seed);
+        }
+        // Each round that changes a level raises one of finitely many levels.
+        for _ in 0..DEPTH {
+            if !pass.changed {
+                break;
+            }
+            pass.changed = false;
+            pass.walk(0, 0);
+        }
+        // A `use` item has the largest levels of its imports.
+        for (decl, levels) in std::mem::take(&mut pass.imports) {
+            if let Decl::Single(i, _) | Decl::Glob(i, _) = decl {
+                pass.widen(model.imports[i].def, levels);
+            }
+        }
+        if pass.seeded {
+            for import in model.imports.iter().filter(|i| !i.resolved) {
+                pass.widen(import.def, [Visibility::Public; 3]);
+            }
+        }
+        // Each item without an owner. Fields, variants and members follow their owner.
+        for (d, def) in model.defs.iter().enumerate() {
+            if def.owner.is_none() {
+                pass.check(d);
+            }
+        }
+        let limit = model.defs.len().saturating_mul(16).saturating_add(64);
+        let mut steps = 0;
+        while let Some(d) = pass.queue.pop() {
+            pass.queued[d] = false;
+            pass.check(d);
+            steps += 1;
+            if steps > limit {
+                return (pass.defs, false);
+            }
+        }
+        (pass.defs, true)
+    }
+
     fn private_def(&self, d: usize) -> Visibility {
         Visibility::Restricted(self.model.defs[d].module)
     }
@@ -169,7 +178,7 @@ impl<'t> Pass<'_, 't> {
         match parent {
             Parent::Def(d) => {
                 let private = self.private_def(d);
-                *self.defs.entry(d).or_insert([private; 3])
+                *self.defs[d].get_or_insert([private; 3])
             }
             Parent::Import(decl) => {
                 let private = self.private_decl(decl);
@@ -200,7 +209,7 @@ impl<'t> Pass<'_, 't> {
             if nominal != private && self.parent_vis(parent) != private {
                 let inherited = self.parent_levels(parent);
                 let current = match decl {
-                    Decl::Def(d) => self.defs.entry(d).or_insert([private; 3]),
+                    Decl::Def(d) => self.defs[d].get_or_insert([private; 3]),
                     Decl::Single(..) | Decl::Glob(..) => self.imports.entry(decl).or_insert([private; 3]),
                     Decl::Linked(_) | Decl::Foreign => return,
                 };
@@ -256,7 +265,7 @@ impl<'t> Pass<'_, 't> {
         let (nominal, private, parent) = (self.model.defs[f].nominal, self.private, Parent::Def(owner));
         if nominal != private && self.parent_vis(parent) != private {
             let inherited = self.parent_levels(parent);
-            let current = self.defs.entry(f).or_insert([private; 3]);
+            let current = self.defs[f].get_or_insert([private; 3]);
             self.changed |= raise(self.model, current, Some(nominal), inherited, DIRECT);
         }
     }
@@ -264,7 +273,7 @@ impl<'t> Pass<'_, 't> {
     /// Raise each level of a definition to at least these levels.
     fn widen(&mut self, d: usize, levels: Levels) {
         let model = self.model;
-        let current = self.defs.entry(d).or_insert(levels);
+        let current = self.defs[d].get_or_insert(levels);
         for (now, value) in current.iter_mut().zip(levels) {
             if model.greater(value, *now) {
                 *now = value;
@@ -278,7 +287,7 @@ impl<'t> Pass<'_, 't> {
         if max == Some(private) {
             return false;
         }
-        let current = self.defs.entry(d).or_insert([private; 3]);
+        let current = self.defs[d].get_or_insert([private; 3]);
         raise(self.model, current, max, inherited, level)
     }
 
@@ -287,7 +296,7 @@ impl<'t> Pass<'_, 't> {
         let targets = match model.defs[d].kind {
             DefKind::Struct | DefKind::Enum(_) | DefKind::Union | DefKind::Trait(_) | DefKind::ForeignTy => {
                 let mut all = vec![d];
-                all.extend(self.impls.get(&d).into_iter().flatten());
+                all.extend(self.interfaces.impls.get(&d).into_iter().flatten());
                 all
             }
             DefKind::Fn | DefKind::Alias => vec![d],
@@ -295,7 +304,7 @@ impl<'t> Pass<'_, 't> {
             _ => Vec::new(),
         };
         for t in targets {
-            if self.queued.insert(t) {
+            if !std::mem::replace(&mut self.queued[t], true) {
                 self.queue.push(t);
             }
         }
@@ -305,7 +314,7 @@ impl<'t> Pass<'_, 't> {
     fn check(&mut self, d: usize) {
         let model = self.model;
         let def = &model.defs[d];
-        let levels = self.defs.get(&d).copied();
+        let levels = self.defs[d];
         match def.kind {
             DefKind::Fn | DefKind::Const | DefKind::Static | DefKind::Alias | DefKind::ForeignTy => {
                 if let Some(levels) = levels {
@@ -333,7 +342,7 @@ impl<'t> Pass<'_, 't> {
                 for &a in &def.children {
                     let max = (!of_trait).then_some(model.defs[a].nominal);
                     self.update(a, levels, max, DIRECT);
-                    if let Some(own) = self.defs.get(&a).copied() {
+                    if let Some(own) = self.defs[a] {
                         self.reach(a, own);
                     }
                 }
@@ -346,7 +355,7 @@ impl<'t> Pass<'_, 't> {
                     if let Some(levels) = levels {
                         self.update(v, levels, Some(model.defs[v].nominal), REACHABLE);
                     }
-                    if let Some(variant) = self.defs.get(&v).copied() {
+                    if let Some(variant) = self.defs[v] {
                         for &f in &model.defs[v].children {
                             self.update(f, variant, Some(model.defs[f].nominal), REACHABLE);
                             self.reach(f, variant);
@@ -363,7 +372,7 @@ impl<'t> Pass<'_, 't> {
                     self.reach(d, levels);
                     for &f in &def.children {
                         self.update(f, levels, Some(model.defs[f].nominal), REACHABLE);
-                        if let Some(field) = self.defs.get(&f).copied() {
+                        if let Some(field) = self.defs[f] {
                             self.reach(f, field);
                         }
                     }
@@ -375,6 +384,53 @@ impl<'t> Pass<'_, 't> {
 
     /// Raise each type and trait in the interface of a definition to the reachable level.
     fn reach(&mut self, d: usize, levels: Levels) {
+        let interfaces = self.interfaces;
+        for &r in interfaces.reached[d].get_or_init(|| interfaces.interface(d)) {
+            if self.update(r, levels, Some(self.model.defs[r].nominal), REACHABLE) {
+                self.enqueue(r);
+            }
+        }
+    }
+
+    /// The levels of an implementation: the lowest levels of the heads of its self type and its trait.
+    fn implementation(&self, d: usize) -> Option<Levels> {
+        let model = self.model;
+        let mut lowest = [Visibility::Public; 3];
+        for &head in self.interfaces.heads.get(&d)?.as_ref()? {
+            let mut levels = self.defs[head].unwrap_or_else(|| [self.private_def(head); 3]);
+            for (level, low) in levels.iter_mut().zip(lowest) {
+                if model.greater(*level, low) {
+                    *level = low;
+                }
+            }
+            lowest = levels;
+        }
+        Some(lowest)
+    }
+}
+
+impl<'m, 't> Interfaces<'m, 't> {
+    fn new(model: &'m Model<'t>) -> Self {
+        let mut found = Self {
+            model,
+            reached: model.defs.iter().map(|_| OnceCell::new()).collect(),
+            heads: BTreeMap::new(),
+            impls: BTreeMap::new(),
+        };
+        for (d, def) in model.defs.iter().enumerate() {
+            if matches!(def.kind, DefKind::Impl(_)) {
+                let heads = found.heads(d);
+                for head in heads.iter().flatten() {
+                    found.impls.entry(*head).or_default().push(d);
+                }
+                found.heads.insert(d, heads);
+            }
+        }
+        found
+    }
+
+    /// The types and traits in the interface of a definition.
+    fn interface(&self, d: usize) -> Vec<usize> {
         let model = self.model;
         let def = &model.defs[d];
         let mut found = Vec::new();
@@ -402,11 +458,7 @@ impl<'t> Pass<'_, 't> {
         {
             self.walk_type(ty, owner, &mut found, 0);
         }
-        for r in found {
-            if self.update(r, levels, Some(model.defs[r].nominal), REACHABLE) {
-                self.enqueue(r);
-            }
-        }
+        found
     }
 
     /// A generic parameter of a definition or of an item that holds it.
@@ -507,8 +559,7 @@ impl<'t> Pass<'_, 't> {
         }
     }
 
-    /// The shallow heads of an implementation: the type or traits of its self type and its trait.
-    /// `None` when a head names no definition that the source shows.
+    /// The heads of an implementation: the type or traits of its self type and its trait.
     fn heads(&self, d: usize) -> Option<Vec<usize>> {
         let model = self.model;
         let def = &model.defs[d];
@@ -589,26 +640,6 @@ impl<'t> Pass<'_, 't> {
             }
         }
         Ok(())
-    }
-
-    /// The levels of an implementation: the lowest levels of the heads of its self type and its trait.
-    fn implementation(&self, d: usize) -> Option<Levels> {
-        let model = self.model;
-        let mut lowest = [Visibility::Public; 3];
-        for head in self.heads(d)? {
-            let mut levels = self
-                .defs
-                .get(&head)
-                .copied()
-                .unwrap_or_else(|| [self.private_def(head); 3]);
-            for (level, low) in levels.iter_mut().zip(lowest) {
-                if model.greater(*level, low) {
-                    *level = low;
-                }
-            }
-            lowest = levels;
-        }
-        Some(lowest)
     }
 }
 

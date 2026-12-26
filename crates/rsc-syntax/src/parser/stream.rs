@@ -269,7 +269,7 @@ impl TokenBuffer {
         };
         let leaves = core::mem::take(&mut self.leaves);
         let leaves = self.tables.take().map_or(leaves, |tables| tables.leaves.to_vec());
-        self.tables = Some(parse_tree(self.parser(), Records::New(leaves), grammar, None).tables);
+        self.tables = Some(parse_tree(self.parser(), Records::New(leaves), grammar, None));
         self
     }
 
@@ -279,19 +279,15 @@ impl TokenBuffer {
 
     /// The tree of [`Self::parsed`]. It shares the tables of this stream.
     pub fn tree(&self) -> Option<SyntaxTree<'_>> {
-        Some(SyntaxTree {
-            source: &self.bytes,
-            tables: self.tables.clone()?,
-        })
+        Some(SyntaxTree::new(&self.bytes, self.tables.clone()?))
     }
 
     /// Parse one complete expression.
     pub fn expression(&self) -> SyntaxTree<'_> {
-        parse_tree(
-            self.parser(),
-            Records::New(self.leaves().to_vec()),
-            Grammar::Expression,
-            None,
+        let leaves = Records::New(self.leaves().to_vec());
+        SyntaxTree::new(
+            &self.bytes,
+            parse_tree(self.parser(), leaves, Grammar::Expression, None),
         )
     }
 

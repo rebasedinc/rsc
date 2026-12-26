@@ -232,7 +232,6 @@ fn configured_thresholds() {
             tree.root(),
             Group::Signatures,
             |r| r == "clippy::too_many_arguments",
-            None,
             config,
         )
         .expect("valid source")
@@ -255,7 +254,6 @@ fn configured_minimum_version() {
             tree.root(),
             Group::Arithmetic(u32::MAX),
             |r| r == "clippy::legacy_numeric_constants",
-            None,
             config,
         )
         .expect("valid source")

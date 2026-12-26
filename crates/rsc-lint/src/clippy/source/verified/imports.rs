@@ -89,7 +89,7 @@ pub(super) fn run(
             let (Some(v), Some(facts)) = (child(item, N::Visibility), exports.item(item)) else {
                 continue;
             };
-            let module = exports.facts.module(facts.module);
+            let module = exports.krate.facts.module(facts.module);
             if facts.nominal == rsc_resolve::Visibility::Restricted(0)
                 && facts.owner == rsc_resolve::Owner::Module
                 && !facts.macros

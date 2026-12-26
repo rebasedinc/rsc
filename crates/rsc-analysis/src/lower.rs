@@ -21,8 +21,9 @@ pub struct Source<'a> {
     numbers: Vec<u32>,
     /// The tokens of each expanded file: a range, then the file, the range and the context of the source.
     origins: Vec<Vec<[usize; 6]>>,
-    /// The macro calls that the source writes: the file, the first and the last byte.
-    calls: Vec<[usize; 3]>,
+    /// The macro calls that the source writes: the file, the first and the last byte, and the last byte of each call
+    /// of the file up to this one.
+    calls: Vec<[usize; 4]>,
 }
 
 impl<'a> Source<'a> {
@@ -42,10 +43,22 @@ impl<'a> Source<'a> {
             numbers: Vec::new(),
             origins: krate.files().map(|(path, _)| tokens(path)).collect(),
             calls: written
-                .map(|c| [c.site.file, c.site.range.start, c.site.range.end])
+                .map(|c| [c.site.file, c.site.range.start, c.site.range.end, 0])
                 .collect(),
         };
         source.calls.sort_unstable();
+        let mut last = [NO as usize, 0];
+        for call in &mut source.calls {
+            last = [
+                call[0],
+                if last[0] == call[0] {
+                    last[1].max(call[2])
+                } else {
+                    call[2]
+                },
+            ];
+            call[3] = last[1];
+        }
         source.numbers = krate
             .files()
             .map(|(path, _)| source.number(path).unwrap_or(NO))
@@ -79,14 +92,15 @@ impl<'a> Source<'a> {
             end = self.calls[i][2];
         }
         // The code can start or end inside an expansion, so the place starts or ends with that call.
-        let mut calls = self.calls.iter().filter(|c| c[0] == own[2]);
+        let call = |i: usize| self.calls.get(i).filter(|c| c[0] == own[2]);
         if first[5] != 0 {
-            let next = tokens.iter().find(|t| t[5] == 0)?[3];
-            start = calls.clone().rfind(|c| c[1] <= next)?[1];
+            let next = [own[2], tokens.iter().find(|t| t[5] == 0)?[3]];
+            let after = self.calls.partition_point(|c| [c[0], c[1]] <= next);
+            start = call(after.checked_sub(1)?)?[1];
         }
         if last[5] != 0 {
-            let before = tokens.iter().rfind(|t| t[5] == 0)?[4];
-            end = calls.find(|c| c[2] >= before)?[2];
+            let before = [own[2], tokens.iter().rfind(|t| t[5] == 0)?[4]];
+            end = call(self.calls.partition_point(|c| [c[0], c[3]] < before))?[2];
         }
         let one = first[2] == last[2] || first[5] != last[5];
         (own[5] == 0 && one && start < end).then(|| (row(own[2]), row(start), row(end)))

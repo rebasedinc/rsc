@@ -6,7 +6,7 @@ use rsc_syntax::{Element, Kind as Token, NodeKind as N, SyntaxNode};
 pub(super) type Names<'a> = (Vec<&'a str>, Option<(SyntaxNode<'a>, usize)>);
 
 pub(super) fn text(node: SyntaxNode<'_>) -> &str {
-    str::from_utf8(node.text()).unwrap_or_default()
+    node.slice(node.range()).unwrap_or_default()
 }
 
 /// The direct tokens of a node without white space and comments.
@@ -15,7 +15,7 @@ pub(super) fn words(node: SyntaxNode<'_>) -> impl Iterator<Item = (Token, &str)>
         Element::Token(Token::Whitespace | Token::LineComment(_) | Token::BlockComment(_), _) | Element::Node(_) => {
             None
         }
-        Element::Token(kind, range) => Some((kind, str::from_utf8(node.source().get(range)?).ok()?)),
+        Element::Token(kind, range) => Some((kind, node.slice(range)?)),
     })
 }
 
@@ -53,7 +53,7 @@ pub(super) fn spelled(path: SyntaxNode<'_>) -> Option<Names<'_>> {
         match c {
             Element::Token(Token::Whitespace | Token::LineComment(_) | Token::BlockComment(_), _) => {}
             Element::Token(Token::Ident | Token::RawIdent | Token::Keyword, range) if separated => {
-                names.push(str::from_utf8(path.source().get(range)?).ok()?);
+                names.push(path.slice(range)?);
                 separated = false;
             }
             Element::Token(Token::Punct(b':'), _) if !names.is_empty() => separated = true,

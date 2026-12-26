@@ -111,7 +111,7 @@ fn index(n: Node<'_>, typed: &Typed<'_>) -> Index {
 
 // Whether the type of the crate has an inherent `get` whose result is an option of a type parameter.
 fn getter(own: &Ty, exports: Exports<'_>) -> bool {
-    let Some(types) = exports.types else { return false };
+    let types = exports.krate.types;
     let [(_, get)] = types.associated(own, "get")[..] else {
         return false;
     };

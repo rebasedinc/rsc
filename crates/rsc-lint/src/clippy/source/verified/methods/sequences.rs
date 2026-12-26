@@ -269,7 +269,7 @@ pub(super) fn sorted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out:
 impl<'a> Body<'_, 'a> {
     /// The crate that an edit names for an item of `core`.
     pub(super) fn library(&self) -> &'static str {
-        if self.exports.no_std() == Some(true) {
+        if self.exports.krate.no_std == Some(true) {
             "core"
         } else {
             "std"

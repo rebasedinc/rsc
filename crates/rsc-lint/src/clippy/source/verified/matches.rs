@@ -374,7 +374,7 @@ pub(super) fn run<'a>(
             continue;
         }
         let typed = exports.typed(function);
-        let body = typed.as_ref().map(|typed| Body {
+        let body = typed.map(|typed| Body {
             root,
             function,
             typed,

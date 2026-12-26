@@ -305,7 +305,7 @@ fn outside(f: Node<'_>, body: Node<'_>, exports: Exports<'_>) -> bool {
     let typed = exports.typed(f);
     let own = |path: Node<'_>| {
         let start = path.range().start;
-        typed.as_ref().is_some_and(|t| t.locals().at(start).is_some())
+        typed.is_some_and(|t| t.locals().at(start).is_some())
     };
     // The static or the constant whose field or element an expression names.
     let global = |mut e: Node<'_>| {
@@ -321,7 +321,7 @@ fn outside(f: Node<'_>, body: Node<'_>, exports: Exports<'_>) -> bool {
             }
         }
     };
-    let changes = |e: Node<'_>| !typed.as_ref().and_then(|t| t.ty(e)).is_some_and(|ty| fixed(&ty));
+    let changes = |e: Node<'_>| !typed.and_then(|t| t.ty(e)).is_some_and(|ty| fixed(&ty));
     let closures: Vec<Span> = nodes(body, N::Expression)
         .filter(|e| word(*e, "|") || word(*e, "async"))
         .map(|e| e.range())
@@ -485,12 +485,13 @@ impl<'a> Reader<'a> {
                 _ => None,
             };
         }
-        match exports.facts.named(exports.file, item.range().start, &names, false)? {
+        match exports
+            .krate
+            .facts
+            .named(exports.file, item.range().start, &names, false)?
+        {
             Named::Local(file, start) => {
-                let types = exports
-                    .types
-                    .and_then(|t| t.declaration(&Ty::Local(file, start, Vec::new())));
-                let item = types.map(|(_, i)| i).or_else(|| exports.definition(file, start))?;
+                let item = exports.definition(file, start)?;
                 let scope = Scope {
                     exports: Exports { file, ..exports },
                     item,
@@ -585,7 +586,7 @@ impl<'a> Reader<'a> {
         let undecided = |a: Node<'_>| {
             a.kind() == N::Attribute
                 && token(a, "must_use").is_some()
-                && exports.facts.active(exports.file, &a.range()).is_none()
+                && exports.krate.facts.active(exports.file, &a.range()).is_none()
         };
         if mark(item, exports).is_some() {
             return Some(true);

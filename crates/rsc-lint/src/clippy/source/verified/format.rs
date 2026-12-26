@@ -83,7 +83,7 @@ fn value_of(v: Node<'_>) -> Node<'_> {
 /// crate root bind to a dependency macro.
 struct Marks<'m, 'x> {
     macros: &'m [&'m str],
-    local: Vec<&'x str>,
+    local: &'x [&'x str],
     bound: Vec<(String, &'m str)>,
 }
 
@@ -102,7 +102,7 @@ impl<'m, 'x> Marks<'m, 'x> {
                 })
                 .collect::<Vec<_>>()
         };
-        let mut bound: Vec<_> = exports.macro_use().into_iter().flat_map(under).collect();
+        let mut bound: Vec<_> = exports.krate.macro_use.iter().copied().flat_map(under).collect();
         for item in nodes(root, N::Item).filter(|i| word(*i, "use")) {
             for (path, _, name) in crate::check::imports::leaves(item, root.source()) {
                 let full = path
@@ -121,7 +121,7 @@ impl<'m, 'x> Marks<'m, 'x> {
         }
         Self {
             macros,
-            local: exports.format_macros(),
+            local: &exports.krate.marked,
             bound,
         }
     }
@@ -248,7 +248,7 @@ fn arguments(
     borrow: Option<Node<'_>>,
     (minor, mixed): (u32, bool),
     marks: &Marks<'_, '_>,
-    types: &mut Inferred<'_>,
+    exports: Exports<'_>,
     out: &mut Output,
 ) {
     let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
@@ -295,7 +295,7 @@ fn arguments(
         list,
     };
     let mut borrowed = Vec::new();
-    let typed = holder(root, n.range().start).and_then(|f| types.of(f));
+    let typed = holder(root, n.range().start).and_then(|f| exports.typed(f));
     for p in &call.list {
         specs(&call, p, typed, out);
         if !matches!(&*p.format, "" | "?") {
@@ -453,7 +453,6 @@ fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Ou
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool, macros: &[&str], exports: Exports<'_>) {
     let marks = Marks::new(root, macros, exports);
-    let mut types = Inferred::new(exports);
     for f in items(root) {
         // Each shared borrow `&value` by the range of its value. HIR has no parentheses.
         let refs: Vec<_> = f
@@ -467,7 +466,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool, mac
             .collect();
         for n in f.descendants().filter(|n| n.kind() == N::Expression) {
             let borrow = refs.iter().find(|(r, _)| *r == n.range()).map(|(_, p)| *p);
-            arguments(root, n, borrow, (minor, mixed), &marks, &mut types, out);
+            arguments(root, n, borrow, (minor, mixed), &marks, exports, out);
             let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
                 continue;
             };

@@ -4,7 +4,6 @@ use rsc_analysis::{INTEGERS, Ty};
 type Branches<'a> = (Node<'a>, Node<'a>, Option<Node<'a>>);
 
 pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
-    let mut types = Inferred::new(exports);
     for item in items(root) {
         // Each `if` that follows `else`.
         let mut chained = Vec::new();
@@ -45,7 +44,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
                         let nested = chained.contains(&n.range().start);
                         chained.extend(parts.2.map(|next| next.range().start));
                         if let Some(f) = functions.last() {
-                            conditional(span, parts, nested, (*f, &mut types), out);
+                            conditional(span, parts, nested, (*f, exports), out);
                         }
                     }
                 }
@@ -74,9 +73,9 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
                     arithmetic(functions.last().copied().unwrap_or(item), n, out);
                     literal_cast(n, span.clone(), out);
                     if let Some(f) = functions.last() {
-                        infinities(*f, n, span.clone(), &mut types, out);
-                        remainder(*f, n, span.clone(), &mut types, out);
-                        recast(*f, n, span.clone(), &mut types, out);
+                        infinities(*f, n, span.clone(), exports, out);
+                        remainder(*f, n, span.clone(), exports, out);
+                        recast(*f, n, span.clone(), exports, out);
                     }
                     // `contains` is not a const function.
                     if !consts.iter().any(|r| r.contains(&n.range().start))
@@ -131,12 +130,12 @@ fn conditional(
     span: Span,
     (test, yes, no): Branches<'_>,
     nested: bool,
-    (f, types): (Node<'_>, &mut Inferred<'_>),
+    (f, exports): (Node<'_>, Exports<'_>),
     out: &mut Output,
 ) {
     let Some([x, cmp, y]) = binary(bare(test)) else { return };
     let Some(no) = no else {
-        return step(span, [x, cmp, y], yes, nested, (f, types), out);
+        return step(span, [x, cmp, y], yes, nested, (f, exports), out);
     };
     let (big, little) = match src(cmp) {
         ">" | ">=" => (x, y),
@@ -148,8 +147,8 @@ fn conditional(
         op(v, "-").is_some_and(|(l, r)| equal::value(l, a) && equal::value(r, b))
     };
     // Both operands have one type, so a literal has the type of the other one.
-    let mut shared = || {
-        let typed = types.of(f)?;
+    let shared = || {
+        let typed = exports.typed(f)?;
         typed.ty(x).or_else(|| typed.ty(y))
     };
     let (up, down, to) = match (op(yes, "as"), op(no, "as")) {
@@ -260,7 +259,7 @@ fn step(
     [x, cmp, y]: [Node<'_>; 3],
     yes: Node<'_>,
     nested: bool,
-    (f, types): (Node<'_>, &mut Inferred<'_>),
+    (f, exports): (Node<'_>, Exports<'_>),
     out: &mut Output,
 ) {
     let Some(statement) = one(yes) else { return };
@@ -288,7 +287,7 @@ fn step(
             .and_then(|t| t.strip_suffix("::"))
             .is_some_and(|t| INTEGERS.contains(&t))
     };
-    let mut ty = || match types.of(f).and_then(|t| t.ty(target)) {
+    let ty = || match exports.typed(f).and_then(|t| t.ty(target)) {
         Some(Ty::Std(t, _)) if INTEGERS.contains(&t) => Some(t),
         _ => None,
     };
@@ -320,7 +319,7 @@ fn step(
 }
 
 // `(x % c + c) % c`, where `x` is a parameter or a local that states its type.
-fn remainder(f: Node<'_>, n: Node<'_>, span: Span, types: &mut Inferred<'_>, out: &mut Output) {
+fn remainder(f: Node<'_>, n: Node<'_>, span: Span, exports: Exports<'_>, out: &mut Output) {
     let number = |v: Node<'_>| value(v).filter(|v| *v > 0);
     let Some((sum, by)) = op(n, "%") else { return };
     let (Some(by), Some((l, r))) = (number(by), op(sum, "+")) else {
@@ -332,7 +331,7 @@ fn remainder(f: Node<'_>, n: Node<'_>, span: Span, types: &mut Inferred<'_>, out
     if number(other) != Some(by) || number(last) != Some(by) || !identifier(bare(x)) {
         return;
     }
-    let Some(typed) = types.of(f) else { return };
+    let Some(typed) = exports.typed(f) else { return };
     let locals = typed.locals();
     let Some(local) = locals.at(bare(x).range().start).and_then(|i| locals.get(i)) else {
         return;
@@ -446,7 +445,7 @@ fn arithmetic(item: Node<'_>, n: Node<'_>, out: &mut Output) {
 }
 
 // One local that is compared with both infinities. The constants can stand on each side.
-fn infinities(f: Node<'_>, n: Node<'_>, span: Span, types: &mut Inferred<'_>, out: &mut Output) {
+fn infinities(f: Node<'_>, n: Node<'_>, span: Span, exports: Exports<'_>, out: &mut Output) {
     let Some([a, o, b]) = binary(n) else { return };
     let (Some([v, l, lo]), Some([w, r, hi])) = (binary(unwrapped(a)), binary(unwrapped(b))) else {
         return;
@@ -467,7 +466,7 @@ fn infinities(f: Node<'_>, n: Node<'_>, span: Span, types: &mut Inferred<'_>, ou
     if first == second {
         return;
     }
-    let Some(typed) = types.of(f) else { return };
+    let Some(typed) = exports.typed(f) else { return };
     let local = |e| {
         identifier(unwrapped(e))
             .then(|| typed.locals().at(unwrapped(e).range().start))
@@ -640,7 +639,7 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
 }
 
 // The pinned `unnecessary_cast` to the type of the value.
-fn recast(f: Node<'_>, n: Node<'_>, span: Span, types: &mut Inferred<'_>, out: &mut Output) {
+fn recast(f: Node<'_>, n: Node<'_>, span: Span, exports: Exports<'_>, out: &mut Output) {
     let Some([a, o, b]) = binary(n) else { return };
     // The literal form of `unnecessary_cast` owns a numeric literal, also a negated one. A byte literal is not one.
     let numeric = |x: Node<'_>| {
@@ -656,8 +655,8 @@ fn recast(f: Node<'_>, n: Node<'_>, span: Span, types: &mut Inferred<'_>, out: &
     if src(o) != "as" || !INTEGERS.contains(&to) && !matches!(to, "f32" | "f64" | "char" | "bool") || numeric(a) {
         return;
     }
-    let Some(typed) = types
-        .of(f)
+    let Some(typed) = exports
+        .typed(f)
         .filter(|t| matches!(t.ty(a), Some(Ty::Std(own, _)) if own == to))
     else {
         return;

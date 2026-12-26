@@ -53,7 +53,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, minor:
             for n in nodes {
                 if n.kind() == N::Aggregate {
                     constructor(root, n, out);
-                } else if let Some(typed) = &typed {
+                } else if let Some(typed) = typed {
                     super::defaults::unit(n, typed, exports, out);
                 }
             }

@@ -213,7 +213,6 @@ pub(super) fn run(
     let complex = enabled(COMPLEX);
     let simple = enabled(SIMPLE);
     let guards = enabled(NEEDLESS_BOOL);
-    let mut types = Inferred::new(exports);
     let mut priority = Output::default();
     let mut pending: Vec<Report> = Vec::new();
     for item in items(root) {
@@ -230,10 +229,10 @@ pub(super) fn run(
             }
             let holder = around.last().copied();
             if guards {
-                return_guards(n, holder.and_then(|f| types.of(f)), exports, &mut pending);
+                return_guards(n, holder.and_then(|f| exports.typed(f)), exports, &mut pending);
             }
             if let Some(f) = holder {
-                comparisons::check(item, f, n, &mut types, out);
+                comparisons::check(item, f, n, exports, out);
             }
             if n.kind() == N::Statement {
                 statement = Some(n);
@@ -264,7 +263,15 @@ pub(super) fn run(
                 } else if !matches!(place, Place::Else) {
                     repeated(item, n, exports, config, out);
                 }
-                conditional(item, n, parts, place, chains, holder.and_then(|f| types.of(f)), out);
+                conditional(
+                    item,
+                    n,
+                    parts,
+                    place,
+                    chains,
+                    holder.and_then(|f| exports.typed(f)),
+                    out,
+                );
             } else if n.kind() == N::Binary
                 && complex
                 && let Some([a, symbol, b]) = binary(n)

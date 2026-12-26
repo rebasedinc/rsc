@@ -27,7 +27,7 @@ pub fn method_name(call: SyntaxNode<'_>) -> Option<&str> {
     call.method_receiver()?;
     call.child_nodes().next()?.children().find_map(|child| match child {
         Element::Token(Kind::Ident | Kind::RawIdent, range) => {
-            let name = str::from_utf8(call.source().get(range)?).ok()?;
+            let name = call.slice(range)?;
             Some(name.strip_prefix("r#").unwrap_or(name))
         }
         _ => None,

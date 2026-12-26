@@ -270,7 +270,11 @@ fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: 
                     // proptest). A crate with `#![no_std]` takes `core::mem::take`.
                     x if default_value(root, x, ty(item, dest)) && used(item, n) => {
                         // The crate root states `#![no_std]` (alloc-no-stdlib, proptest).
-                        let top = if exports.no_std() == Some(true) { "core" } else { "std" };
+                        let top = if exports.krate.no_std == Some(true) {
+                            "core"
+                        } else {
+                            "std"
+                        };
                         out.add(
                             "clippy::mem_replace_with_default",
                             "replacing a value of type `T` with `T::default()`",
@@ -412,7 +416,6 @@ fn vector(root: Node<'_>, n: Node<'_>, s: Node<'_>, out: &mut Output) {
 
 // An array or a vector whose one element is a range. The author can want the values of the range, or a length.
 fn ranges(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
-    let mut types = Inferred::new(exports);
     for n in root.descendants() {
         let text = src(n);
         let array = n.kind() == N::Aggregate && text.starts_with('[');
@@ -450,7 +453,11 @@ fn ranges(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
         };
         // Only a range of integers or characters has values to collect.
         let above = ancestors(root, n);
-        let typed = above.iter().rev().find(|a| function(**a)).and_then(|f| types.of(*f));
+        let typed = above
+            .iter()
+            .rev()
+            .find(|a| function(**a))
+            .and_then(|f| exports.typed(*f));
         let sides = [start, end].map(|side| step(side, typed));
         if sides.iter().all(Option::is_none) {
             continue;
@@ -466,10 +473,10 @@ fn ranges(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
             .find(|t| !t.is_empty())
             .unwrap_or_else(|| if alone { "i32" } else { "_" }.to_owned());
         let mut choices = Vec::new();
-        if exports.no_std() != Some(true) {
+        if exports.krate.no_std != Some(true) {
             let (a, b) = (src(start), src(end));
             // The ranges of this feature are no iterators.
-            let text = if exports.facts.feature("new_range") {
+            let text = if exports.krate.facts.feature("new_range") {
                 format!("std::vec::Vec::<{element_type}>::from_iter({a}{operator}{b})")
             } else {
                 format!("({a}{operator}{b}).collect::<std::vec::Vec<{element_type}>>()")

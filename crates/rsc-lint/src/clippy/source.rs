@@ -308,10 +308,8 @@ impl SourceChecks {
         self
     }
 
-    /// Read the module facts of the file. The pinned `single_component_path_imports` skips each module below a `mod`
-    /// item written `pub`.
-    #[must_use]
-    pub fn exports(mut self, exports: verified::Exports<'_>) -> Self {
+    // The pinned `single_component_path_imports` skips each module below a `mod` item written `pub`.
+    fn exports(mut self, exports: verified::Exports<'_>) -> Self {
         self.items.public = exports.public_module();
         self
     }

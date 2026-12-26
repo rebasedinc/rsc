@@ -2,7 +2,7 @@
 //! [`types::Limits`] on each module file, and rustc `unreachable_pub`, with the levels of the package, the crate and each
 //! file.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use super::{minimum::Scopes, *};
 use crate::{
@@ -163,6 +163,7 @@ pub fn check_crate<'f>(
     };
     let above: Vec<Vec<_>> = (0..policies.len()).map(read).collect();
     let types = rsc_analysis::Types::new(facts, code, store);
+    let krate = Krate::new(facts, &types);
     let limits = types::Limits {
         avoid_breaking_exported_api: config
             .boolean("avoid-breaking-exported-api")
@@ -202,8 +203,9 @@ pub fn check_crate<'f>(
             policy,
         };
         let exports = Exports {
+            krate: &krate,
+            file,
             levels: Some(levels),
-            ..Exports::new(facts, file).with_types(&types)
         };
         // A rule can be on in part of the file when the file names it or one of its groups.
         let text = src(root);
@@ -341,8 +343,7 @@ pub fn check_crate<'f>(
                 if let Some(m) = group.minor() {
                     *m = minor;
                 }
-                // The only error is invalid UTF-8, a syntax error that stopped the file above.
-                for report in compare(root, group, enabled, Some(exports), config).unwrap_or_default() {
+                for report in compare(root, group, enabled, exports, config) {
                     let hit = report.finding;
                     // An included report refers to other source.
                     if !report.included && (runs.len() == 1 || counts(minor, &hit)) {
@@ -405,7 +406,7 @@ pub fn check_crate<'f>(
             {
                 for hit in found {
                     // `core` has the trait `Error` from this version.
-                    let error = hit.rule == "clippy::result_unit_err" && exports.no_std() != Some(false);
+                    let error = hit.rule == "clippy::result_unit_err" && exports.krate.no_std != Some(false);
                     emit(hit.site, if error { 81 } else { 0 }, None, hit);
                 }
             }

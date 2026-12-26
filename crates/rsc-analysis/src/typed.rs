@@ -304,7 +304,7 @@ impl<'a> Types<'a> {
             .filter(|a| a.kind() == N::Attribute && text(*a).starts_with("#[derive("));
         lists.find_map(|a| {
             let list = child(a, N::TokenTree)?;
-            let word = |r: &Range<usize>| list.source().get(r.clone()).and_then(|w| str::from_utf8(w).ok());
+            let word = |r: &Range<usize>| list.slice(r.clone());
             let tokens: Vec<_> = list
                 .tokens()
                 .filter(|(kind, _)| !matches!(kind, Token::Whitespace))
@@ -995,9 +995,7 @@ impl<'a> Typed<'a> {
     pub fn parameter(&self, path: SyntaxNode<'_>) -> bool {
         let lists = self.owner.into_iter().chain([self.function]);
         lists.filter_map(|item| child(item, N::Generics)).any(|list| {
-            let words = list
-                .tokens()
-                .filter_map(|(_, r)| str::from_utf8(list.source().get(r)?).ok());
+            let words = list.tokens().filter_map(|(_, r)| list.slice(r));
             let words: Vec<_> = words.filter(|w| !w.trim().is_empty()).collect();
             words.windows(2).any(|pair| *pair == ["const", text(path)])
         })

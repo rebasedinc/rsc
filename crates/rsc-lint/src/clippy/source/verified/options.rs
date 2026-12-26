@@ -8,7 +8,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
         .map(|n| n.range())
         .collect();
     unwraps::run(root, exports, out);
-    let mut types = Inferred::new(exports);
     for f in functions(root) {
         let Some(b) = child(f, N::Block) else { continue };
         // Clippy keeps the signature of an exported function and of a method that a trait declares.
@@ -103,7 +102,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                     )
                     .replace(MACHINE, format!("{k}.unwrap()"));
                 }
-                if_let_else(root, f, n, &chained, &mut types, out);
+                if_let_else(root, f, n, &chained, exports, out);
                 if let Some((c, body, other)) = branches(n) {
                     if c.kind() == N::Let
                         && let Some(p) = child(c, N::Pattern)
@@ -215,7 +214,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                 .replace(MACHINE, format!("{k}.as_slice()"));
             }
             if returned.contains(&n.range()) {
-                rewrapped(f, n, &mut types, out);
+                rewrapped(f, n, exports, out);
             }
             if s.ends_with('?') {
                 out.add("clippy::question_mark_used", "the `?` operator was used", n.range());
@@ -236,7 +235,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
 }
 
 // The pinned `needless_question_mark`: `Some(x?)` or `Ok(x?)` where `x` has the type of the whole value.
-fn rewrapped(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) {
+fn rewrapped(f: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
     let (Some(path), Some(tried), None) = (first(n), arg(n), n.child_nodes().nth(2)) else {
         return;
     };
@@ -246,7 +245,7 @@ fn rewrapped(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Outpu
     }
     let own = holder(f, n.range().start).unwrap_or(f);
     // The driver gives no finding when a macro gives the value.
-    let (Some(value), Some(typed)) = (first(tried).filter(|v| !word(*v, "!")), types.of(own)) else {
+    let (Some(value), Some(typed)) = (first(tried).filter(|v| !word(*v, "!")), exports.typed(own)) else {
         return;
     };
     let name = match typed.variant(path) {
@@ -534,7 +533,7 @@ fn if_let_else<'a>(
     f: Node<'a>,
     n: Node<'a>,
     chained: &[usize],
-    types: &mut Inferred<'_>,
+    exports: Exports<'_>,
     out: &mut Output,
 ) {
     let kids: Vec<_> = n.child_nodes().collect();
@@ -619,7 +618,7 @@ fn if_let_else<'a>(
     }
     let called = receiver.range() != place.range();
     // A branch that binds a name can also use the outer local of that name, as `let s = s;` does.
-    let typed = types.of(owner);
+    let typed = exports.typed(owner);
     let outer = |body: Node<'_>, key: &str| {
         typed.map(rsc_analysis::Typed::locals).is_some_and(|locals| {
             locals.within(body.range()).any(|(name, index)| {

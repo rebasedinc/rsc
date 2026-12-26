@@ -6,9 +6,8 @@ use rsc_resolve::{Named, Visibility};
 /// fields in the next statements. The type must be a struct of the crate whose fields this code can name. A struct with
 /// a `Drop` implementation counts only when each field is `Copy`.
 pub(super) fn check(f: Node<'_>, typed: &Typed<'_>, exports: Exports<'_>, out: &mut Output) {
-    let (Some(body), Some(types)) = (child(f, N::Block), exports.types) else {
-        return;
-    };
+    let Some(body) = child(f, N::Block) else { return };
+    let types = exports.krate.types;
     for block in body
         .descendants_pruned(|k| k == N::Item)
         .filter(|n| n.kind() == N::Block)
@@ -17,7 +16,7 @@ pub(super) fn check(f: Node<'_>, typed: &Typed<'_>, exports: Exports<'_>, out: &
             .child_nodes()
             .filter(|s| {
                 matches!(s.kind(), N::Statement | N::Item)
-                    && exports.facts.active(exports.file, &s.range()) != Some(false)
+                    && exports.krate.facts.active(exports.file, &s.range()) != Some(false)
             })
             .collect();
         for (i, s) in all.iter().enumerate() {
@@ -53,10 +52,10 @@ pub(super) fn check(f: Node<'_>, typed: &Typed<'_>, exports: Exports<'_>, out: &
             };
             let own = exports.item(f).map(|i| i.module);
             let reachable = fields(item).all(|field| {
-                exports.facts.item(file, field).is_some_and(|i| match i.nominal {
+                exports.krate.facts.item(file, field).is_some_and(|i| match i.nominal {
                     Visibility::Public => true,
                     Visibility::Restricted(module) => {
-                        std::iter::successors(own, |m| exports.facts.parent(*m)).any(|m| m == module)
+                        std::iter::successors(own, |m| exports.krate.facts.parent(*m)).any(|m| m == module)
                     }
                 })
             });
@@ -87,9 +86,10 @@ fn assignment<'a>(s: Node<'a>, key: &str) -> Option<(Node<'a>, Node<'a>)> {
 /// the crate or of `PhantomData`, where the function is the one of `Default`. An alias of the type, the form
 /// `<S as Default>::default()`, a `_` in the type and a `#[non_exhaustive]` struct keep the call.
 pub(super) fn unit(n: Node<'_>, typed: &Typed<'_>, exports: Exports<'_>, out: &mut Output) {
-    let (Some(path), Some(types)) = (one(n).filter(|p| p.kind() == N::Path), exports.types) else {
+    let Some(path) = one(n).filter(|p| p.kind() == N::Path) else {
         return;
     };
+    let types = exports.krate.types;
     let mut names = words(path);
     if n.kind() != N::Postfix || !src(n).ends_with(')') || names.pop() != Some("default") || token(path, "_").is_some()
     {

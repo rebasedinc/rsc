@@ -50,7 +50,7 @@ fn only(f: Node<'_>) -> Option<Node<'_>> {
 /// The pinned `len_without_is_empty` for an inherent implementation: an exported `len` that takes only `self` and gives
 /// an integer, where the type has no exported `is_empty` with the same receiver and a `bool`.
 pub(super) fn implementation(i: Node<'_>, exports: Exports<'_>, out: &mut Output) {
-    let Some(types) = exports.types else { return };
+    let types = exports.krate.types;
     for m in items(i).filter(|m| function(*m) && name(*m) == Some("len") && open(*m, exports).is_some()) {
         let (Some(receiver), Some(_)) = (only(m).and_then(SelfKind::of), child(m, N::Type)) else {
             continue;
@@ -76,7 +76,7 @@ pub(super) fn implementation(i: Node<'_>, exports: Exports<'_>, out: &mut Output
         let found = types
             .associated(&own, "is_empty")
             .into_iter()
-            .find(|(f, e)| exports.facts.item(*f, *e).is_some());
+            .find(|(f, e)| exports.krate.facts.item(*f, *e).is_some());
         let message = match found {
             None => format!("{head}, but no `is_empty` method"),
             Some((file, e)) => {
@@ -116,14 +116,14 @@ fn expected(e: Node<'_>, view: Exports<'_>, len: SelfKind, length: Length) -> Op
 // The item of the crate that a path in item `at` names, with the index of its file.
 fn named<'a>(path: Node<'_>, at: Node<'_>, exports: Exports<'a>) -> Option<(usize, Node<'a>)> {
     match lookup(path, at, exports)? {
-        Named::Local(file, start) => exports.types?.declaration(&Ty::Local(file, start, Vec::new())),
+        Named::Local(file, start) => exports.krate.types.declaration(&Ty::Local(file, start, Vec::new())),
         _ => None,
     }
 }
 
 fn lookup(path: Node<'_>, at: Node<'_>, exports: Exports<'_>) -> Option<Named> {
     let names: Vec<&str> = src(path).split('<').next()?.split("::").map(str::trim).collect();
-    exports.facts.named(exports.file, at.range().start, &names, false)
+    exports.krate.facts.named(exports.file, at.range().start, &names, false)
 }
 
 /// The pinned form of the rule for an exported trait: a `len` that takes only `self`, and no `is_empty` with one

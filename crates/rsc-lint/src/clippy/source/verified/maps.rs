@@ -864,9 +864,10 @@ fn parted(view: &Body<'_, '_>, at: usize, name: &str) -> bool {
         // A type with a destructor keeps its parts.
         Ty::Param(_) | Ty::Std("Box" | "Rc" | "Arc" | "Vec", _) => false,
         Ty::Std(_, args) => !args.iter().all(|a| view.typed.copy(a)),
-        Ty::Local(..) => view.exports.types.is_none_or(|types| {
+        Ty::Local(..) => {
+            let types = view.exports.krate.types;
             !types.implements(&ty, "ops::Drop") && types.fields(&ty).iter().any(|f| !view.typed.copy(f))
-        }),
+        }
         _ => true,
     }
 }

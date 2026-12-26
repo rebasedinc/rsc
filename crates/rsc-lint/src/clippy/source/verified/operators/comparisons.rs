@@ -22,7 +22,7 @@ pub(super) fn asserted(body: &Body<'_, '_>, n: Node<'_>, out: &mut Output) {
     let (Some(a), Some(b)) = (args.next(), args.next()) else {
         return;
     };
-    if body.exports.types.is_some_and(|types| types.defines_macro(name)) {
+    if body.exports.krate.types.defines_macro(name) {
         return;
     }
     if equal::typed(body, a, b) {
@@ -184,9 +184,8 @@ pub(super) fn borrowed<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Out
             .map(|(_, v)| v)
     };
     let targets = sides.map(target);
-    let (Some(path), Some(types)) = (operation(o.sign), body.exports.types) else {
-        return;
-    };
+    let Some(path) = operation(o.sign) else { return };
+    let types = body.exports.krate.types;
     if targets.iter().all(Option::is_none) || sides.iter().any(literal) {
         return;
     }
@@ -261,10 +260,7 @@ fn library<'a>(body: &Body<'_, 'a>, path: Node<'a>) -> bool {
     let name = leaf(path).unwrap_or_default();
     match body.typed.qualifier(path) {
         Ty::Std(owner, _) => !(owner == "str" && name == "from_str"),
-        ty @ Ty::Local(..) => body
-            .exports
-            .types
-            .is_some_and(|types| types.associated(&ty, name).is_empty()),
+        ty @ Ty::Local(..) => body.exports.krate.types.associated(&ty, name).is_empty(),
         _ => false,
     }
 }

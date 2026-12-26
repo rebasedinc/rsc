@@ -4,7 +4,6 @@ use super::copies::Copies;
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
-    let mut types = Inferred::new(exports);
     // A method and a function of an inline module have loops too.
     for f in functions(root) {
         let Some(block) = child(f, N::Block) else { continue };
@@ -13,7 +12,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             if word(n, "for") {
                 // The innermost function item that holds the loop gives its types.
                 let own = holder(f, n.range().start).unwrap_or(f);
-                let typed = types.of(own);
+                let typed = exports.typed(own);
                 if let (Some(p), Some(v)) = (first(n), arg(n)) {
                     for_loop(f, n, (p, v), body, typed, out);
                 }
@@ -25,7 +24,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 }
             } else if word(n, "while") {
                 if let Some(test) = first(n).and_then(one) {
-                    let typed = types.of(holder(f, n.range().start).unwrap_or(f));
+                    let typed = exports.typed(holder(f, n.range().start).unwrap_or(f));
                     while_loop((f, n), test, body, typed, out);
                 }
             } else if word(n, "loop") {

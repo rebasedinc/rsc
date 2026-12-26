@@ -20,7 +20,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
         {
             let mut chained = Vec::new();
             for n in body.descendants_pruned(|k| k == N::Item) {
-                if let Some((minor, text)) = retained(n, &typed) {
+                if let Some((minor, text)) = retained(n, typed) {
                     out.add(
                         "clippy::manual_retain",
                         "this expression can be written more simply using `.retain()`",
@@ -32,7 +32,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
                 match branches(n) {
                     Some((test, block, None)) => {
                         let alone = !chained.contains(&n.range().start);
-                        removal(n, test, block, alone, &typed, exports, out);
+                        removal(n, test, block, alone, typed, exports, out);
                     }
                     Some((_, _, Some(next))) => chained.push(next.range().start),
                     None => {}
@@ -243,7 +243,7 @@ fn removal(
         && typed
             .ty(collection)
             .is_some_and(|t| matches!(t.peeled(), Ty::Std(name, _) if *name == owner))
-        && (owner != "BinaryHeap" || exports.facts.feature("binary_heap_pop_if"))
+        && (owner != "BinaryHeap" || exports.krate.facts.feature("binary_heap_pop_if"))
     {
         let report = out
             .add(

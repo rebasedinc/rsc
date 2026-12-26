@@ -9,12 +9,12 @@ use text::Text;
 const EMPTY: &str = "clippy::comparison_to_empty";
 
 /// Check one node of `item` in the function `f` that holds it.
-pub(super) fn check(item: Node<'_>, f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) {
+pub(super) fn check(item: Node<'_>, f: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
     match n.kind() {
         N::Binary => {
             let Some([a, o, b]) = binary(n) else { return };
             if matches!(src(o), "==" | "!=" | "<" | ">" | "<=" | ">=")
-                && let Some(typed) = types.of(f)
+                && let Some(typed) = exports.typed(f)
             {
                 lengths(f, n, [a, o, b], typed, out);
                 truths(item, n, [a, o, b], typed, out);
@@ -26,7 +26,7 @@ pub(super) fn check(item: Node<'_>, f: Node<'_>, n: Node<'_>, types: &mut Inferr
                 && let Some(value) = n.child_nodes().last()
                 && !word(pattern, "&")
                 && (nothing(pattern) || one(pattern).is_some_and(nothing))
-                && let Some(typed) = types.of(f)
+                && let Some(typed) = exports.typed(f)
             {
                 let message = "comparison to empty slice using `if let`";
                 empty(typed, n.range(), value, message, Some(""), out);
@@ -39,7 +39,7 @@ pub(super) fn check(item: Node<'_>, f: Node<'_>, n: Node<'_>, types: &mut Inferr
                 _ => return,
             };
             if let Some(value) = n.method_receiver()
-                && let Some(typed) = types.of(f)
+                && let Some(typed) = exports.typed(f)
                 && arg(n).is_some_and(|other| nothing(bare(dereferenced(typed, other))))
                 && typed.ty(value).is_some_and(|ty| !matches!(ty.peeled(), Ty::Local(..)))
             {

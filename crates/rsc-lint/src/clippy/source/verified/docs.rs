@@ -29,7 +29,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         let inner = body.into_iter().flat_map(|b| b.child_nodes());
         // A `cfg_attr` whose condition is false gives no docs.
         let off = |a: Node<'_>| {
-            token(a, "cfg_attr").is_some() && exports.facts.active(exports.file, &a.range()) == Some(false)
+            token(a, "cfg_attr").is_some() && exports.krate.facts.active(exports.file, &a.range()) == Some(false)
         };
         let attrs: Vec<_> = item
             .child_nodes()
@@ -321,7 +321,7 @@ fn blank(attrs: &[Node<'_>]) -> Option<Span> {
 
 /// Whether the other part of a module has docs: the file of a `mod m;` item, or the item of a file.
 fn elsewhere(item: Node<'_>, exports: Exports<'_>) -> bool {
-    let facts = exports.facts;
+    let facts = exports.krate.facts;
     let documented = |n: Node<'_>| {
         n.child_nodes()
             .any(|a| a.kind() == N::Attribute && (!src(a).starts_with('#') || token(a, "doc").is_some()))

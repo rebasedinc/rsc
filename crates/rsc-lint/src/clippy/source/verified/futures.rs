@@ -11,7 +11,6 @@ pub(super) fn run(
     exports: Exports<'_>,
 ) {
     let mut late = Output::default();
-    let mut types = Inferred::new(exports);
     // A method and a function of an inline module have bodies too.
     for (i, top) in units(root) {
         if word(i, "impl")
@@ -144,7 +143,7 @@ pub(super) fn run(
         for n in b.descendants() {
             if let Some((p, v)) = binding(n) {
                 if src(p) == "_" {
-                    let known = |f| types.of(f).map(|t| future(v, t));
+                    let known = |f| exports.typed(f).map(|t| future(v, t));
                     // A stated type shows that the author knows what the statement drops.
                     if child(n, N::Type).is_none() && holder(i, n.range().start).and_then(known) == Some(true) {
                         out.add(
@@ -198,7 +197,7 @@ pub(super) fn run(
             if n.kind() == N::Expression
                 && word(n, "async")
                 && let Some(f) = holder(i, n.range().start)
-                && let Some(typed) = types.of(f)
+                && let Some(typed) = exports.typed(f)
             {
                 awaits(n, f, typed, out);
                 yields(n, typed, out);
