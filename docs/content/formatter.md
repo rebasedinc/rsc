@@ -67,7 +67,7 @@ Each edit holds bytes of the source, and the bytes of the layout that take their
 - An edit covers complete items, statements, fields and match arms. So it can start in front of the selection and end behind it.
 - Each edit keeps the program and its comments without the other edits. For example, imports that change places are one edit.
 - The edits for the range of the complete source give the complete layout.
-- A place can depend on code outside the selection, such as the column of a comment behind a statement. Then a later format of the file changes the row again: 16 of 134,292 selections in published files.
+- A place can depend on code outside the selection, such as the column of a comment behind a statement. Then a later format of the file changes the row again: 28 of 134,304 selections in published files.
 
 ## Settings
 
