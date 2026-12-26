@@ -155,6 +155,7 @@ impl<'a> Engine<'a> {
     fn expr_kind(&mut self, id: Id, shape: Shape, statement: bool) -> R {
         let n = self.ast.get(id);
         match n.kind {
+            K::Deep => self.too_deep(),
             K::Lit => self.lit(id, shape),
             K::Path => self.path(id, shape, true),
             K::Unary => {

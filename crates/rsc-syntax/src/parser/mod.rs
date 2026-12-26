@@ -16,7 +16,8 @@ use crate::{
 
 // Start flattening common nesting patterns before the native stack reaches its limit.
 const FLATTEN_DEPTH: usize = 24;
-const DEPTH_LIMIT: usize = 64;
+// A restart point of the editor keeps the depth in one byte. Each level needs at most 1 KiB in an optimized build.
+const DEPTH_LIMIT: usize = 255;
 const GROUP_LIMIT: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

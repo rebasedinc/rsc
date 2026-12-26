@@ -21,7 +21,7 @@ For `sr fmt`, check the [supported settings](#settings) and [differences from ru
 | --- | --- |
 | `layout.text` is `Cow::Borrowed(_)` | Skip the write. The file already has the requested layout. |
 | `layout.text` is `Cow::Owned(bytes)` | Use the complete replacement. Formatting it again gives the same bytes. |
-| `layout.kept` has a reason | Warn. The formatter has a defect at this source row, so the item with the row [keeps its source](#an-item-without-a-correct-layout). |
+| `layout.kept` has a reason | Warn. The formatter has no correct layout for this source row, so the item with the row [keeps its source](#an-item-without-a-correct-layout). |
 | `Err(FormatError::Syntax(error))` | Keep the file. Report the first diagnostic that rejects the parse. |
 | `Err(FormatError::Unqualified(range))` | Keep the file. Report the original byte range without a qualified layout. |
 | `Err(FormatError::Changed(range))` | Keep the file. The layout would change the program at this source row, and no item can keep its source instead. |
@@ -29,17 +29,17 @@ For `sr fmt`, check the [supported settings](#settings) and [differences from ru
 The formatter preserves [syntax](#tree-comparison), comments, macro tokens and script frontmatter.
 It parses each changed layout and compares it with the source before it returns the text.
 An item or statement without a layout keeps its source. Other items can still change.
-A file with more than 255 nested expressions or types returns `Unqualified` for all its bytes. Rustfmt aborts with a stack overflow at 3,200 nested calls.
 
 ### An item without a correct layout
 
-A defect of the formatter affects one item, not the file. The function, method or other item with the defect keeps its source. The rest of the file gets its layout.
+A defect or a limit of the formatter affects one item, not the file. The function, method or other item keeps its source. The rest of the file gets its layout.
 Adjacent imports keep their source together. `layout.kept` holds the reason and the source row.
 
 | Reason | Meaning |
 | --- | --- |
 | `Changed(range)` | The layout would change the program. No published file of the [qualification](#qualification) has this reason. |
 | `Unqualified(range)` | The layout still changes in the last of eight passes. It needs unusual settings: 8 of 476,040 files with random settings do this, each with `hard_tabs` or 8 columns per indentation. |
+| `Unqualified(range)` | The item has more than 255 nested expressions or types, or it needs too many layouts. For example, 29 nested `async move` blocks do in style 2021. |
 
 A comment between two items belongs to no item. A defect there returns `Err`, and so does a file with too many defects.
 

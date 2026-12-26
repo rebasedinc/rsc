@@ -616,30 +616,47 @@ fn long_lists_need_no_deep_stack() {
     }
 }
 
-/// Parts that nest deeper than the stack permits return a reason to keep the source. An abort would lose the other files.
+/// An item keeps its source when it nests deeper than the stack permits, or when it needs too many layouts. Its reason
+/// names the row, and the other items get their layout. One generated function made the formatter refuse its file.
 #[test]
-fn deep_nesting_keeps_the_source() {
-    fn is_kept(open: &str, close: &str, levels: usize) -> bool {
-        let [open, close] = [open, close].map(|s| s.repeat(levels));
-        let source = format!("fn f() {{\n    {open}1{close}\n}}\n");
+fn a_deep_item_keeps_only_its_own_source() {
+    fn layout_of(open: &str, close: &str, levels: usize) -> (bool, bool) {
+        let deep = format!("fn  deep() {{ {}x{} }}", open.repeat(levels), close.repeat(levels));
+        let source = format!("mod m {{\nfn  a() {{}}\n{deep}\nfn  b() {{}}\n}}\n");
+        let kept = format!("mod m {{\n    fn a() {{}}\n    {deep}\n    fn b() {{}}\n}}\n");
         let tree = parse(source.as_bytes(), Edition::E2021);
-        assert!(tree.diagnostics().is_empty());
-        let [older, newer] = STYLES.map(|style| match format(tree.clone(), Options::new(style)) {
-            Err(FormatError::Unqualified(range)) => range == (0..source.len()),
-            _ => false,
+        let [older, newer] = STYLES.map(|style| {
+            let layout = format(tree.clone(), Options::new(style)).expect("a layout");
+            let row = source.find("fn  deep").expect("a function");
+            match &layout.kept[..] {
+                [] => {}
+                [FormatError::Unqualified(range)] => assert_eq!(*range, row..row + deep.len(), "{open}"),
+                kept => panic!("{open}: {kept:?}"),
+            }
+            assert_eq!(layout.kept.is_empty(), *layout.text != *kept.as_bytes(), "{open}");
+            layout.kept.is_empty()
         });
-        assert_eq!(older, newer);
-        older
+        (older, newer)
     }
     let work = || {
-        assert!(!is_kept("(", ")", 200) && is_kept("(", ")", 4000));
-        assert!(!is_kept("f(", ")", 200) && is_kept("f(", ")", 4000));
-        // Each level holds a list that is too short for a loop.
-        assert!(is_kept(
-            "(",
-            " + a - b + a - b + a - b + a - b + a - b + a - b + a - b)",
-            60
-        ));
+        for (open, close, levels) in [
+            ("(", ")", 200),
+            ("f(", ")", 200),
+            ("m!(", ")", 100),
+            ("m! { a => ", "}", 200),
+            ("'a: loop { ", " }", 60),
+        ] {
+            assert_eq!(layout_of(open, close, levels), (true, true), "{open}");
+        }
+        for (open, close, levels) in [
+            ("(", ")", 4000),
+            ("f(", ")", 4000),
+            ("a + (b * ", ")", 40),
+            // Each level holds a list that is too short for a loop.
+            ("(", " + a - b + a - b + a - b + a - b + a - b + a - b + a - b)", 60),
+        ] {
+            assert_eq!(layout_of(open, close, levels), (false, false), "{open}");
+        }
     };
     // The frames of a build without optimization are four times as large.
     let stack = if cfg!(debug_assertions) { 8 << 20 } else { 2 << 20 };

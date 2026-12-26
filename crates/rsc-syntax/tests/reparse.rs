@@ -128,8 +128,8 @@ fn a_nested_edit_cannot_reset_the_depth_budget() {
     let original = b"fn f() { m!([x]); } fn next() {}";
     let changed = format!(
         "fn f() {{ m!([{}x{}]); }} fn next() {{}}",
-        "(".repeat(60),
-        ")".repeat(60)
+        "(".repeat(251),
+        ")".repeat(251)
     );
     let first = ParseRevision::new(original, Edition::E2024);
     let next = first.update(changed.as_bytes());

@@ -1,7 +1,7 @@
 //! The layout that is its own layout. An item without one keeps its source.
 
 use crate::{edits, guard};
-use alloc::vec::Vec;
+use alloc::{collections::BTreeSet, vec::Vec};
 use core::ops::Range;
 use rsc_syntax::ast::Ast;
 use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode, SyntaxTree, lex, parse};
@@ -18,6 +18,8 @@ const MOST_PASSES: usize = 64;
 pub(crate) enum Stop {
     /// A pass has no layout for the source.
     Source,
+    /// The item of this row nests too deep, or it needs too many layouts.
+    Over(usize),
     /// The layout of this row still changes in the last pass.
     Unstable(usize),
     /// The layout does not hold the program of this row.
@@ -25,41 +27,47 @@ pub(crate) enum Stop {
 }
 
 /// The layout that `pass` leaves unchanged and that holds the program of its source. An item without such a layout keeps
-/// its source, and its reason comes back. `pass` has nothing for a source without a layout. With a text, it gives what the
-/// layout of an item takes from the other items.
+/// its source, and its reason comes back. `pass` has nothing for a source without a layout. With a text, it gives the start
+/// of each item that is [`Stop::Over`], and what the layout of an item takes from the other items.
 pub(crate) fn stable<F: PartialEq>(
     tree: SyntaxTree<'_>,
-    pass: impl Fn(Ast<'_>) -> Option<(Vec<u8>, F)>,
+    pass: impl Fn(Ast<'_>) -> Option<(Vec<u8>, BTreeSet<u32>, F)>,
 ) -> Result<(Vec<u8>, Vec<Stop>), Stop> {
     let (source, edition) = (tree.source(), tree.edition());
-    let (ast, neighbors) = (Ast::new(&tree), edits::neighbors(tree.root()));
+    let (ast, neighbors) = (Ast::partial(&tree), edits::neighbors(tree.root()));
     // A check of a formatted source needs the tree no more.
     drop(tree);
-    let (mut out, facts) = ast.and_then(&pass).ok_or(Stop::Source)?;
+    let (mut out, over, facts) = pass(ast).ok_or(Stop::Source)?;
+    let over = over
+        .into_iter()
+        .map(|at| (at as usize, Stop::Over(row(source, at as usize))));
     if out == source {
-        return Ok((out, Vec::new()));
+        return Ok((out, over.map(|(_, stop)| stop).collect()));
     }
     // An unchanged item keeps its layout, so the checks need only the changed ones. The others follow after a defect.
     let ([old, new], _) = edits::parts(source, &out, &neighbors);
     let (old, new) = (parse(&old, edition), parse(&new, edition));
-    let is_layout = |(next, same): (Vec<u8>, F)| next == new.source() && same == facts;
+    let is_layout = |(next, _, same): (Vec<u8>, _, F)| next == new.source() && same == facts;
     if !new.diagnostics().iter().any(|d| d.rejects_parse())
-        && Ast::new(&new).and_then(&pass).is_some_and(is_layout)
+        && pass(Ast::partial(&new)).is_some_and(is_layout)
         && guard::difference(&old, &new).is_none()
     {
-        return Ok((out, Vec::new()));
+        return Ok((out, over.map(|(_, stop)| stop).collect()));
     }
     let tree = &parse(source, edition);
+    let all = items(tree);
     let mut kept = Kept {
         tree,
-        items: Vec::new(),
+        items: over
+            .filter_map(|(at, stop)| Some((innermost(&all, at)?, stop)))
+            .collect(),
     };
     let mut more = MORE_PASSES;
     for _ in 0..MOST_PASSES {
         let again = parse(&out, edition);
         let is_rust = !again.diagnostics().iter().any(|d| d.rejects_parse());
         let next = if is_rust {
-            kept.put(Ast::new(&again).and_then(&pass).ok_or(Stop::Source)?.0)
+            kept.put(pass(Ast::partial(&again)).ok_or(Stop::Source)?.0)
         } else {
             out.clone()
         };
@@ -71,7 +79,7 @@ pub(crate) fn stable<F: PartialEq>(
         if next != out {
             kept.unstable(&out, &next)?;
         } else if let Some(at) = guard::difference(tree, &again) {
-            let item = innermost(&items(tree), at.start);
+            let item = innermost(&all, at.start);
             kept.add(item, Stop::Changed(row(source, at.start)))?;
         } else if is_rust {
             return Ok((out, kept.items.into_iter().map(|(_, stop)| stop).collect()));
@@ -201,6 +209,7 @@ fn movable<'a>(item: SyntaxNode<'_>, source: &'a [u8]) -> Option<&'a [u8]> {
 mod tests {
     use super::{Stop, stable};
     use alloc::borrow::ToOwned;
+    use alloc::collections::BTreeSet;
     use alloc::string::String;
     use alloc::vec::Vec;
     use rsc_syntax::{Edition, parse};
@@ -213,7 +222,7 @@ mod tests {
             for (from, to) in [("fn  ", "fn ")].iter().chain(defects) {
                 text = text.replace(from, to);
             }
-            Some((text.into_bytes(), ()))
+            Some((text.into_bytes(), BTreeSet::new(), ()))
         })?;
         Ok((String::from_utf8(text).expect("UTF-8"), kept))
     }

@@ -262,11 +262,14 @@ impl<'a> Engine<'a> {
         self.combine(rows, t, end, self.ast.get(id).lo, shape, false)
     }
 
-    /// `visit_item` and `visit_assoc_item`.
+    /// `visit_item` and `visit_assoc_item`. An item that uses all its layouts keeps its source.
     pub(crate) fn visit_item(&mut self, out: &mut Vec<u8>, last: &mut u32, id: Id, indent: Indent, member: bool) {
         if self.steps == 0 {
             return;
         }
+        let (outer, front) = (self.steps, (out.len(), *last));
+        let most = self.steps_of(id).min(outer);
+        self.steps = most;
         let mark = self.mark(id);
         let names = (self.skip_macros.len(), self.skip_attrs.len());
         if !member {
@@ -280,6 +283,17 @@ impl<'a> Engine<'a> {
         self.skip_macros.truncate(names.0);
         self.skip_attrs.truncate(names.1);
         self.release(mark);
+        let is_over = self.steps == 0;
+        self.steps = outer - (most - self.steps);
+        if is_over && self.steps > 0 {
+            let n = self.ast.get(id);
+            out.truncate(front.0);
+            *last = front.1;
+            self.push_rewrite(out, last, self.ast.lo(id), n.hi, None, indent);
+            self.over.retain(|at| !(n.lo..n.hi).contains(at));
+            self.over.insert(n.lo);
+            self.lost = true;
+        }
     }
 
     fn visit_item_here(&mut self, out: &mut Vec<u8>, last: &mut u32, id: Id, indent: Indent, member: bool) {

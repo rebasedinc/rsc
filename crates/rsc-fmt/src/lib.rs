@@ -379,8 +379,8 @@ impl TabSpaces {
 pub struct Layout<'a> {
     /// The complete text. An unchanged file borrows its original bytes.
     pub text: Cow<'a, [u8]>,
-    /// The reason for each item that keeps its source, in the order of the items. Only a defect of the formatter gives one.
-    /// Its range is the row without a layout.
+    /// The reason for each item that keeps its source, in the order of the items. Only a defect or a limit of the
+    /// formatter gives one. Its range is the row without a layout.
     pub kept: Vec<FormatError>,
 }
 
@@ -390,7 +390,8 @@ pub enum FormatError {
     /// The input tree contains a syntax error. Its range refers to the original bytes.
     Syntax(ParseDiagnostic),
     /// The formatter lacks a qualified layout for this source range. It is one row when the layout of that row changes in
-    /// each pass, and the complete source otherwise.
+    /// each pass, or when the item of that row nests too deep or needs too many layouts. It is the complete source
+    /// otherwise.
     Unqualified(Range<usize>),
     /// The layout would change the program, the input of a macro or a comment. The range is the first such source row.
     Changed(Range<usize>),
@@ -408,8 +409,8 @@ const LONGEST: usize = 1 << 27;
 /// An item whose layout fails one of these checks keeps its source, and [`Layout::kept`] names it. The file has an error
 /// when the place is in no item.
 ///
-/// A source with more than 255 nested expressions or types is [`FormatError::Unqualified`]. Each other source needs a
-/// stack of at most 2 MiB in an optimized build, and of at most 8 MiB in a build without optimization.
+/// An item with more than 255 nested expressions or types keeps its source too. Each source needs a stack of at most
+/// 2 MiB in an optimized build, and of at most 8 MiB in a build without optimization.
 pub fn format(tree: SyntaxTree<'_>, options: Options) -> Result<Layout<'_>, FormatError> {
     layout(tree, options, false)
 }
@@ -454,15 +455,15 @@ fn layout(tree: SyntaxTree<'_>, options: Options, whole: bool) -> Result<Layout<
     };
     let error = |stop| match stop {
         Stop::Source => FormatError::Unqualified(0..source.len()),
-        Stop::Unstable(row) => FormatError::Unqualified(row_range(row)),
+        Stop::Over(row) | Stop::Unstable(row) => FormatError::Unqualified(row_range(row)),
         Stop::Changed(row) => FormatError::Changed(row_range(row)),
     };
-    // Nothing when the engine used its budget. An item takes from the other items the names of their macros.
+    // Nothing when a part must have a layout and has none. An item takes from the other items the names of their macros.
     let pass = |ast: Ast<'_>| {
         let mut engine = Engine::new(&ast, Cfg::new(options), edition);
         let text = engine.format_file().filter(|_| !(whole && engine.lost))?;
         let macros = engine.macros.map(|names| names.len());
-        Some((text, (engine.rebound, macros, engine.has_marks)))
+        Some((text, engine.over, (engine.rebound, macros, engine.has_marks)))
     };
     let (text, kept) = stable(tree, pass).map_err(error)?;
     let out = line_ends::restore(text, source, edition, options.newline_style);

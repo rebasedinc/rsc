@@ -190,10 +190,15 @@ pub(crate) struct Mark {
 /// The bytes that the texts and the table of one item can use.
 pub(crate) const MOST_BYTES: usize = 1 << 28;
 
-/// The layouts that a source can ask for: a fixed number, and more for each byte. The files of 1,783 published crates
-/// need two for each byte at most.
-const FIXED_STEPS: usize = 100_000;
+/// The layouts that an item can ask for: a fixed number for each item in it, and more for each byte. The files of 1,783
+/// published crates need two for each byte at most.
+const STEPS_FOR_AN_ITEM: usize = 100_000;
 const STEPS_FOR_A_BYTE: usize = 64;
+
+fn most_steps(items: usize, bytes: usize) -> usize {
+    let items = items.saturating_mul(STEPS_FOR_AN_ITEM);
+    bytes.saturating_mul(STEPS_FOR_A_BYTE).saturating_add(items)
+}
 
 /// The rules that can call each other. This number keeps them on the 2 MiB stack of a thread.
 const MOST_RULES: usize = 512;
@@ -209,8 +214,10 @@ pub(crate) struct Engine<'a> {
     /// The edition of the source.
     pub(crate) edition: Edition,
     pub(crate) tables: Tables,
-    /// The number of layouts that the source can still ask for. At 0 the pass has no result.
+    /// The number of layouts that the item can still ask for. At 0 it has no layout.
     pub(crate) steps: usize,
+    /// The start of each item that keeps its source, because it used all its layouts.
+    pub(crate) over: BTreeSet<u32>,
     /// The rules that wait for the result of another one.
     pub(crate) depth: usize,
     /// A macro can read each token of this part.
@@ -262,11 +269,8 @@ impl<'a> Engine<'a> {
             cfg,
             edition,
             tables: Tables::default(),
-            steps: ast
-                .src
-                .len()
-                .saturating_mul(STEPS_FOR_A_BYTE)
-                .saturating_add(FIXED_STEPS),
+            steps: most_steps(ast.items.len() + 1, ast.src.len()),
+            over: BTreeSet::new(),
             depth: 0,
             exact: false,
             opaque: Vec::new(),
@@ -296,8 +300,18 @@ impl<'a> Engine<'a> {
         self.ast.nodes[id as usize].kind
     }
 
-    /// Count one layout. False when the source used all of them, or when an item used its bytes. Then the rules stop,
-    /// and the pass has no result.
+    /// The layouts that an item can ask for. They count for the items around it too, which can have several layouts.
+    pub(crate) fn steps_of(&self, id: Id) -> usize {
+        let (n, first) = (self.ast.get(id), self.ast.item_of(id).first);
+        // The items in an item are in front of it.
+        let items = self.ast.items[..=n.a as usize].iter().rev();
+        most_steps(
+            items.take_while(|item| item.first >= first).count(),
+            (n.hi - n.lo) as usize,
+        )
+    }
+
+    /// Count one layout. False when the item used all of them, or all its bytes. Then the rules stop.
     pub(crate) fn step(&mut self) -> bool {
         let bytes = self.buf.out.len() + self.tables.entries.len() * size_of::<Entry>();
         self.steps = if bytes > MOST_BYTES {
@@ -306,6 +320,12 @@ impl<'a> Engine<'a> {
             self.steps.saturating_sub(1)
         };
         self.steps > 0
+    }
+
+    /// The rule of a [`K::Deep`]: the item has no layout.
+    pub(crate) fn too_deep(&mut self) -> R {
+        self.steps = 0;
+        None
     }
 
     /// The modes that change the text of a node in one shape.
@@ -322,7 +342,7 @@ impl<'a> Engine<'a> {
         usize::from(self.in_macro) | usize::from(self.exact) << 1
     }
 
-    /// Run a rule. Too many rules in each other use up the source's layouts.
+    /// Run a rule. Too many rules in each other use up the layouts of the item.
     pub(crate) fn run(&mut self, id: Id, shape: Shape, rule: Rule<'a>) -> R {
         if self.depth == MOST_RULES {
             self.steps = 0;

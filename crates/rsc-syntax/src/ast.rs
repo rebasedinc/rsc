@@ -264,6 +264,8 @@ pub enum K {
 
     /// A construct without a rule. It keeps its source.
     Raw,
+    /// An expression or a type inside 256 others. Only the tree of [`Ast::partial`] has one.
+    Deep,
 }
 
 /// `&mut`, `ref mut`, `*mut`.
@@ -362,7 +364,7 @@ pub struct Ast<'a> {
     pub quoted_marks: bool,
     /// The expressions and types around the current one.
     depth: usize,
-    /// More than [`MOST_NESTED`] parts nest, so the tree is not complete.
+    /// The tree has a [`K::Deep`].
     too_deep: bool,
     /// An expression has more than [`SHORT_LIST`] others on its left side.
     pub has_long_list: bool,
@@ -514,6 +516,13 @@ impl<'a> Ast<'a> {
     /// The tree of a file, also after [`SyntaxTree::open`]. Nothing when more than 256 expressions and types nest.
     #[must_use]
     pub fn new(tree: &SyntaxTree<'a>) -> Option<Self> {
+        let ast = Self::partial(tree);
+        (!ast.too_deep).then_some(ast)
+    }
+
+    /// The same tree for a reader of [`K::Deep`].
+    #[must_use]
+    pub fn partial(tree: &SyntaxTree<'a>) -> Self {
         let mut ast = Self {
             src: tree.source(),
             ..Self::default()
@@ -531,7 +540,7 @@ impl<'a> Ast<'a> {
             }
         }
         ast.root = ast.file(N { node, base: 0 });
-        (!ast.too_deep).then_some(ast)
+        ast
     }
 
     /// The node of an index.
@@ -663,7 +672,7 @@ impl<'a> Ast<'a> {
     fn nested(&mut self, n: N<'_>, lower: fn(&mut Self, N<'_>) -> Id) -> Id {
         if self.depth == MOST_NESTED {
             self.too_deep = true;
-            return self.raw(n);
+            return self.push(K::Deep, n.span(), &[], 0, 0, 0);
         }
         self.depth += 1;
         let id = lower(self, n);

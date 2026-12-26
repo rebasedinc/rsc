@@ -305,6 +305,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         match n.kind {
+            K::Deep => self.too_deep(),
             K::Lifetime | K::TyNever | K::TyInfer => Some(self.source(id)),
             K::TyRef if self.ast.has_comment(n.lo, self.ast.get(kids[0]).lo) => self.commented_ref(id, shape),
             K::TyRef => {

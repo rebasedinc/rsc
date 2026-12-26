@@ -55,7 +55,7 @@ pub fn edits(tree: &SyntaxTree<'_>, layout: &[u8], range: Range<usize>) -> Vec<(
 pub(crate) type Neighbors = [Range<usize>; 2];
 
 /// The neighbors in the body of a node, and in each module, implementation, trait and foreign block there, which the
-/// parser nests at most 64 deep. Items that share a row count as one. So do imports, external crates and modules in other
+/// parser nests at most 255 deep. Items that share a row count as one. So do imports, external crates and modules in other
 /// files, because one list holds them.
 pub(crate) fn neighbors(node: SyntaxNode<'_>) -> Vec<Neighbors> {
     let (source, mut found) = (node.source(), Vec::new());
