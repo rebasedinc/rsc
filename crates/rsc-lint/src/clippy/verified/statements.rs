@@ -158,7 +158,7 @@ fn call<'a>(root: Node<'a>, n: Node<'_>) -> Option<Node<'a>> {
         return None;
     }
     let callee = src(first(n)?);
-    items(root).find(|i| word(*i, "fn") && name(*i) == Some(callee))
+    items(root).find(|i| name(*i) == Some(callee) && word(*i, "fn"))
 }
 fn unit(typed: &Typed<'_>, n: Node<'_>) -> bool {
     typed.ty(n) == Some(Ty::Tuple(Vec::new()))

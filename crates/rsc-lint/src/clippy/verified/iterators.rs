@@ -77,7 +77,7 @@ fn implements<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
         && let Some(r) = i.child_nodes().filter(|x| x.kind() == N::Type).nth(1)
         && src(r).starts_with('&')
         && let Some(base) = child(r, N::Type).and_then(self_type)
-        && items(root).any(|d| ["struct", "enum", "union"].iter().any(|k| word(d, k)) && name(d) == Some(base))
+        && items(root).any(|d| name(d) == Some(base) && ["struct", "enum", "union"].iter().any(|k| word(d, k)))
     {
         let wanted = if word(r, "mut") { "iter_mut" } else { "iter" };
         if !items(root).any(|m| {

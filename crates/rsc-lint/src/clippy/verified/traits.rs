@@ -121,7 +121,7 @@ fn check<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
     let (tr, key) = types.next().map_or_else(|| ("", src(first)), |t| (src(first), src(t)));
     try_from_str(root, i, tr, key, out);
     from_over_into(root, i, tr, out);
-    let Some(def) = items(root).find(|m| word(*m, "struct") && name(*m) == Some(key)) else {
+    let Some(def) = items(root).find(|m| name(*m) == Some(key) && word(*m, "struct")) else {
         return;
     };
     let defaults: &[&str] = match tr {
@@ -148,7 +148,7 @@ fn check<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
             signature(i),
         );
     }
-    if let Some(t) = items(root).find(|t| word(*t, "trait") && name(*t) == Some(tr)) {
+    if let Some(t) = items(root).find(|t| name(*t) == Some(tr) && word(*t, "trait")) {
         for m in items(t).filter(|m| child(*m, N::Block).is_some()) {
             if let Some(k) = name(m)
                 && missing(k)
@@ -215,7 +215,7 @@ fn from_over_into(root: Node<'_>, i: Node<'_>, tr: &str, out: &mut Output) {
         .find_map(|p| tr.strip_prefix(p))
         && !target.starts_with("impl ")
         && items(i).count() == 1
-        && !items(root).any(|t| word(t, "trait") && name(t) == Some("Into"))
+        && !items(root).any(|t| name(t) == Some("Into") && word(t, "trait"))
     {
         out.add(
             "clippy::from_over_into",

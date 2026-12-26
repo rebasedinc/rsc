@@ -32,7 +32,7 @@ pub(super) const ROWS: &[Row] = &[
         "borrow_interior_mutable_const",
         Check::Node(&[Form::Method], |cx, n, out| {
             if let Some(v) = method(n, "get")
-                && items(cx.root).any(|s| word(s, "const") && name(s) == Some(src(v)) && src(s).contains("Cell<"))
+                && items(cx.root).any(|s| name(s) == Some(src(v)) && word(s, "const") && src(s).contains("Cell<"))
             {
                 out.add(
                     "clippy::borrow_interior_mutable_const",

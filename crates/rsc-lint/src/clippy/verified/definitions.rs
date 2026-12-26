@@ -187,9 +187,9 @@ fn implementation<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
         return;
     }
     let base = t.split('<').next().unwrap_or_default().trim();
-    let exact = items(root).find(|d| word(*d, "struct") && name(*d) == Some(t));
+    let exact = items(root).find(|d| name(*d) == Some(t) && word(*d, "struct"));
     // An inherent impl can name a type of the file with its generic arguments (futures-intrusive, git2).
-    let local = items(root).any(|d| ["struct", "enum", "union"].iter().any(|k| word(d, k)) && name(d) == Some(base));
+    let local = items(root).any(|d| name(d) == Some(base) && ["struct", "enum", "union"].iter().any(|k| word(d, k)));
     if exact.is_none() && (word(i, "for") || !local) {
         return;
     }
@@ -312,7 +312,7 @@ fn without_default(root: Node<'_>, t: &str) -> bool {
 fn constructor<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let path = first(n).filter(|p| p.kind() == N::Path && src(n).ends_with('}') && cx.inner.is_some());
     let Some(t) = path.map(src) else { return };
-    let Some(def) = items(cx.root).find(|i| word(*i, "struct") && name(*i) == Some(t)) else {
+    let Some(def) = items(cx.root).find(|i| name(*i) == Some(t) && word(*i, "struct")) else {
         return;
     };
     let Some((_, rest)) = src(n).split_once('{') else {
@@ -406,7 +406,7 @@ fn enum_default<'a>(root: Node<'a>, i: Node<'_>, t: &str) -> Option<(Node<'a>, N
     if !matches!(owner, "" | "Self") && owner != base {
         return None;
     }
-    let def = items(root).find(|d| word(*d, "enum") && name(*d) == Some(base))?;
+    let def = items(root).find(|d| name(*d) == Some(base) && word(*d, "enum"))?;
     def.child_nodes()
         .filter(|f| f.kind() == N::Field)
         .find(|f| {

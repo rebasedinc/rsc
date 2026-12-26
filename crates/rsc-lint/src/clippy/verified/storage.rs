@@ -231,7 +231,7 @@ fn call<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
             let plain = |t: &str| integer_type(t) || t.starts_with('&') || matches!(t, "f32" | "f64" | "bool" | "char");
             let arm = cx.parents(n).next().is_some_and(|m| word(m, "match")) && v.kind() == N::Postfix;
             if let Some(ctor) = first(v)
-                && let Some(def) = items(root).find(|i| word(*i, "struct") && name(*i) == Some(src(ctor)))
+                && let Some(def) = items(root).find(|i| name(*i) == Some(src(ctor)) && word(*i, "struct"))
                 && has_derive(def, "Copy").is_none()
                 && !items(root).any(|i| word(i, "impl") && token(i, "Drop").is_some() && token(i, src(ctor)).is_some())
                 && nodes(def, N::Type).all(|t| plain(src(t)))

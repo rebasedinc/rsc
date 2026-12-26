@@ -772,7 +772,7 @@ fn place_type<'a>(view: &Body<'a>, place: Node<'a>, declared: &dyn Fn(&str) -> O
     let key = target(holder).map_or(holder, |(t, _)| t).split('<').next()?;
     let field = src(place).rsplit('.').next()?.trim();
     // Another module of the file can declare a struct with the same name.
-    let mut found = nodes(view.root, N::Item).filter(|d| word(*d, "struct") && name(*d) == Some(key));
+    let mut found = nodes(view.root, N::Item).filter(|d| name(*d) == Some(key) && word(*d, "struct"));
     let def = found.next().filter(|_| found.next().is_none())?;
     fields(def)
         .find(|x| name(*x) == Some(field))

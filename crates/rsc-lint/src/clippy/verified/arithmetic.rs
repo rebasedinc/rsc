@@ -227,11 +227,8 @@ fn legacy<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let (first, t, c, more) = (parts.next(), parts.next(), parts.next(), parts.next());
     let constant = match (first, t, c, more) {
         (Some("std" | "core"), Some(t), Some(c), None) if legacy_constant(t, c) => Some((t, c)),
-        // A name that a `use` item imports from a legacy module (num-rational).
-        (Some(c), None, None, None)
-            if c.bytes()
-                .all(|b| b.is_ascii_uppercase() || b == b'_' || b == b'0' || b == b'1') =>
-        {
+        // A name that a `use` item imports from a legacy module (num-rational). A float has each legacy name.
+        (Some(c), None, None, None) if legacy_constant("f32", c) => {
             let mut found = None;
             for u in &cx.krate.files[cx.file].uses {
                 imported(*u, &mut |_, _, name| {

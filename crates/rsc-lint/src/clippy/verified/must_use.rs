@@ -475,7 +475,7 @@ impl<'a> Reader<'a> {
             return match rest {
                 [] => self.receiver(at),
                 [key] => items(holder?)
-                    .find(|i| word(*i, "type") && name(*i) == Some(key))
+                    .find(|i| name(*i) == Some(key) && word(*i, "type"))
                     .map(Target::Associated),
                 _ => None,
             };

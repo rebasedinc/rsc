@@ -53,12 +53,10 @@ fn call<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
 }
 
 fn path<'a>(cx: &Cx<'a>, path: Node<'a>, out: &mut Output) {
-    let (Some(item), Some(parent)) = (cx.item, cx.parents(path).next()) else {
+    let Some(item) = cx.item.filter(|_| cx.minor != u32::MAX) else {
         return;
     };
-    if cx.minor == u32::MAX || word(item, "extern") || child(parent, N::TokenTree).is_some() {
-        return;
-    }
+    let Some(parent) = cx.parents(path).next() else { return };
     // A path is a type under a type node and a value under an expression node. A bound has no such node.
     let value = match parent.kind() {
         N::Type => false,
@@ -75,19 +73,6 @@ fn path<'a>(cx: &Cx<'a>, path: Node<'a>, out: &mut Output) {
         _ => return,
     };
     let text = src(path);
-    let first_child = first(parent).is_some_and(|f| f.range() == path.range());
-    let after = slice(parent, path.range().end..parent.range().end).trim_start();
-    // The trait of `impl Trait`, of `dyn Trait` and of an `impl` item is no type for the pinned rule. Neither is the
-    // path of a struct literal.
-    if (!value && (src(parent).starts_with("impl ") || src(parent).starts_with("dyn ")))
-        || (!value && word(item, "for") && child(item, N::Type).is_some_and(|t| t.range() == parent.range()))
-        || (parent.kind() == N::Aggregate && first_child && after.starts_with('{'))
-        || (text.contains('<') && !text.ends_with('>'))
-        // The pinned rule skips the types `CStr` and `CString`, which moved but exist since Rust 1.0.
-        || (!value && (text.ends_with("CStr") || text.ends_with("CString")))
-    {
-        return;
-    }
     let segments: Vec<&str> = text
         .split('<')
         .next()
@@ -127,9 +112,25 @@ fn path<'a>(cx: &Cx<'a>, path: Node<'a>, out: &mut Output) {
         _ => None,
     };
     let found = find();
+    let first_child = first(parent).is_some_and(|f| f.range() == path.range());
+    let after = slice(parent, path.range().end..parent.range().end).trim_start();
+    if found.is_none()
+        || word(item, "extern")
+        || child(parent, N::TokenTree).is_some()
+        // The trait of `impl Trait`, of `dyn Trait` and of an `impl` item is no type for the pinned rule. Neither is the
+        // path of a struct literal.
+        || (!value && (src(parent).starts_with("impl ") || src(parent).starts_with("dyn ")))
+        || (!value && word(item, "for") && child(item, N::Type).is_some_and(|t| t.range() == parent.range()))
+        || (parent.kind() == N::Aggregate && first_child && after.starts_with('{'))
+        || (text.contains('<') && !text.ends_with('>'))
+        // The pinned rule skips the types `CStr` and `CString`, which moved but exist since Rust 1.0.
+        || (!value && (text.ends_with("CStr") || text.ends_with("CString")))
+    {
+        return;
+    }
     // A pattern and an attribute hold no checked path.
     let mut around = cx.parents(path).take_while(|p| p.range() != item.range());
-    if found.is_some() && !around.any(|p| matches!(p.kind(), N::Attribute | N::Visibility | N::Pattern)) {
+    if !around.any(|p| matches!(p.kind(), N::Attribute | N::Visibility | N::Pattern)) {
         let called = parent.kind() == N::Postfix && first_child && after.starts_with('(');
         report(cx, path.range(), found, called && const_context(item), out);
     }
