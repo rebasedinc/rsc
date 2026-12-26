@@ -13,6 +13,10 @@ pub(super) const ROWS: &[Row] = &[
     ),
     Row("explicit_deref_methods", Check::Node(&[Form::Method], deref)),
     Row("unnecessary_mut_passed", Check::Node(&[Form::Call], passed)),
+    Row(
+        "almost_complete_range",
+        Check::Node(&[Form::Range, Form::Pattern], letters),
+    ),
 ];
 
 fn counted<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
@@ -179,4 +183,34 @@ fn passed<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         )
         .edit(i.range().start + 1..p.range().start, MACHINE, "");
     }
+}
+
+// `'a'..'z'` lacks the last letter.
+fn letters<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let ends: Vec<_> = n.child_nodes().filter(|c| c.kind() != N::Operator).collect();
+    let [first, last] = ends[..] else { return };
+    let ends = [first, last].map(|end| matches::character(unwrapped(end)));
+    let mut between = tokens(n).filter(|(_, r)| (first.range().end..last.range().start).contains(&r.start));
+    let (Some((".", dots)), Some((".", _)), None) = (between.next(), between.next(), between.next()) else {
+        return;
+    };
+    if !matches!(
+        ends,
+        [Some('a'), Some('z')] | [Some('A'), Some('Z')] | [Some('0'), Some('9')]
+    ) {
+        return;
+    }
+    let hit = out.add(
+        "clippy::almost_complete_range",
+        "almost complete ascii range",
+        n.range(),
+    );
+    let inclusive = if cx.minor >= 26 {
+        "..="
+    } else if n.kind() == N::Pattern {
+        "..."
+    } else {
+        return;
+    };
+    hit.edit(dots.start..dots.start + 2, REVIEW, inclusive);
 }

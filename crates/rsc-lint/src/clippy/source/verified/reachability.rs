@@ -44,9 +44,6 @@ pub(super) fn run(facts: &Crate<'_>) -> Vec<(usize, Report)> {
             if scope(item.effective) == scope(item.largest) {
                 report.edit(vis.range(), MACHINE, scope(item.effective));
             }
-            if item.owner == Owner::Module {
-                report.finding.advice = Some(("help", "or consider exporting it for use by other crates".into()));
-            }
             out.push((file, report));
         }
     }

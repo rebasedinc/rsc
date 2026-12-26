@@ -23,6 +23,7 @@ const DOCUMENTED: &[Form] = &[
 
 pub(super) const ROWS: &[Row] = &[
     Row("doc_include_without_cfg", Check::Node(&[Form::Attribute], include)),
+    Row("tabs_in_doc_comments", Check::Node(&[Form::Attribute], tabs)),
     Row(
         "missing_errors_doc missing_panics_doc missing_safety_doc unnecessary_safety_doc",
         Check::Node(&[Form::Fn, Form::Trait], sections),
@@ -1351,4 +1352,24 @@ fn code_span(open: usize, line: &str) -> usize {
 // The lengths of the backtick runs of a line.
 fn runs(line: &str) -> impl Iterator<Item = usize> {
     line.split(|c| c != '`').map(str::len).filter(|n| *n > 0)
+}
+
+// The width of a tab depends on the tool that shows the text.
+fn tabs<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    if !src(n).starts_with('/') {
+        return;
+    }
+    let mut start = n.range().start;
+    for run in n.text().chunk_by(|a, b| (*a == b'\t') == (*b == b'\t')) {
+        let end = start + run.len();
+        if run.first() == Some(&b'\t') {
+            out.add(
+                "clippy::tabs_in_doc_comments",
+                "using tabs in doc comments is not recommended",
+                start..end,
+            )
+            .replace(REVIEW, "    ".repeat(run.len()));
+        }
+        start = end;
+    }
 }

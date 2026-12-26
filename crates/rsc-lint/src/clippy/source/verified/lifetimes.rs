@@ -23,6 +23,22 @@ pub(super) const ROWS: &[Row] = &[
         "implied_bounds_in_impls unnecessary_literal_bound",
         Check::Node(&[Form::Fn], results),
     ),
+    Row(
+        "redundant_static_lifetimes",
+        Check::Node(&[Form::Const, Form::Static], constant),
+    ),
+    Row(
+        "single_char_lifetime_names",
+        Check::Node(&[Form::LifetimeParameter], |_, n, out| {
+            if n.range().len() == 2 {
+                out.add(
+                    "clippy::single_char_lifetime_names",
+                    "single-character lifetime names are likely uninformative",
+                    n.range(),
+                );
+            }
+        }),
+    ),
 ];
 
 fn order<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
@@ -595,5 +611,46 @@ fn bounds<'a>(_: &Cx<'a>, i: Node<'a>, out: &mut Output) {
             r,
         )
         .replace(MACHINE, seen.join(" + "));
+    }
+}
+
+// A reference in the type of a constant or a static is `'static` without a lifetime.
+fn constant<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let member = |o: Node<'_>| matches!(form(o), Form::Impl | Form::Trait | Form::ExternBlock);
+    if cx.minor < 17 || cx.item.is_some_and(member) {
+        return;
+    }
+    let kind = if form(i) == Form::Const { "constants" } else { "statics" };
+    if let Some(ty) = child(i, N::Type) {
+        borrowed(ty, kind, out);
+    }
+}
+
+// Only a reference, a tuple and an array give the lifetime to the types in them.
+fn borrowed(ty: Node<'_>, kind: &str, out: &mut Output) {
+    let list = |t: Node<'_>| src(t).starts_with('[') || src(t).starts_with('(') && (word(t, ",") || first(t).is_none());
+    if let Some(target) = child(ty, N::Type).filter(|_| src(ty).starts_with('&')) {
+        let mut words = tokens(ty).skip(1);
+        let path = first(target).is_some_and(|p| p.kind() == N::Path && p.range() == target.range());
+        if let Some(("'static", span)) = words.next()
+            && (path || list(target))
+        {
+            let mode = if words.next().is_some_and(|(w, _)| w == "mut") {
+                "mut "
+            } else {
+                ""
+            };
+            out.add(
+                "clippy::redundant_static_lifetimes",
+                format!("{kind} have by default a `'static` lifetime"),
+                span,
+            )
+            .edit(ty.range(), MACHINE, format!("&{mode}{}", src(target)));
+        }
+        borrowed(target, kind, out);
+    } else if list(ty) {
+        for part in ty.child_nodes().filter(|n| n.kind() == N::Type) {
+            borrowed(part, kind, out);
+        }
     }
 }

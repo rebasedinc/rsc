@@ -84,7 +84,7 @@ fn literal<'a>(cx: &Cx<'a>, s: Node<'a>, out: &mut Output) {
         );
         // Show the exact stored integer. Rounding a second time can change a fractional value.
         if a.is_finite() && a.fract() == 0.0 && value.ends_with(".0") {
-            hit.replace(MACHINE, crate::clippy::numeric::integral_float(a));
+            hit.replace(MACHINE, super::literals::integral_float(a));
         }
     }
 }

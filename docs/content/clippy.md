@@ -15,7 +15,7 @@ A missing required fact leaves the comparison incomplete. Count these cases sepa
 ## Check a crate
 
 [`verified::check_crate`](../../crates/rsc-lint/src/clippy/source/verified/package.rs) checks one crate as the
-driver does in one build. A host calls it once for each build of a crate.
+driver does in one build. A host calls it once for each build of a crate. No other call runs a rule on source code.
 
 1. Read the crate with [`rsc_resolve::expand::Expanded::read`](parser.md#resolve-names-and-trace-macro-expansions). Supply the edition, the external crates and the host `cfg`.
    `written()` gives the files as the source writes them. `facts()` gives the crate after the expansion of its macros.
@@ -23,8 +23,8 @@ driver does in one build. A host calls it once for each build of a crate.
 3. Supply a `Package` with the minimum Rust minor version, `clippy.toml` settings, external crates and format macros.
 4. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
 
-One walk of each module file calls each rule that can be on. `SourceChecks`, `AttributeChecks` and `types::Limits` then read the file.
-It also gives the rustc lint [`unreachable_pub`](#unreachable-public-items).
+One walk of each module file calls each rule that can be on. It also gives the rustc lint [`unreachable_pub`](#unreachable-public-items).
+Each `Finding` has the rule, the primary range, the message and the edits of the driver. `note` holds the reason that `clippy.toml` gives.
 The attributes of the crate root, of each `mod` item above a file and of the file then decide each level.
 An attribute names a Clippy rule, a rustc lint, or a group of either, such as `clippy::style`, `unused` or `warnings`.
 After expansion, the check skips inactive code. A `#[test]` function is active when the host `cfg` sets `test`.
@@ -60,13 +60,11 @@ Compare an empty destination with a larger one. Successful compilation alone can
 
 ## Inputs and scope
 
-`check_crate` applies these steps. A host that compares one rule alone applies them itself.
+`check_crate` reads the level of each finding with these steps. A host reads the level of a [feature name](#feature-names) with them.
 
-1. Select the same package, source revision, edition, Clippy configuration and levels for both checks.
-2. Use `SourcePolicy::read` on the compiler-validated file. Supply the host's activation decision for each conditional payload.
-3. Supply the selected driver's qualified rule and group names. Include the aliases of that driver.
-4. Use `crate_level` for a package check. Use `at` for an authored binding, operator or literal.
-5. Compare the ordered names, levels, messages, original primary ranges and applicable suggestions. Count duplicate reports.
+1. Use `SourcePolicy::read` on a file without a syntax error. Supply the host's activation decision for each conditional payload.
+2. Supply the selected driver's qualified rule and group names. Include the aliases of that driver.
+3. Use `crate_level` for a package check. Use `at` for a place in the file.
 
 An outer attribute on the first item does not control Cargo warnings at byte zero.
 For a binary operation, query the operator. The left operand can have a different level.
@@ -160,79 +158,9 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `unused_rounding` | `1.0_f32.round()` keeps the value. | `2.5_f64.ceil()` changes it. |
 | `unused_unit` | A function can omit `-> ()` and a final `()`. | `((),)` is a tuple. |
 
-## Compare a group of source rules
-
-1. Parse each validated file once. Index its source directives with `SourcePolicy`.
-2. Start one `SourceChecks` per file. Supply its numeric options, raw string preference and directory for child modules.
-   Use the driver's path spelling. For `src/util.rs` and `src/util/mod.rs`, the directory is `src/util`.
-3. Call `minimum` with the package's minimum Rust version. Call `select` with the rules that can contribute.
-   Include local overrides of a package setting. Enable `option_env_unwrap` only at verified calls to the built-in macro.
-4. Visit active authored nodes in preorder. Exclude expansions and unresolved conditions.
-   The caller must verify the entire item, including its fields. A single active item can contain inactive children.
-5. Resolve each selected match at `site`. A field can have a zero-width range and use the enclosing struct's policy.
-   Shared predicates can return other rules. The raw string and rest pattern checks also need the competing policy.
-6. Keep `late` findings in visit order. Report them after all early findings, including those from verified macro occurrences.
-   For `unused_unit`, the tail expression precedes explicit returns and return types. An inline trait bound can contain a unit return type.
-7. Request `edits` only for a retained match. Keep overlapping alternatives separate.
-   Retain comments and any newline that ends a line comment. Keep the warning if the edit would lose either.
-
-Add a positive case and a near miss to the shared [fixture](../../crates/rsc-lint/tests/fixtures/stock/spelling.rs).
-Write the expected results independently for [spelling](../../crates/rsc-lint/tests/fixtures/spelling.rs) or [structure](../../crates/rsc-lint/tests/fixtures/structure.rs).
-Run `cargo xtask compare-lint clippy::unused_unit` for this fixture or `cargo xtask compare-lint --pinned` for all fixtures.
-A case that needs a whole crate goes into a [probe](../../CONTRIBUTING.md#add-a-probe).
-The native test compares each selected rule separately with its findings in the group. Both runs use the same source policy.
-
-An octal warning has two alternatives. The second keeps the original bytes. For `b"\01"`, use `b"\x001"`.
-The pinned driver suggests `b"\x0001"`. That adds a digit after the null byte.
-Require review for both alternatives and for a suspected coordinate error. A coordinate change can reverse a comparison.
-Keep pattern alternatives in order. An edit that combines two independent differences can accept new values.
-
-The [range check](../../crates/rsc-lint/src/clippy/source/expressions.rs) recognizes ASCII letters and digits in character and byte ranges.
-Review the endpoint before you change `..` to `..=`. Only the operator changes. All comments stay in place.
-For an integer offset, review overflow and overloaded operators. With overflow checks, `low + 1` can panic when `low` equals `u8::MAX`.
-The strict comparison `low < high` omits the addition. The check keeps the warning and withholds the replacement.
-
-The [blank line checks](../../crates/rsc-lint/src/clippy/source/verified/gaps.rs) label the declaration that owns the attribute.
-Review all gaps in that warning together. The proposed edits remove only whitespace. They preserve comments and the final line ending.
-
-## Check imports
-
-The [import checks](../../crates/rsc-lint/src/clippy/source/items/imports.rs) share the item walk.
-The single-component rule first indexes the complete file for later references. Start at the file node.
-Supply all active siblings and paths. Exclude incomplete modules and unresolved conditions.
-The single-component rule skips public modules and their children. A restricted visibility such as `pub(crate)` keeps the check active.
-A module file below a `pub` module of another file needs the module facts. `check_crate` supplies them.
-The other two rules can check an individual import. Resolve each name in a group separately.
-
-Keep the note about the possible change in meaning when removing `::{self}`.
-A deletion can break a public reexport, remove a comment or leave an attribute on the next item.
-Compare the warning even when the edit needs review.
-
-`check_crate` gives a [proof](#proved-edits) only for a crate of one file whose text shows each path.
-A macro, a condition, an external module or a path such as `crate::core`, `super::core` or `name::*` gives none.
-Other valid deletions in those files can also require review.
-Only an import that fills a line also removes its LF or CRLF. The warning ends at the semicolon.
-
-## Compare verified item occurrences
-
-The [item comparison](../../crates/rsc-lint/src/clippy/source/expansion.rs) reuses the source checks with verified compiler origins.
-Single-component imports still need the complete file. A forwarded doc comment has already become a doc attribute.
-
-1. Verify the file revision and one complete free item, including its attributes.
-   Require active syntax and one syntax context throughout the item. Exclude external, procedural and mixed expansions.
-2. Call `SourceItem::parse` once with the file identity and original byte range. Read local policy from `tree()`.
-   Use `with_literals` for the package's numeric settings and raw string preference.
-3. Supply all occurrences in compiler order to `check`. Use `Caller` for forwarded input and `LocalExpansion` for generated syntax.
-   Supply the child directory for each caller. An empty list requires proof that the compiler discarded the input.
-4. Resolve policy separately for each occurrence. Local sites start at the item. Results use original file positions.
-   Resolve competing policies even for one selected rule. Verify the macro identity at each `option_env!` call.
-   Keep expectation decisions with the host. Discard the comparison if any required fact is missing.
-5. Keep differing module paths and the first copy of each identical warning. Review generated parentheses suggestions.
-   A comparison authorizes no edit.
-
 ## Proved edits
 
-The driver marks a proposal as machine applicable even where it changes the behavior. `SourceMatch::proved` is true only where the new code keeps it.
+The driver marks a proposal as machine applicable even where it changes the behavior. `Finding::proved` is true only where the new code keeps it.
 A proved edit calls only methods of the library, or it deletes an import. It removes no panic and no comment, and it does not move a destructor.
 Before a host writes a proposal of the driver, compare its rule, ranges and text with a proved finding on the same revision. Review each other proposal.
 
@@ -254,72 +182,13 @@ The proof assumes that a derive adds impls only for its own type, and that a mac
 
 The proof takes the length from an array type or from `if s.is_empty() { return None; }` at the start of the function.
 The second form proves one element of a binding that no later code can change.
-For `s[1..].iter_mut().next()`, the driver proposes `s.get(1)`, which does not compile. `SourceMatch::correction` holds the proved text `s.get_mut(1)`.
+For `s[1..].iter_mut().next()`, the driver proposes `s.get(1)`, which does not compile. `Finding::correction` holds the proved text `s.get_mut(1)`.
 Both `iter_skip_next` and `iter_skip_zero` report `skip(0).next()`. Their edits overlap, so apply one of them.
-The [controls](../../crates/rsc-lint/tests/clippy.rs) are `proved_edits` and `unread_parts_prove_no_edit`.
 
-## Function signatures
-
-The [signature checks](../../crates/rsc-lint/src/clippy/source/items/signatures.rs) compare functions and methods in the shared item walk.
-Each split bound has two primary ranges. The first identifies the declaration. The second identifies the subject in the `where` clause.
-Keep each predicate even when several refer to one declaration.
-
-Move all inline bounds together. Append them before the final comma of an existing clause.
-Withhold the move if it can remove a comment, leave a trailing `+` or refer to a conditional parameter.
-An edit to a nested return type can overlap the move. Check the combination before a write.
-
-An explicit receiver can keep its lifetime and mutability. A mutable binding such as `mut self: &Self` differs from a mutable borrow.
-Keep the warning without an edit if the receiver type contains a comment.
-Exclude receivers from generated code. A forwarded receiver retains its original source range.
-
-## Generic parameters and patterns
-
-1. Start a fresh `PatternChecks` for each file revision.
-2. Call `visit` in preorder on every active authored node, including parameters. Exclude external expansions.
-3. Resolve `REST_PATTERN_ACCESSIBLE_FIELD` at the requested byte. Return true only for `allow`.
-4. Apply the effective policy to each finding. Check the help and any replacement separately.
-
-The syntax tree separates declared type names, struct fields and alternatives. A const parameter or lifetime cannot shadow a primitive type here.
-The current comparison uses the 20 primitive names of the pin. Keep the original byte range of a raw identifier.
-
-Report all fields together when every field has a wildcard. Otherwise report each wildcard and give advice on the last one.
-An active `rest_pattern_accessible_field` suppresses the conflicting struct deletion. Tuple deletions remain independent.
-
-A direct binding keeps `ref`, `mut` and `r#`. Withhold the edit if it would remove a comment.
-Changing `mut p @ _` to `mut p` on a function parameter can change a lifetime requirement.
-A local borrow can then fail with `E0597`. Compare the parameter finding without proposing the change.
-
-For `values: &mut [i32]`, the pattern in `let [all @ ..] = values;` can borrow the slice again.
-The replacement `let all = values;` moves the reference. A later use of `values` can fail with `E0382`.
-Keep the diagnostic and withhold the replacement until the host can prove equivalent binding types, moves and borrows.
-
-## Operator precedence
-
-Call `precedence` on active authored expressions. Compare the complete expression and apply all parts of a suggestion together.
-Only direct operands count. A shift competes with arithmetic. A bitwise operator also competes with shifts.
-Use `precedence_bits` only when all competing operands are shifts. Otherwise use `precedence`.
-
-The pinned driver suggests `(a - b) | c` for `a - b /* keep */ | c`.
-The candidate keeps the comment and both gaps. A comment can explain why a mask applies after subtraction.
-
-For `|x: W| -> _ { x }.clone()`, the method receives the closure. Insert parentheses around the closure.
-Without the return type, the method receives the block value. Leave that call alone.
-
-## Formatting and raw strings
-
-1. Call `formatting` on each active authored node during the shared syntax walk.
-   Compare the original gaps. An insertion point for a comma has zero width.
-   Columns count source characters. A byte range still refers to the original file.
-2. Resolve `needless_raw_strings` at each raw literal. Pass its selection and `allow-one-hash-in-raw-strings` to `raw_string`.
-   The option defaults to false. An active plain string preference takes precedence when the contents need no escaping.
-   A project can allow raw strings and still reject extra hashes. Resolve the reported rule separately.
-3. Treat `RawStringMatch::removals` as one edit. Each range uses the original source coordinates.
-   Keep the byte or C string prefix and every content byte. Apply the checked edit from the last range to the first.
-
-A quote followed by two hashes in the body requires at least three outer hashes.
-Each quote can start a terminator, even after another quote or its hashes.
-The [nested string](https://github.com/rust-lang/rust-clippy/issues/17914) and [empty string](https://github.com/rust-lang/rust-clippy/issues/11737) cases require this distinction.
-The candidate checks literal expressions. Macro arguments still require the expansion and source identity.
+The proof for an import needs a crate of one file whose text shows each path.
+A macro, a condition, a module file or a path such as `crate::core`, `super::core` or `name::*` gives none.
+Only an import that fills a line also removes its LF or CRLF.
+The [controls](../../crates/rsc-lint/tests/clippy.rs) are `proved_edits`, `unread_parts_prove_no_edit` and `checked_import_deletions`.
 
 ## Unreachable public items
 
@@ -368,22 +237,6 @@ Clippy reports these uses, and the native rules do not:
 - a macro whose name the crate also gives to a macro of its own, and a standard macro in a crate with a `#[macro_use]` dependency
 - a use in the body of a `macro_rules!` macro, in a derive or in an attribute
 
-## Numeric literals
-
-`SourceChecks` reads the package settings from `NumericOptions`. One literal can trigger several rules.
-Each finding covers the complete literal with its suffix.
-
-The inclusive `literal-representation-threshold` defaults to 16,384. The setting `unreadable-literal-lint-fractions` defaults to true.
-Setting it to false silences the length warning for `1.123456`. The mixed spelling `1_234.123456` still has inconsistent groups.
-
-Check decimal groups on both sides of the decimal point. A full group wider than four digits can trigger `large_digit_groups`.
-Unequal full groups within one part take precedence over their width. A suspected type suffix takes precedence over both.
-For example, `1_8` has value 18. The suggestion `1_i8` has value 1. Keep it manual.
-
-The two suffix rules express opposite preferences. An underscore before an exponent differs from a suffix separator.
-A mixed-case hexadecimal literal has no suggested replacement. A leading zero can produce both decimal and octal alternatives.
-Preserve the applicability of each suggestion.
-
 ## Feature names
 
 [`workspace_features`](../../crates/rsc-lint/src/clippy/cargo.rs) compares the two Clippy rules on the names of Cargo features. Both default to allow.
@@ -421,40 +274,6 @@ In a list with a default, such as `doc-valid-idents`, a `".."` element adds the 
 The five ordering keys of `arbitrary_source_item_ordering` pass without a check. An integer above `i64::MAX` is an error.
 The driver writes `expected an array of length `{N}`` for a pair of the wrong length. The native message names the length 2.
 The [configuration controls](../../crates/rsc-lint/tests/clippy/config.rs) and the `lint_config` fuzz target check the reader.
-
-## Attribute inputs
-
-Use `AttributeChecks::new` for the [17 test harness comparisons](../../crates/rsc-lint/tests/fixtures/stock/attributes.rs) and the [library comparison](../../crates/rsc-lint/tests/fixtures/stock/spelling.rs).
-Include each rule that a local directive can enable. Reuse the selection for files with the same policy.
-Call `check` once per file. Supply a uniform minimum Rust version and the compiler's decision for each attribute and conditional payload.
-The four configuration checks see predicates before the compiler removes inactive items.
-The remaining checks use active attributes. Resolve each finding at `site` against the returned source policy.
-Keep related ranges, labels and correction applicability separate. A placeholder needs user input.
-The comparison withholds an automatic rewrite if it could remove a comment outside the retained payload.
-The comparison excludes generated owners, unknown activation and local changes to the minimum version.
-Several highlighted selectors in a mixed conditional directive still need independent ranges.
-
-The library comparison checks `cfg_not_test` on active `cfg` attributes and active payloads of `cfg_attr`.
-The predicate must become false when `test` holds. Keep other flags unknown. A negated branch alone cannot prove exclusion.
-The pinned driver also warns on `any(test, not(test))`. The native check omits this warning.
-Keep the coverage note with each candidate. Show it once per compilation after applying policy.
-
-The two checks on `allow` default to allow. Select active sites that support expectations and reasons, starting at Rust 1.81.
-Use `attribute_matches` for authored attributes. Check the expanded owner when selecting eligible sites.
-A procedural macro can preserve an authored attribute on a generated function, method or test.
-Keep that occurrence and apply any levels that the macro adds to the owner.
-For example, a generated `#[allow(clippy::restriction)]` can silence both checks. A generated owner alone does not silence them.
-A derive can also copy an enum attribute onto several generated items.
-Keep the original occurrence on the enum. Its copies can share its range and syntax context.
-Resolve the level at the candidate start with the inherited `RulePolicy`.
-Only a direct or conditional outer `allow` can suggest `expect`. The edit covers the five bytes of the name.
-Whitespace after `#[` preserves both checks. A comment before the name hides both checks. The attribute still sets lint levels.
-Use `AttributeMatch::expanded` for each local expansion. Supply the original tree and the compiler's attribute name, range and reason flag.
-Exclude an interpolated name from another context, such as the caller's `allow` in `#[$meta]`.
-An expanded attribute can lack a reason. It gives no replacement.
-Distinguish occurrences by compiler syntax context within one invocation. A syntax context identifies the expansion that produced the source.
-Repeated visits to one occurrence count once. Distinct contexts can have identical source and call ranges.
-A conditional attribute can report the payload alone. An inert native expectation never changes Clippy policy.
 
 ## Compare the fixtures
 
@@ -588,6 +407,13 @@ A row that names no control has it in the [probe crates](../../crates/rsc-lint/t
 | `if_then_some_else_none` for `if x.valid() { Some(x) } else { None }` | Proposes `x.valid().then(\|\| x)`. | Proposes `x.valid().then_some(x)`. | The value has no call or operator. `unnecessary_lazy_evaluations` rejects the driver's closure and proposes the native form. |
 | A condition on several lines in `needless_bool` and the other condition edits | Joins the operands of the last operator on one line. | Keeps the source text of the condition. | The formatter owns line breaks. The edit changes only the reported construct. |
 | An edit whose range holds a comment, for example of `collapsible_if`, `let_and_return` or `manual_map` | Proposes an edit that removes the comment. | Keeps the warning. Withholds the edit. | An edit must not remove a comment. A `// SAFETY:` comment gives the reason for an `unsafe` block. The [control](../../crates/rsc-lint/tests/clippy/verified.rs) is `manual_maps_in_if_let`. |
+| `precedence` for `a - b /* keep */ \| c` | Proposes `(a - b) \| c`. | Proposes `(a - b) /* keep */ \| c`. | The comment can explain the mask. |
+| `octal_escapes` for `b"\01"` | Proposes `b"\x0001"` for a null byte before a digit. | Proposes `b"\x001"`. | The driver's edit adds a digit. |
+| `int_plus_one` for `low + 1 <= high` | Proposes `low < high`. | Keeps the warning. Withholds the edit. | With overflow checks, `low + 1` can panic. |
+| `suspicious_operation_groupings` for `a.x == b.x && a.y == b.x` | Marks `a.y == b.y` as machine applicable. | Asks for a review of that text. | The edit changes the value. |
+| `redundant_at_rest_pattern` for `let [all @ ..] = values;` | Proposes `all`. | Keeps the warning. Withholds the edit. | The pattern can borrow a `&mut [i32]` again. The edit moves it, and Rust reports E0382 at a later use. |
+| `redundant_pattern` and `unneeded_wildcard_pattern` in a parameter, such as `mut p @ _: &mut i32` | Proposes `mut p`. | Keeps the warning. Withholds the edit. | The edit can change the lifetime of a borrow. Rust then reports E0597. |
+| `cfg_not_test` for `#[cfg(any(test, not(test)))]` | Reports the attribute. | No finding. | The predicate holds in a test build. |
 | `doc_markdown` for a word in a table at the end of the documentation | No finding. It reports the word when a paragraph follows the table. | Reports the word in both cases. | The later paragraph does not change the word. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `documentation_words`. |
 | `doc_lazy_continuation` for a lazy line whose range the driver cannot map to the source | No finding. | Reports the line with its edit. | rustdoc renders the line inside the list item or quote. The driver maps each range with `source_span_for_markdown_range`, which gives no span in three forms: an empty range in docs that mix `///` with a `doc` attribute, docs in two files (`///` on `mod m;` and `//!` in `m.rs`), and a range whose text occurs twice on a doc line that an attribute macro writes again. The [control](../../crates/rsc-lint/tests/clippy/verified.rs) is `unmapped_lazy_lines`. |
 | `needless_lifetimes` edit when the parameter before the elidable lifetime has a bound, as in `impl<'a, 'b: 'a, 'c>` | Removes `: 'a, 'c`. | Removes `, 'c`. | The driver measures the previous parameter without its bound, so its edit also removes the bound `'b: 'a`. The [control](../../crates/rsc-lint/tests/clippy/verified.rs) is `bounded_parameter_edit`. |

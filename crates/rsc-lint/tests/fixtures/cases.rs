@@ -1,8 +1,7 @@
 //! Literal driver records. Retain proposals here even when the candidate must withhold them.
 use super::{
-    batches::{MACHINE, PLACEHOLDERS, REVIEW, UNSPECIFIED},
     corpus::warning,
-    spelling::Finding,
+    finding::{Finding, MACHINE, PLACEHOLDERS, REVIEW, UNSPECIFIED},
 };
 
 pub(super) fn imports(_native: bool) -> Vec<Finding> {

@@ -1,10 +1,7 @@
 //! Pinned driver output for direct source. Each span uses original file bytes.
 //! Preserve driver proposals separately when a change fails validation or needs more evidence.
 
-use super::{
-    batches::{MACHINE, PLACEHOLDERS, REVIEW, UNSPECIFIED},
-    spelling::Finding,
-};
+use super::finding::{Finding, MACHINE, PLACEHOLDERS, REVIEW, UNSPECIFIED};
 use std::ops::Range;
 
 pub(super) fn warning(
@@ -17,8 +14,6 @@ pub(super) fn warning(
         rule,
         range,
         message: message.to_owned(),
-        advice: None,
-        related: None,
         edits: edits.iter().map(|(r, k, s)| (r.clone(), *k, (*s).to_owned())).collect(),
     }
 }

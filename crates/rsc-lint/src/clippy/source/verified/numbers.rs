@@ -23,6 +23,7 @@ pub(super) const ROWS: &[Row] = &[
         Check::Body(&[Form::Binary], infinities),
     ),
     Row("manual_rem_euclid", Check::Body(&[Form::Binary], remainder)),
+    Row("unused_rounding", Check::Node(&[Form::Method], rounded)),
     Row(
         "manual_range_contains",
         Check::Node(&[Form::Binary], |cx, n, out| {
@@ -721,4 +722,21 @@ fn literal_cast<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         span,
     )
     .replace(MACHINE, edit);
+}
+
+// `1f32.round()` is `1f32`.
+fn rounded<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let value = n
+        .method_receiver()
+        .filter(|v| v.kind() == N::Literal && arg(n).is_none());
+    let (Some(text), Some(name @ ("ceil" | "floor" | "round"))) = (value.map(src), method_name(n)) else {
+        return;
+    };
+    let digits = text.strip_suffix("f32").or_else(|| text.strip_suffix("f64"));
+    let value = digits.and_then(|d| d.replace('_', "").parse::<f64>().ok());
+    if value.is_some_and(|v| v.fract() == 0.0) {
+        let message = format!("used the `{name}` method with a whole number float");
+        out.add("clippy::unused_rounding", message, n.range())
+            .replace(MACHINE, text.to_owned());
+    }
 }

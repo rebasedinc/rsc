@@ -1,8 +1,7 @@
 //! Changes under an isolated policy.
 use super::Finding;
 pub(super) fn isolated(rule: &str, rows: &mut Vec<Finding>) {
-    use super::super::batches::MACHINE;
-    use super::super::corpus::warning;
+    use super::super::{corpus::warning, finding::MACHINE};
     match rule {
         "clippy::question_mark" => {
             *rows = vec![

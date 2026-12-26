@@ -309,11 +309,6 @@ pub(super) fn first_item<'a>(body: &Body<'a>, call: &Call<'a>, before: &Call<'a>
                 format!("called `filter(..).{}()` on an `{owner}`", call.name),
                 whole,
             );
-            hit.finding.related = binding.map(|at| {
-                let name = slice(call.node, at.clone());
-                let need = format!("make `{name}` mutable, because `{method}` takes `&mut self`");
-                (at, format!("you will also need to {need}").into())
-            });
             // The captures of another predicate can live longer in the new call.
             hit.proved(body.lent(before.receiver) && src(*f).starts_with('|'))
                 .replace(mode, format!("{}.{method}({})", src(before.receiver), src(*f)));

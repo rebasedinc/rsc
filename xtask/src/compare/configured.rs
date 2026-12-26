@@ -1,5 +1,5 @@
 //! Compare configured targets, module paths and nested expansion records on the pinned compiler.
-use super::{compare_findings, spelling::Finding};
+use super::{compare_findings, finding::Finding};
 use std::{ops::Range, path::PathBuf};
 
 // An automatic host check only invokes drivers for installed targets.

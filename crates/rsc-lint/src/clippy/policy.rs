@@ -2,11 +2,11 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
-use rsc_syntax::{NodeKind, SyntaxNode, SyntaxTree, list_member};
+use rsc_syntax::{NodeKind, SyntaxTree, list_member};
 
 use crate::{
-    CheckError, Finding, Level,
-    attribute::{Attribute, LintTarget, Meta},
+    CheckError, Level,
+    attribute::{Attribute, LintTarget},
     check::{blocking_error, leading_end, opaque, supports_expectation},
 };
 
@@ -326,120 +326,10 @@ struct Scope {
     outer: Option<usize>,
 }
 
-#[derive(Debug)]
-struct Marker {
-    range: Range<usize>,
-    replace: Option<usize>,
-    missing: Option<&'static str>,
-}
-
-/// A Clippy attribute candidate before the host applies the enclosing module policy.
-#[derive(Debug)]
-pub struct AttributeMatch {
-    /// Qualified Clippy name.
-    pub rule: &'static str,
-    /// Primary diagnostic text.
-    pub message: &'static str,
-    /// Original name or attribute range.
-    pub range: Range<usize>,
-}
-
-// Clippy trims whitespace after the opening bracket. A comment or raw prefix hides the spelling,
-// even though the compiler still applies the level. A conditional payload starts at its name.
-fn spells_name(bytes: &[u8], name: &[u8]) -> bool {
-    let body = bytes
-        .strip_prefix(b"#[")
-        .or_else(|| bytes.strip_prefix(b"#!["))
-        .unwrap_or(bytes);
-    str::from_utf8(body).is_ok_and(|s| s.trim_start().as_bytes().starts_with(name))
-}
-
-impl AttributeMatch {
-    /// Check one compiler-validated lint attribute from a local expansion.
-    /// The name and the attribute must share a syntax context. Exclude interpolated meta variables.
-    /// An expansion can lack a reason. Clippy never suggests changing the macro's `allow` to `expect`.
-    /// Pass each occurrence separately, even when two expansions have the same source ranges.
-    pub fn expanded(tree: &SyntaxTree<'_>, name: &str, range: Range<usize>, has_reason: bool) -> Option<Self> {
-        if has_reason
-            || !matches!(name, "allow" | "expect")
-            || !spells_name(tree.source().get(range.clone())?, name.as_bytes())
-        {
-            return None;
-        }
-        Some(Self {
-            rule: "clippy::allow_attributes_without_reason",
-            message: missing_reason(name == "allow"),
-            range,
-        })
-    }
-
-    /// Return the applicability and replacement at this range for comparison with the driver.
-    pub fn suggestion(&self) -> Option<(&'static str, &'static str)> {
-        (self.rule == "clippy::allow_attributes").then_some(("MachineApplicable", "expect"))
-    }
-}
-
-impl Marker {
-    fn new(attr: Attribute<'_>, source: &[u8], reason: bool) -> Option<Self> {
-        if !matches!(attr.name, b"allow" | b"expect") {
-            return None;
-        }
-        let range = attr.range();
-        if !spells_name(&source[range.clone()], attr.name) {
-            return None;
-        }
-        let name = source
-            .subslice_range(attr.name)
-            .expect("attribute name belongs to the source");
-        Self::authored(
-            range,
-            attr.name == b"allow",
-            (!attr.inner).then_some(name.start),
-            reason,
-        )
-    }
-
-    fn authored(range: Range<usize>, allow: bool, outer: Option<usize>, reason: bool) -> Option<Self> {
-        let replace = outer.filter(|_| allow);
-        let missing = (!reason).then_some(missing_reason(allow));
-        (replace.is_some() || missing.is_some()).then_some(Self {
-            range,
-            replace,
-            missing,
-        })
-    }
-
-    fn matches(&self) -> impl Iterator<Item = AttributeMatch> + use<> {
-        [
-            self.replace.map(|start| AttributeMatch {
-                rule: "clippy::allow_attributes",
-                message: "#[allow] attribute found",
-                range: start..start + b"allow".len(),
-            }),
-            self.missing.map(|message| AttributeMatch {
-                rule: "clippy::allow_attributes_without_reason",
-                message,
-                range: self.range.clone(),
-            }),
-        ]
-        .into_iter()
-        .flatten()
-    }
-}
-
-fn missing_reason(allow: bool) -> &'static str {
-    if allow {
-        "`allow` attribute without specifying a reason"
-    } else {
-        "`expect` attribute without specifying a reason"
-    }
-}
-
 /// Scoped source levels for the candidate rules. Reuse the index across findings on the same revision.
 #[derive(Debug)]
 pub struct SourcePolicy<'a> {
     levels: BTreeMap<LintTarget<'a>, Vec<Scope>>,
-    markers: Vec<Marker>,
     len: usize,
 }
 
@@ -474,14 +364,6 @@ impl<'a> SourcePolicy<'a> {
         work: usize,
         mut active: impl FnMut(Range<usize>) -> bool,
     ) -> Result<Self, CheckError<'static>> {
-        Self::index(tree, work, |_, meta| !meta.conditional || active(meta.range()))
-    }
-
-    pub(super) fn index(
-        tree: &'a SyntaxTree<'_>,
-        work: usize,
-        mut include: impl FnMut(SyntaxNode<'a>, Meta<'a>) -> bool,
-    ) -> Result<Self, CheckError<'static>> {
         let source = tree.source();
         let mut remaining = work
             .checked_sub(tree.diagnostics().len())
@@ -491,7 +373,6 @@ impl<'a> SourcePolicy<'a> {
         }
         let mut policy = Self {
             levels: BTreeMap::new(),
-            markers: Vec::new(),
             len: source.len(),
         };
         for owner in tree.root().descendants_pruned(opaque) {
@@ -508,11 +389,7 @@ impl<'a> SourcePolicy<'a> {
                 remaining = remaining
                     .checked_sub(node.range().len())
                     .ok_or_else(|| CheckError::Work(node.range()))?;
-                let Some(meta) = Meta::cast(node, source) else {
-                    continue;
-                };
-                let direct = include(owner, meta);
-                let Some(attr) = meta.list() else {
+                let Some(attr) = Attribute::cast(node, source) else {
                     continue;
                 };
                 let expression = matches!(
@@ -541,9 +418,9 @@ impl<'a> SourcePolicy<'a> {
                     }
                 }
                 let file = owner.kind() == NodeKind::File;
-                let mut used = direct && policy.record(attr, source, &span, file);
+                let mut used = policy.record(attr, source, &span, file);
                 attr.payloads(source, &mut |item| {
-                    if include(owner, item.into()) {
+                    if active(item.range()) {
                         used |= policy.record(item, source, &span, file);
                     }
                 });
@@ -569,7 +446,6 @@ impl<'a> SourcePolicy<'a> {
                 entries[i].outer = parent;
             }
         }
-        policy.markers.sort_unstable_by_key(|m| m.range.start);
         Ok(policy)
     }
 
@@ -578,7 +454,7 @@ impl<'a> SourcePolicy<'a> {
             return false;
         };
         let mut used = false;
-        let args = item.lint_arguments(source, |name, marker| {
+        item.lint_arguments(source, |name, marker| {
             // The scope of a rustc lint is its owner at each place.
             used |= !matches!(name, LintTarget::Rustc(_));
             let entries = self.levels.entry(name).or_default();
@@ -596,9 +472,6 @@ impl<'a> SourcePolicy<'a> {
                 });
             }
         });
-        if let Some(marker) = Marker::new(item, source, args.reason) {
-            self.markers.push(marker);
-        }
         used
     }
 
@@ -628,53 +501,5 @@ impl<'a> SourcePolicy<'a> {
             .select(self, 0, at)
             .decision()
             .1
-    }
-
-    /// Select authored candidates at active sites where the minimum Rust version supports reasons and expectations.
-    /// Apply each inherited [`RulePolicy`] at the start of the candidate range. Compare local expansions separately.
-    pub fn attribute_matches(
-        &self,
-        mut enabled: impl FnMut(Range<usize>) -> bool,
-    ) -> impl Iterator<Item = AttributeMatch> {
-        self.markers
-            .iter()
-            .filter(move |m| enabled(m.range.clone()))
-            .flat_map(Marker::matches)
-    }
-
-    // Order the replacement of an attribute name at the start of the full attribute.
-    pub(super) fn marker_sites(&self) -> impl Iterator<Item = (usize, AttributeMatch)> {
-        self.markers
-            .iter()
-            .flat_map(|m| m.matches().map(|hit| (m.range.start, hit)))
-    }
-
-    /// Check one file with the default `warnings` level and no parent directives.
-    /// Use [`Self::attribute_matches`] for linked modules or a project that changes `warnings`.
-    pub fn attributes(
-        &self,
-        allow_attributes: Level,
-        without_reason: Level,
-        enabled: impl FnMut(Range<usize>) -> bool,
-    ) -> impl Iterator<Item = Finding<'static>> {
-        self.attribute_matches(enabled).filter_map(move |candidate| {
-            let AttributeMatch { rule, message, range } = candidate;
-            let inherited = if rule == "clippy::allow_attributes" {
-                allow_attributes
-            } else {
-                without_reason
-            };
-            let Decision::Level(level) = self.resolve(Some(range.start), rule, &["clippy::restriction"], inherited)
-            else {
-                return None;
-            };
-            (level != Level::Allow).then_some(Finding {
-                rule,
-                level,
-                message,
-                range,
-                expected_rule: None,
-            })
-        })
     }
 }

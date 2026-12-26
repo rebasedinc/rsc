@@ -4,13 +4,10 @@ use rsc_lint::{
     CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
     analysis::{Source, store::Store},
-    clippy::{
-        AttributeChecks, SourceChecks,
-        verified::{Package, check_crate},
-    },
+    clippy::verified::{Package, check_crate},
     resolve::expand::Expanded,
 };
-use rsc_syntax::{Edition, Kind, NodeKind, SyntaxTree, lex, parse};
+use rsc_syntax::{Edition, SyntaxTree, parse};
 
 const POLICY: RuleFile<'static> = RuleFile {
     name: "policy",
@@ -51,148 +48,6 @@ pub(super) fn input(bytes: &[u8]) {
     }
     crate_check(bytes);
     let tree = parse(bytes, Edition::E2024);
-    if tree.diagnostics().is_empty() {
-        if let Ok((_, hits)) = AttributeChecks::new(|_| true).check(&tree, usize::MAX, (1, 102), |_| true) {
-            for hit in hits {
-                assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
-                assert!(hit.site < bytes.len());
-                let range = hit.range.clone();
-                let original = &bytes[range.clone()];
-                assert!(!original.is_empty());
-                if let Some((related, _)) = &hit.related {
-                    assert!(!bytes[related.clone()].is_empty());
-                }
-                for (edit, mode, replacement) in hit.edits() {
-                    assert_eq!(edit, range);
-                    if mode == "MachineApplicable" {
-                        for token in lex(original, Edition::E2024) {
-                            if matches!(token.kind, Kind::LineComment(_) | Kind::BlockComment(_)) {
-                                let comment = &original[token.range];
-                                assert!(
-                                    replacement
-                                        .as_bytes()
-                                        .windows(comment.len())
-                                        .any(|part| part == comment)
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let mut patterns = rsc_lint::clippy::PatternChecks::default();
-        let mut source = SourceChecks::default();
-        for node in tree.root().descendants() {
-            source.visit(
-                node,
-                |_, _| true,
-                |hit| {
-                    assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
-                    // The function around a `let` sets the level for the names that the `let` declares.
-                    let local = node.kind() == NodeKind::Statement && hit.site < node.range().start;
-                    assert!(local || node.range().contains(&hit.site));
-                    let range = hit.range.clone();
-                    assert!(
-                        node.range().start <= range.start && range.start <= range.end && range.end <= node.range().end
-                    );
-                    let rule = hit.rule;
-                    if rule == "clippy::multiple_bound_locations" {
-                        let (other, label) = hit.related.as_ref().expect("second primary range");
-                        assert!(label.is_empty() && range.end <= other.start && other.end <= node.range().end);
-                    }
-                    if rule.starts_with("clippy::pub_with") || rule == "clippy::needless_pub_self" {
-                        let source = &bytes[range.clone()];
-                        assert!(source.starts_with(b"pub") && source.ends_with(b")"));
-                        // Only a comment can put a slash in a validated restricted visibility.
-                        assert_eq!(hit.advice.is_none(), source.contains(&b'/'));
-                    }
-                    for (edit, _, replacement) in hit.edits() {
-                        if rule == "clippy::single_component_path_imports" {
-                            assert!(replacement.is_empty());
-                            assert_eq!(edit.start, range.start);
-                            assert!(range.end <= edit.end);
-                            if edit.end > range.end {
-                                assert!(edit.start == 0 || bytes[edit.start - 1] == b'\n');
-                                assert!(matches!(&bytes[range.end..edit.end], b"\n" | b"\r\n"));
-                            }
-                        } else if rule == "clippy::inline_trait_bounds" && !replacement.is_empty() {
-                            assert!(edit.is_empty() && range.end < edit.start && edit.start <= node.range().end);
-                        } else {
-                            assert!(range.start <= edit.start && edit.end <= range.end);
-                        }
-                        let original = &bytes[edit];
-                        match rule {
-                            "clippy::let_with_type_underscore" | "clippy::needless_else" => {
-                                assert!(replacement.is_empty() && !original.contains(&b'/'));
-                            }
-                            "clippy::double_parens" => {
-                                let inner = original.strip_prefix(b"(").and_then(|s| s.strip_suffix(b")"));
-                                assert_eq!(inner.map(<[u8]>::trim_ascii), Some(replacement.as_bytes()));
-                            }
-                            "clippy::separated_literal_suffix" | "clippy::unseparated_literal_suffix" => {
-                                // A suffix edit can only add or remove a separator.
-                                let kept = original.iter().copied().filter(|&b| b != b'_');
-                                assert!(kept.eq(replacement.bytes().filter(|&b| b != b'_')));
-                            }
-                            _ => {}
-                        }
-                    }
-                },
-            );
-            patterns.visit(
-                node,
-                |_| true,
-                |hit| {
-                    assert!(node.range().start <= hit.range.start && hit.range.end <= node.range().end);
-                    let original = &bytes[hit.range];
-                    assert!(!original.is_empty());
-                    if let Some(edit) = hit.replacement {
-                        assert!(!original.contains(&b'/'));
-                        if edit.is_empty() {
-                            assert!(original.contains(&b'_') && original.contains(&b','));
-                        } else {
-                            assert!(original.starts_with(edit.as_bytes()) && original.ends_with(b"_"));
-                        }
-                    }
-                },
-            );
-            if let Some(hit) = rsc_lint::clippy::precedence(node) {
-                let mut end = node.range().start;
-                for (range, edit) in hit.edits() {
-                    assert!(end <= range.start && range.end <= node.range().end);
-                    end = range.end;
-                    // Adding parentheses must retain every comment and operand.
-                    let keep = |b: &u8| !b.is_ascii_whitespace() && !matches!(b, b'(' | b')');
-                    assert!(bytes[range].iter().copied().filter(keep).eq(edit.bytes().filter(keep)));
-                }
-            }
-            rsc_lint::clippy::formatting(node, |hit| {
-                let gap = &bytes[hit.range.clone()];
-                assert!(node.range().start <= hit.range.start && hit.range.end <= node.range().end);
-                if hit.rule == "clippy::possible_missing_comma" {
-                    assert!(gap.is_empty());
-                }
-            });
-            let Some(literal) = rsc_syntax::LiteralExpr::cast(node) else {
-                continue;
-            };
-            if let Some(hit) = rsc_lint::clippy::raw_string(literal, true, false) {
-                let mut edited = Vec::new();
-                let mut start = literal.range().start;
-                for span in hit.removals() {
-                    assert!(start <= span.start && span.start < span.end && span.end <= literal.range().end);
-                    edited.extend_from_slice(&bytes[start..span.start]);
-                    start = span.end;
-                }
-                edited.extend_from_slice(&bytes[start..literal.range().end]);
-                let mut tokens = rsc_syntax::lex(&edited, Edition::E2024);
-                let token = tokens.next().expect("edited literal");
-                assert_eq!(token.error, None);
-                assert_eq!(token.range, 0..edited.len());
-                assert_eq!(quoted_body(literal.text()), quoted_body(&edited));
-            }
-        }
-    }
     match rules.check(&tree, Limits::default()) {
         Ok(findings) => {
             assert!(findings.is_sorted_by_key(|f| (f.range.start, f.range.end, f.rule)));
@@ -333,18 +188,8 @@ fn check_scope(rows: &ModuleFindings<'_>, clean: &[Finding<'_>]) {
     }
 }
 
-// Preserve the value and the byte or C string prefix. Neither edit can introduce an escape.
-fn quoted_body(source: &[u8]) -> (Option<u8>, &[u8]) {
-    let first = source.iter().position(|&b| b == b'"').expect("opening quote");
-    let last = source.iter().rposition(|&b| b == b'"').expect("closing quote");
-    (
-        source.first().copied().filter(|b| matches!(b, b'b' | b'c')),
-        &source[first + 1..last],
-    )
-}
-
-// The crate check runs every native group, `SourceChecks`, `AttributeChecks` and `types::Limits` on the input as a
-// crate root with each rule on. Each finding names a pinned rule, keeps an effective level and lies in the file.
+// The crate check reads the input as a crate root with each rule on. Each finding names a pinned rule, keeps an
+// effective level and lies in the file. A proved edit adds no syntax error to a file without one.
 fn crate_check(bytes: &[u8]) {
     let input = rsc_lint::resolve::Input {
         edition: Edition::E2024,
@@ -357,6 +202,7 @@ fn crate_check(bytes: &[u8]) {
     };
     let (facts, expanded) = (view.written(), view.facts());
     let (_, tree) = expanded.files().next().expect("root");
+    let valid = parse(bytes, Edition::E2024).diagnostics().is_empty();
     for token in view.occurrences("lib.rs") {
         assert!(tree.source().get(token.range.clone()).is_some());
         assert!(bytes.get(token.span.range.clone()).is_some());
@@ -378,11 +224,14 @@ fn crate_check(bytes: &[u8]) {
         assert_ne!(level, Level::Allow);
         assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
         assert!(bytes.get(hit.range.clone()).is_some());
-        let proved = hit.proved;
-        let edits = hit.edits();
-        assert!(!proved || edits.len() == 1);
-        for (edit, _, _) in edits {
-            assert!(bytes.get(edit).is_some());
+        assert!(!hit.proved || hit.edits.len() == 1);
+        for (edit, _, text) in hit.edits {
+            assert!(bytes.get(edit.clone()).is_some());
+            if hit.proved && valid {
+                let mut next = bytes.to_vec();
+                next.splice(edit, hit.correction.as_ref().unwrap_or(&text).bytes());
+                assert_eq!(parse(&next, Edition::E2024).diagnostics(), [], "{}", hit.rule);
+            }
         }
     }
 }

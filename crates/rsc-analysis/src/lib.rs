@@ -16,6 +16,7 @@ pub mod typed;
 use rsc_syntax::{Element, Kind, SyntaxNode};
 
 pub use locals::{Local, LocalKind, Locals};
+pub use lower::integer;
 pub use rsc_resolve::{Written, written};
 pub use typed::{
     Expected, INTEGERS, Selection, SelfKind, Size, Source, Ty, Typed, Types, Value, bounds, operation, unescape,

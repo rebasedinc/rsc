@@ -1,7 +1,11 @@
 //! Compare original coordinates and ordered changes. The stock sources contain close negative cases.
 //! The declarations establish the identity of the direct standard operations in each group.
 
-use super::{Case, batches::MACHINE, check, check_with, corpus, same, spelling::Finding, with_checked};
+use super::{
+    Case, check, check_with, corpus,
+    finding::{Finding, MACHINE},
+    same, with_checked,
+};
 use rsc_lint::clippy::verified::format_macros;
 use rsc_syntax::Edition;
 use std::collections::BTreeSet;
@@ -14,8 +18,6 @@ fn isolated(rule: &str, expected: Vec<Finding>) -> Vec<Finding> {
             rule: "clippy::manual_unwrap_or",
             range: 427..458,
             message: "this pattern reimplements `Option::unwrap_or`".into(),
-            advice: None,
-            related: None,
             edits: vec![(427..458, MACHINE, "v.unwrap_or(0)".into())],
         }),
         "clippy::string_add" => rows.insert(
@@ -24,8 +26,6 @@ fn isolated(rule: &str, expected: Vec<Finding>) -> Vec<Finding> {
                 rule: "clippy::string_add",
                 range: 70..75,
                 message: "you added something to a string. Consider using `String::push_str()` instead".into(),
-                advice: None,
-                related: None,
                 edits: vec![],
             },
         ),

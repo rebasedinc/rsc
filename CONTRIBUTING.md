@@ -83,12 +83,7 @@ Use the [pinned fixtures](xtask/src/compare.rs) and independent expected results
 | Comparison | What to verify |
 | --- | --- |
 | [Feature names](crates/rsc-lint/tests/fixtures/packages.rs) | Check the three findings of one offline project. |
-| [Attributes](crates/rsc-lint/tests/fixtures/stock/attributes.rs) | Compare [spans, labels and placeholders](crates/rsc-lint/tests/fixtures/attributes.rs). Keep a warning when its edit would remove a comment. |
-| [Source](crates/rsc-lint/tests/fixtures/stock/spelling.rs) | Check [spelling](crates/rsc-lint/tests/fixtures/spelling.rs) and [structure](crates/rsc-lint/tests/fixtures/structure.rs) alone and together in Rust 2021 and 2024. Verify both ranges of a split bound and each part of a [replacement](docs/content/clippy.md#compare-a-group-of-source-rules). |
-| [Expansion](crates/rsc-lint/tests/clippy/expansion.rs) | Check forwarded items, generated modules, both suggestion spans, repeated input, directive offsets and incomplete evidence. |
-| [Methods](crates/rsc-lint/tests/fixtures/stock/methods.rs) | Verify [proved edits](docs/content/clippy.md#proved-edits), both findings on `skip(0).next()` and [binding notes](crates/rsc-lint/tests/fixtures/methods.rs). Identical calls to local methods must stay silent. |
-| [Container types](crates/rsc-lint/tests/fixtures/batches.rs) | Supply the [export and element size](crates/rsc-lint/tests/clippy/batches.rs) of each type. A boxed element at the size limit stays boxed. |
-| [Probe crates](crates/rsc-lint/tests/fixtures/probes) | Check whole crates through `verified::check_crate`. A native finding that the driver does not give fails the test. |
+| [Probe crates](crates/rsc-lint/tests/fixtures/probes) | Check whole crates. A native finding that the driver does not give fails the test. Keep a warning when its edit would remove a comment. |
 
 The [fixtures](docs/content/clippy.md#compare-the-fixtures) use compiler metadata. They run no example program.
 The automatic check reports unavailable targets separately. Native tests still run on each host.

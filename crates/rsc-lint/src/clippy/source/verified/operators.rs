@@ -43,6 +43,10 @@ pub(super) const ROWS: &[Row] = &[
          redundant_comparisons self_assignment verbose_bit_mask",
         Check::Body(&[Form::Binary], check),
     ),
+    Row(
+        "precedence precedence_bits",
+        Check::Node(&[Form::Binary, Form::Method], precedence),
+    ),
 ];
 
 fn check<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
@@ -130,4 +134,42 @@ fn hidden(body: &Body<'_>, n: Node<'_>) -> bool {
         _ => true,
     };
     body.typed.number(n).is_some() && n.descendants().all(read) && body.typed.evaluated(n).is_none()
+}
+
+// An operand whose operator binds tighter than a bit operator beside it, and a call behind a closure without a block.
+fn precedence<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    if let Some(receiver) = n.method_receiver() {
+        if receiver.kind() == N::Expression && word(receiver, "|") {
+            let around = vec![(start_of(receiver), "(".to_owned()), (end_of(receiver), ")".to_owned())];
+            out.add("clippy::precedence", "precedence might not be obvious", n.range())
+                .parts(MACHINE, around);
+        }
+        return;
+    }
+    let Some([left, op, right]) = binary(n) else { return };
+    let shifts = match src(op) {
+        "&" | "|" | "^" => true,
+        "<<" | ">>" => false,
+        _ => return,
+    };
+    let competing = |operand: Node<'_>| match src(binary(operand)?[1]) {
+        "+" | "-" | "*" | "/" | "%" => Some("clippy::precedence"),
+        "<<" | ">>" if shifts => Some("clippy::precedence_bits"),
+        _ => None,
+    };
+    let Some(rule) = [left, right].into_iter().filter_map(competing).min() else {
+        return;
+    };
+    let enclosed = |operand| match competing(operand) {
+        Some(_) => format!("({})", src(operand)),
+        None => src(operand).to_owned(),
+    };
+    let gap = slice(n, left.range().end..right.range().start);
+    let gap = if gap.contains('/') {
+        gap.to_owned()
+    } else {
+        format!(" {} ", src(op))
+    };
+    out.add(rule, "operator precedence might not be obvious", n.range())
+        .replace(MACHINE, format!("{}{gap}{}", enclosed(left), enclosed(right)));
 }

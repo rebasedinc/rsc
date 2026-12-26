@@ -4,9 +4,8 @@
 use rsc_lint::{
     CheckError, Level,
     clippy::{
-        SourceMatch,
         config::ClippyConfig,
-        verified::{Found, Package, check_crate},
+        verified::{Finding, Found, Package, check_crate},
     },
     resolve::{Crate, Input},
 };
@@ -184,61 +183,56 @@ fn unreachable_items() {
         .into_iter()
         .map(|(file, hit)| {
             let source = files.iter().find(|f| f.0 == paths[file]).map_or("", |f| f.1);
-            let help = hit.advice.is_some();
-            let range = hit.range.clone();
-            let edits: Vec<_> = hit
-                .edits()
-                .into_iter()
+            let edits = hit.edits.into_iter();
+            let edits: Vec<_> = edits
                 .map(|(r, mode, text)| (source.get(r).unwrap_or_default(), mode, text))
                 .collect();
             (
                 paths[file],
-                range.start,
-                source.get(range).unwrap_or_default(),
+                hit.range.start,
+                source.get(hit.range).unwrap_or_default(),
                 edits,
-                help,
             )
         })
         .collect();
     rows.sort_by_key(|row| (row.0, row.1));
     let found: Vec<_> = rows
         .into_iter()
-        .map(|(path, _, text, edits, help)| (path, text, edits, help))
+        .map(|(path, _, text, edits)| (path, text, edits))
         .collect();
-    let row = |path, text, scope: &str, help| (path, text, vec![("pub", "MachineApplicable", scope.to_owned())], help);
+    let row = |path, text, scope: &str| (path, text, vec![("pub", "MachineApplicable", scope.to_owned())]);
     let expected = [
-        row("closed.rs", "pub struct NotExported", "pub(crate)", true),
-        row("lib.rs", "pub struct S", "pub(crate)", true),
-        row("lib.rs", "pub mod inner", "pub(crate)", true),
-        row("lib.rs", "pub fn h()", "pub(crate)", true),
-        row("lib.rs", "self::inner::h", "pub(crate)", true),
-        row("lib.rs", "pub fn method(&self)", "pub(crate)", false),
-        row("lib.rs", "pub fn ext(x: i32) -> i32;", "pub(crate)", true),
+        row("closed.rs", "pub struct NotExported", "pub(crate)"),
+        row("lib.rs", "pub struct S", "pub(crate)"),
+        row("lib.rs", "pub mod inner", "pub(crate)"),
+        row("lib.rs", "pub fn h()", "pub(crate)"),
+        row("lib.rs", "self::inner::h", "pub(crate)"),
+        row("lib.rs", "pub fn method(&self)", "pub(crate)"),
+        row("lib.rs", "pub fn ext(x: i32) -> i32;", "pub(crate)"),
         row(
             "lib.rs",
             "pub fn generic<T: Clone>(x: T) -> T\n    where\n        T: Copy,",
             "pub(crate)",
-            true,
         ),
-        row("lib.rs", "pub const C: u8", "pub(crate)", true),
-        row("lib.rs", "pub trait Bounded: Clone", "pub(crate)", true),
-        row("lib.rs", "crate::inline", "pub(crate)", true),
-        row("lib.rs", "pub struct Unused", "pub(crate)", true),
-        row("lib.rs", "pub type PrivAlias", "pub(crate)", true),
-        row("lib.rs", "pub fn f()", "pub(super)", true),
-        row("lib.rs", "pub mod leaf", "pub(super)", true),
-        row("lib.rs", "pub fn g()", "pub(crate)", true),
-        row("lib.rs", "pub struct InBody", "pub(crate)", true),
-        row("lib.rs", "pub struct A", "pub(crate)", true),
-        row("lib.rs", "super::glob_cycle_a", "pub(crate)", true),
-        row("lib.rs", "pub trait Static: Clone + 'static", "pub(crate)", true),
-        row("open.rs", "pub fn x()", "pub(super)", true),
+        row("lib.rs", "pub const C: u8", "pub(crate)"),
+        row("lib.rs", "pub trait Bounded: Clone", "pub(crate)"),
+        row("lib.rs", "crate::inline", "pub(crate)"),
+        row("lib.rs", "pub struct Unused", "pub(crate)"),
+        row("lib.rs", "pub type PrivAlias", "pub(crate)"),
+        row("lib.rs", "pub fn f()", "pub(super)"),
+        row("lib.rs", "pub mod leaf", "pub(super)"),
+        row("lib.rs", "pub fn g()", "pub(crate)"),
+        row("lib.rs", "pub struct InBody", "pub(crate)"),
+        row("lib.rs", "pub struct A", "pub(crate)"),
+        row("lib.rs", "super::glob_cycle_a", "pub(crate)"),
+        row("lib.rs", "pub trait Static: Clone + 'static", "pub(crate)"),
+        row("open.rs", "pub fn x()", "pub(super)"),
     ];
     assert_eq!(found, expected);
 }
 
 // What the crate check gives with one rule at a level of the project and each other rule off.
-fn checked<'f>(facts: &'f Crate<'_>, rule: &str, level: Level, minor: u32) -> Vec<(usize, Found<'f>)> {
+fn checked(facts: &Crate<'_>, rule: &str, level: Level, minor: u32) -> Vec<(usize, Found)> {
     let config = ClippyConfig::default();
     let package = Package {
         minor,
@@ -254,7 +248,7 @@ fn checked<'f>(facts: &'f Crate<'_>, rule: &str, level: Level, minor: u32) -> Ve
     })
 }
 
-fn unreachable_pub<'f>(facts: &'f Crate<'_>) -> Vec<(usize, SourceMatch<'f>)> {
+fn unreachable_pub(facts: &Crate<'_>) -> Vec<(usize, Finding)> {
     checked(facts, "unreachable_pub", Level::Warn, u32::MAX)
         .into_iter()
         .map(|(file, found)| (file, found.expect("valid source").1))
@@ -354,13 +348,9 @@ fn selected_branches() {
     let found: Vec<_> = unreachable_pub(&facts)
         .into_iter()
         .map(|(file, hit)| {
-            let range = hit.range.clone();
-            let edits: Vec<_> = hit
-                .edits()
-                .into_iter()
-                .map(|(at, _, text)| (lib.get(at), text))
-                .collect();
-            (paths[file], lib.get(range), edits)
+            let edits = hit.edits.into_iter();
+            let edits: Vec<_> = edits.map(|(at, _, text)| (lib.get(at), text)).collect();
+            (paths[file], lib.get(hit.range), edits)
         })
         .collect();
     assert_eq!(

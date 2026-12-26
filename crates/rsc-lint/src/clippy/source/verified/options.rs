@@ -26,6 +26,16 @@ pub(super) const ROWS: &[Row] = &[
         Check::Node(&[Form::Method], mapped),
     ),
     Row(
+        "option_env_unwrap",
+        Check::Node(&[Form::Method], |_, n, out| {
+            let compiled = n.method_receiver().and_then(called) == Some("option_env");
+            if compiled && matches!(method_name(n), Some("expect" | "unwrap")) {
+                let message = "this will panic at run-time if the environment variable doesn't exist at compile-time";
+                out.add("clippy::option_env_unwrap", message, n.range());
+            }
+        }),
+    ),
+    Row(
         "question_mark_used",
         Check::Node(&[Form::Try], |cx, n, out| {
             // The rule does not read constants yet.

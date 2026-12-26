@@ -24,6 +24,10 @@ pub(super) const ROWS: &[Row] = &[
         "block_scrutinee branches_sharing_code equatable_if_let redundant_else same_functions_in_if_condition",
         Check::Node(&[Form::If], condition),
     ),
+    Row(
+        "else_if_without_else needless_else",
+        Check::Node(&[Form::If], alternative),
+    ),
     Row("blocks_in_conditions", Check::Body(&[Form::If, Form::Match], braces)),
     Row(
         "manual_range_patterns needless_borrowed_reference ref_patterns rest_pattern_accessible_field \
@@ -95,6 +99,29 @@ fn initialized<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
                 format!("let {key} = if {} {{ {} }} else {{ {} }};", src(test), src(r), src(v)),
             );
         }
+    }
+}
+
+fn alternative<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let Some((_, then, Some(next))) = branches(n) else {
+        return;
+    };
+    if let Some((_, _, None)) = branches(next) {
+        out.add(
+            "clippy::else_if_without_else",
+            "`if` expression with an `else if`, but without a final `else`",
+            next.range(),
+        );
+    }
+    let text = slice(n, then.range().end..next.range().end);
+    if next.kind() == N::Block && first(next).is_none() && text.split_whitespace().collect::<String>() == "else{}" {
+        let end = next.range().end;
+        out.add(
+            "clippy::needless_else",
+            "this `else` branch is empty",
+            end - text.trim_start().len()..end,
+        )
+        .replace(MACHINE, "");
     }
 }
 

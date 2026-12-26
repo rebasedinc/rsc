@@ -1,3 +1,23 @@
+//! The spelling of literals, operators, items, imports, patterns, bounds and gaps, written and from a macro.
+#![warn(clippy::almost_complete_range, clippy::builtin_type_shadow, clippy::cfg_not_test)]
+#![warn(clippy::decimal_literal_representation, clippy::double_parens, clippy::else_if_without_else)]
+#![warn(clippy::field_scoped_visibility_modifiers, clippy::inconsistent_digit_grouping, clippy::inline_modules)]
+#![warn(clippy::inline_trait_bounds, clippy::int_plus_one, clippy::just_underscores_and_digits)]
+#![warn(clippy::large_digit_groups, clippy::let_with_type_underscore, clippy::mistyped_literal_suffixes)]
+#![warn(clippy::mixed_case_hex_literals, clippy::multi_assignments, clippy::multiple_bound_locations)]
+#![warn(clippy::needless_arbitrary_self_type, clippy::needless_else, clippy::needless_pub_self)]
+#![warn(clippy::needless_raw_string_hashes, clippy::needless_raw_strings, clippy::octal_escapes)]
+#![warn(clippy::option_env_unwrap, clippy::partial_pub_fields, clippy::possible_missing_comma)]
+#![warn(clippy::possible_missing_else, clippy::precedence, clippy::precedence_bits, clippy::pub_use)]
+#![warn(clippy::pub_with_shorthand, clippy::pub_without_shorthand, clippy::redundant_at_rest_pattern)]
+#![warn(clippy::redundant_field_names, clippy::redundant_static_lifetimes)]
+#![warn(clippy::separated_literal_suffix, clippy::single_char_lifetime_names, clippy::single_component_path_imports)]
+#![warn(clippy::suspicious_assignment_formatting, clippy::suspicious_else_formatting)]
+#![warn(clippy::suspicious_operation_groupings, clippy::suspicious_unary_op_formatting, clippy::tabs_in_doc_comments)]
+#![warn(clippy::unnecessary_self_imports, clippy::unneeded_field_pattern, clippy::unneeded_wildcard_pattern)]
+#![warn(clippy::unnested_or_patterns, clippy::unreadable_literal, clippy::unsafe_removed_from_name)]
+#![warn(clippy::unseparated_literal_suffix, clippy::unused_rounding, clippy::unused_unit)]
+#![warn(clippy::unusual_byte_groupings, clippy::zero_prefixed_literal)]
 #![allow(dead_code, unused, unused_parens)]
 #[cfg(not(test))]
 pub fn library_only() {}
@@ -99,7 +119,7 @@ pub fn numbers() {
 }
 
 #[allow(clippy::pedantic)]
-#[deny(clippy::unseparated_literal_suffix)]
+#[warn(clippy::unseparated_literal_suffix)]
 pub fn keep_suffix() {
     let _ = (9_87654u32, 9_87654);
 }
@@ -479,4 +499,44 @@ emit_items! {
     pub fn forwarded(x: i32, y: i32) {
         let result: _ = core::hint::black_box((x + y));
     }
+}
+
+// A macro can write its input two times. Each finding of the input counts one time.
+macro_rules! twice {
+    ($($item:item)*) => {
+        mod left { $($item)* }
+        mod right { $($item)* }
+    }
+}
+twice! {
+    pub struct Held;
+    impl Held { pub fn split<T: Copy>(self: &Self) where T: Send, T: Sync {} }
+    pub fn execute<F: Fn() -> ()>(f: F) -> () { f(); () }
+    pub fn literals(a: u32) { let _ = (1_23456, r##"abc"##, a + 1 << 2); }
+    pub mod child { pub use core::fmt; }
+}
+macro_rules! renames {
+    () => { use std::{fmt::{self}, cell::UnsafeCell as Cell, mem::MaybeUninit as Buffer, cell::UnsafeCell as Slot}; }
+}
+mod renamed { renames!(); }
+
+pub fn shadowed_macro() {
+    let _ = option_env!("x").unwrap();
+    macro_rules! option_env { ($s:literal) => { Some($s) } }
+    let _ = option_env!("x").unwrap();
+}
+
+#[clippy::msrv = "1.16"]
+pub fn before_shorthand(width: u8, c: char) -> bool {
+    let _ = Size { width: width, r#type: 1 };
+    let _ = 'a'..'z';
+    match c { 'a'..'z' => true, _ => false }
+}
+
+// The driver compares columns in characters.
+pub fn columns() {
+    let é = [8
+              -2];
+    let ü = [7
+             -3];
 }

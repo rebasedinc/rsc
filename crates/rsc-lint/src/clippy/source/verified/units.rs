@@ -1,10 +1,61 @@
 use super::*;
 use rsc_analysis::Ty;
 
-pub(super) const ROWS: &[Row] = &[Row(
-    "let_unit_value",
-    Check::Body(&[Form::Binary, Form::Statement], check),
-)];
+pub(super) const ROWS: &[Row] = &[
+    Row("let_unit_value", Check::Body(&[Form::Binary, Form::Statement], check)),
+    Row(
+        "unused_unit",
+        Check::Node(&[Form::Statement, Form::Jump, Form::Fn, Form::Path], unused),
+    ),
+];
+
+// `()`, also with a comment inside.
+fn empty(n: Node<'_>) -> bool {
+    src(n).starts_with('(') && tokens(n).map(|(w, _)| w).eq(["(", ")"])
+}
+
+/// The pinned `unused_unit`: a last expression `()`, the `()` of a `return` or a `break`, and the return type `()`.
+fn unused<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    const RULE: &str = "clippy::unused_unit";
+    let (message, span) = match form(n) {
+        Form::Statement if empty(n) => ("unneeded unit expression", n.range()),
+        Form::Jump => match n.child_nodes().last().filter(|v| empty(*v)) {
+            Some(value) => ("unneeded `()`", value.range()),
+            None => return,
+        },
+        Form::Fn | Form::Path => {
+            let result = n.child_nodes().filter(|c| c.kind() == N::Type).last();
+            let arrow = n.children().find_map(|c| match c {
+                Element::Token(Kind::Punct(b'-'), r) => Some(r.start),
+                _ => None,
+            });
+            let Some((result, arrow)) = result.filter(|t| empty(*t)).zip(arrow) else {
+                return;
+            };
+            if form(n) == Form::Fn {
+                let Some(body) = child(n, N::Block) else { return };
+                // The result of an `async fn` is a future. From the 2024 edition, a body that never ends needs the type.
+                let never = || super::result(body).is_some_and(super::lets::diverges);
+                if word(n, "async") || n.edition() >= rsc_syntax::Edition::E2024 && never() {
+                    return;
+                }
+            }
+            let start = n.range().start;
+            let head = slice(n, start..arrow).trim_end();
+            let (start, end) = (start + head.len(), result.range().end);
+            // The line break in front of the arrow can end a comment.
+            let comment = head.lines().last().is_some_and(|line| line.contains("//"));
+            out.add(RULE, "unneeded unit return type", start..end).edit(
+                if comment { arrow } else { start }..end,
+                MACHINE,
+                "",
+            );
+            return;
+        }
+        _ => return,
+    };
+    out.add(RULE, message, span).replace(MACHINE, "");
+}
 
 /// The pinned `let_unit_value`: a `let` of a value of the unit type, or an assignment of one to `_`. The type of the
 /// value must be known. A `cfg` in the statement can change that type in another build, so the rule skips it.

@@ -1469,7 +1469,7 @@ const DERIVED: [&str; 9] = [
 ];
 
 /// The value and the suffix of an integer literal.
-pub(crate) fn integer(text: &str) -> Option<(u128, &str)> {
+pub fn integer(text: &str) -> Option<(u128, &str)> {
     let (radix, digits) = match text.split_at_checked(2) {
         Some(("0x", rest)) => (16, rest),
         Some(("0o", rest)) => (8, rest),

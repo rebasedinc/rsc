@@ -1,3 +1,8 @@
+//! Calls of standard methods, and the same calls on types and traits of the crate.
+#![warn(clippy::bytes_count_to_len, clippy::bytes_nth, clippy::filter_next, clippy::get_first)]
+#![warn(clippy::get_last_with_len, clippy::iter_count, clippy::iter_next_slice, clippy::iter_nth)]
+#![warn(clippy::iter_nth_zero, clippy::iter_skip_next, clippy::iter_skip_zero, clippy::iterator_step_by_zero)]
+#![warn(clippy::needless_as_bytes, clippy::sliced_string_as_bytes)]
 pub fn text(s: &str, i: usize) {
     let _ = s.bytes().count();
     let _ = s.bytes().nth(i);

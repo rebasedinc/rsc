@@ -130,12 +130,9 @@ impl Uses<'_, '_> {
             return;
         };
         let report = out.add(rule, format!("use of a disallowed {kind} `{}`", entry.path), span);
-        let reason = entry.reason.map(|r| r.to_owned().into());
+        report.finding.note = entry.reason.map(str::to_owned);
         if let Some(new) = entry.replacement {
-            report.replace(MACHINE, new.to_owned());
-            report.finding.advice = Some(("help", reason.unwrap_or_else(|| "use".into())));
-        } else {
-            report.finding.advice = reason.map(|r| ("note", r));
+            report.replace(MACHINE, new);
         }
     }
 

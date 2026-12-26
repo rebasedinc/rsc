@@ -12,24 +12,18 @@ use std::{
 
 use crate::{command, step, wait};
 
-#[path = "../../crates/rsc-lint/tests/fixtures/attributes.rs"]
-mod attributes;
-#[path = "../../crates/rsc-lint/tests/fixtures/batches.rs"]
-mod batches;
 #[path = "../../crates/rsc-lint/tests/fixtures/cases.rs"]
 mod cases;
 mod configured;
 #[path = "../../crates/rsc-lint/tests/fixtures/corpus.rs"]
 mod corpus;
-#[path = "../../crates/rsc-lint/tests/fixtures/methods.rs"]
-mod methods;
+#[path = "../../crates/rsc-lint/tests/fixtures/finding.rs"]
+mod finding;
 #[path = "../../crates/rsc-lint/tests/fixtures/packages.rs"]
 mod packages;
 mod recorded;
-#[path = "../../crates/rsc-lint/tests/fixtures/spelling.rs"]
-mod spelling;
-#[path = "../../crates/rsc-lint/tests/fixtures/structure.rs"]
-mod structure;
+
+use finding::Finding;
 
 pub(super) fn run(paths: &[OsString]) -> Result<(), String> {
     let mut query = command("rustc")?
@@ -274,7 +268,7 @@ pub(super) fn record() -> Result<(), String> {
 struct Fixture {
     name: &'static str,
     tests: &'static [&'static str],
-    expected: fn(bool) -> Vec<spelling::Finding>,
+    expected: fn(bool) -> Vec<Finding>,
     input: Input,
 }
 
@@ -282,14 +276,9 @@ enum Input {
     Cargo,
     Configured,
     Resolved(&'static str),
-    Source {
-        path: &'static str,
-        source: &'static str,
-        flags: &'static [&'static str],
-    },
 }
 
-fn fixtures() -> [Fixture; 38] {
+fn fixtures() -> [Fixture; 34] {
     [
         Fixture {
             name: "Cargo",
@@ -305,64 +294,6 @@ fn fixtures() -> [Fixture; 38] {
             ],
             expected: |_| packages::expected(),
             input: Input::Cargo,
-        },
-        Fixture {
-            name: "attributes",
-            tests: &[
-                "attribute_suite",
-                "attribute_ranges",
-                "attribute_versions",
-                "inherited_attribute_levels",
-            ],
-            expected: attributes::expected,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/attributes.rs",
-                source: attributes::SOURCE,
-                flags: &["-Aclippy::all", "--test"],
-            },
-        },
-        Fixture {
-            name: "source spellings",
-            tests: &[
-                "source_spellings",
-                "raw_string_preferences",
-                "numeric_options",
-                "expansion::nested_forwarding",
-                "expansion::unit_order",
-                "expansion::literal_origins",
-                "expansion::signature_origins",
-                "expansion::environment_identity",
-                "expansion::repeated_input",
-                "expansion::incomplete_facts",
-                "expansion::generated_imports",
-                "expansion::checked_import_deletions",
-            ],
-            expected: spelling::expected,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/spelling.rs",
-                source: spelling::SOURCE,
-                flags: &["-Aclippy::all"],
-            },
-        },
-        Fixture {
-            name: "methods",
-            tests: &["method_calls_match_driver", "stock_controls", "proved_edits"],
-            expected: methods::expected,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/methods.rs",
-                source: methods::SOURCE,
-                flags: &["-Aclippy::all"],
-            },
-        },
-        Fixture {
-            name: "container types",
-            tests: &["resolved::types", "resolved::limits"],
-            expected: batches::types,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/types.rs",
-                source: batches::TYPES,
-                flags: &["-Aclippy::all"],
-            },
         },
         Fixture {
             name: "signatures",
@@ -396,7 +327,7 @@ fn fixtures() -> [Fixture; 38] {
         },
         Fixture {
             name: "docs",
-            tests: &["verified::docs", "verified::included_paragraphs"],
+            tests: &["verified::docs"],
             expected: corpus::docs,
             input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/docs.rs"),
         },
@@ -689,7 +620,7 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
         "{} native checks passed. Each fixture used one driver invocation. Clippy retains the decisions.\n",
         tests.len()
     );
-    println!("Each check must meet its own expectations. Differences include changes to advice and edits.\n");
+    println!("Each check must meet its own expectations. Differences include changes to edits.\n");
     println!("| Fixture | Rule | Driver | Native | Comparison |");
     println!("| --- | --- | ---: | ---: | --- |");
     let mut compared = BTreeMap::new();
@@ -735,9 +666,9 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
     Ok(())
 }
 
-// A missing occurrence must not shift the comparison of later messages, advice and edits.
+// A missing occurrence must not shift the comparison of later messages and edits.
 // Pair equal ranges in occurrence order. A range change leaves an unmatched occurrence on each side.
-fn compare_rule(driver: &[spelling::Finding], native: &[spelling::Finding], mut report: impl FnMut(String)) {
+fn compare_rule(driver: &[Finding], native: &[Finding], mut report: impl FnMut(String)) {
     if driver == native {
         return;
     }
@@ -759,12 +690,7 @@ fn compare_rule(driver: &[spelling::Finding], native: &[spelling::Finding], mut 
         }
         previous = Some(i);
         let b = &native[i];
-        for (changed, field) in [
-            (a.message != b.message, "message"),
-            (a.advice != b.advice, "advice"),
-            (a.related != b.related, "related location or label"),
-            (a.edits != b.edits, "edits"),
-        ] {
+        for (changed, field) in [(a.message != b.message, "message"), (a.edits != b.edits, "edits")] {
             if changed {
                 report(format!("{field} at `{r:?}`"));
             }
@@ -807,7 +733,7 @@ fn library(channel: &str) -> std::process::Command {
 }
 
 impl Fixture {
-    fn compare(&self, channel: &str, expected: &[spelling::Finding]) -> Result<(), String> {
+    fn compare(&self, channel: &str, expected: &[Finding]) -> Result<(), String> {
         match self.input {
             Input::Configured => configured::compare(channel, self.name, expected),
             Input::Cargo => cargo_findings(channel, expected),
@@ -817,20 +743,12 @@ impl Fixture {
                 driver.arg("-Aclippy::all");
                 compare_findings(&label, driver, path, expected, |line, hit| resolved(line, path, hit))
             }
-            Input::Source { path, source, flags } => {
-                let label = format!("{channel} {}", self.name);
-                let mut driver = library(channel);
-                driver.args(flags);
-                compare_findings(&label, driver, path, expected, |line, hit| {
-                    matches_finding(line, source, hit)
-                })
-            }
         }
     }
 }
 
 // Cargo metadata must work without a registry cache or access to the network.
-fn cargo_findings(channel: &str, expected: &[spelling::Finding]) -> Result<(), String> {
+fn cargo_findings(channel: &str, expected: &[Finding]) -> Result<(), String> {
     let scratch = std::env::temp_dir().join(format!("rsc-cargo-{}", std::process::id()));
     fs::create_dir(&scratch).map_err(|e| format!("create {}: {e}", scratch.display()))?;
     let result = compare_packages(channel, &scratch, expected);
@@ -838,7 +756,7 @@ fn cargo_findings(channel: &str, expected: &[spelling::Finding]) -> Result<(), S
     result
 }
 
-fn compare_packages(channel: &str, root: &Path, expected: &[spelling::Finding]) -> Result<(), String> {
+fn compare_packages(channel: &str, root: &Path, expected: &[Finding]) -> Result<(), String> {
     fs::create_dir(root.join("src"))
         .and_then(|()| fs::write(root.join("Cargo.toml"), packages::MANIFEST))
         .and_then(|()| fs::write(root.join("src/lib.rs"), "pub fn value() -> usize { 1 }\n"))
@@ -855,7 +773,8 @@ fn compare_packages(channel: &str, root: &Path, expected: &[spelling::Finding]) 
         .args(["--crate-name", "tc2_attrs_next", "-Aclippy::all"]);
     let label = format!("{channel} Cargo");
     compare_findings(&label, driver, "src/lib.rs", expected, |line, hit| {
-        line.matches(r#""file_name":"src/lib.rs""#).count() == 1 && matches_finding(line, packages::MANIFEST, hit)
+        let help = format!(r#""message":{:?},"code":null,"level":"help""#, packages::help(hit));
+        resolved(line, "src/lib.rs", hit) && line.contains(&help)
     })
 }
 
@@ -863,8 +782,8 @@ fn compare_findings(
     label: &str,
     mut driver: std::process::Command,
     path: &str,
-    expected: &[spelling::Finding],
-    matches: impl Fn(&str, &spelling::Finding) -> bool + Send,
+    expected: &[Finding],
+    matches: impl Fn(&str, &Finding) -> bool + Send,
 ) -> Result<(), String> {
     let rules: BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
     let mut child = driver
@@ -885,7 +804,6 @@ fn compare_findings(
     let (status, ()) = drain(label, &mut child, move || {
         let mut input = BufReader::new(stderr);
         let mut line = String::new();
-        let mut first_exclusion = true;
         let plural = if expected.len() == 1 { "" } else { "s" };
         let summary = format!(r#""message":"{} warning{plural} emitted","code":null"#, expected.len());
         for hit in expected.iter().map(Some).chain([None]) {
@@ -899,15 +817,6 @@ fn compare_findings(
                 return Err(format!(
                     "{label}: missing, truncated or oversized diagnostic for {hit:?}"
                 ));
-            }
-            if let Some(hit) = hit
-                && let Some(note) = spelling::note(hit.rule)
-            {
-                // Clippy prints the coverage note only on the first visible exclusion in a compilation.
-                let required = hit.rule != "clippy::cfg_not_test" || std::mem::take(&mut first_exclusion);
-                if line.contains(&format!(r#""message":"{note}","code":null,"level":"note""#)) != required {
-                    return Err(format!("{label}: unexpected note for {hit:?}\nreceived {line}"));
-                }
             }
             match hit {
                 Some(hit) if !matches(line.trim_end(), hit) => {
@@ -933,130 +842,6 @@ fn compare_findings(
         expected.len()
     );
     Ok(())
-}
-
-// Match the pinned driver's compact output for controlled ASCII fixtures. Reject a changed shape.
-// Check the primary and every suggested replacement at their own source coordinates.
-fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
-    let header = format!(
-        r#""message":{:?},"code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
-        hit.message, hit.rule
-    );
-    if let Some((level, text)) = &hit.advice
-        && !line.contains(&format!(r#""message":{text:?},"code":null,"level":"{level}""#))
-    {
-        return false;
-    }
-    if hit.rule == "clippy::unneeded_field_pattern" {
-        let advice = line
-            .split(r#""message":""#)
-            .filter(|part| part.starts_with("try with "))
-            .filter_map(|part| part.split_once('"').map(|(text, _)| text));
-        if !advice.eq(hit.advice.as_ref().map(|(_, text)| text.as_str())) {
-            return false;
-        }
-    }
-    let mut spans = line.split(r#""byte_start":"#);
-    if !spans.next().is_some_and(|head| head.contains(&header)) {
-        return false;
-    }
-    let exact_span = |span: &str, range: &std::ops::Range<usize>| {
-        span.starts_with(&format!(r#"{},"byte_end":{},"#, range.start, range.end))
-            && span.contains(r#""is_primary":true"#)
-    };
-    let no_edit = r#""suggested_replacement":null,"suggestion_applicability":null"#;
-    let labeled = hit.rule == "clippy::repr_packed_without_abi";
-    if labeled {
-        let (Some((range, text)), Some(label)) = (&hit.related, spans.next()) else {
-            return false;
-        };
-        if !label.starts_with(&format!(r#"{},"byte_end":{},"#, range.start, range.end))
-            || !label.contains(r#""is_primary":false"#)
-            || !label.contains(&format!(r#""label":{text:?}"#))
-            || !label.contains(no_edit)
-        {
-            return false;
-        }
-    }
-    // The generated warning and its edit each carry a call span and a definition span.
-    let expansion = |spans: &mut std::str::Split<'_, &str>| {
-        if hit.rule != "clippy::double_parens" || source.get(hit.range.clone()) != Some("(q - p)") {
-            return true;
-        }
-        let definition = "macro_rules! emit_items";
-        let (Some(start), Some(call)) = (source.find(definition), source.find("emit_items! {")) else {
-            return false;
-        };
-        let matches = |span: &str, a: usize, b: usize| {
-            span.starts_with(&format!(r#"{a},"byte_end":{b},"#))
-                && span.contains(r#""is_primary":false"#)
-                && span.contains(no_edit)
-                && span.contains(r#""expansion":null"#)
-        };
-        spans.next().is_some_and(|s| {
-            matches(s, call, source.trim_end().len()) && s.contains(r#""macro_decl_name":"emit_items!""#)
-        }) && spans
-            .next()
-            .is_some_and(|s| matches(s, start, start + definition.len()))
-    };
-    let Some(primary) = spans.next() else { return false };
-    if !exact_span(primary, &hit.range) || !primary.contains(no_edit) || !expansion(&mut spans) {
-        return false;
-    }
-    // A source denial can add a note before the suggestions. It must select this rule.
-    if primary.contains(r#""message":"the lint level is defined here""#) {
-        let Some(start) = source.find(hit.rule) else {
-            return false;
-        };
-        let Some(note) = spans.next() else { return false };
-        if !exact_span(note, &(start..start + hit.rule.len())) || !note.contains(no_edit) {
-            return false;
-        }
-    }
-    if !labeled && let Some((range, message)) = &hit.related {
-        let Some(other) = spans.next() else { return false };
-        if !exact_span(other, range) || !other.contains(no_edit) {
-            return false;
-        }
-        if message.is_empty() {
-            // Both occurrences of a split bound belong to the primary diagnostic.
-            if primary.contains(r#""children":"#) || !other.contains(r#""label":null"#) {
-                return false;
-            }
-        } else if !primary.contains(&format!(r#""message":"{message}""#)) {
-            return false;
-        }
-    }
-    // The driver anchors the two pieces of format_collect advice to different expressions.
-    if hit.rule == "clippy::format_collect" {
-        let Some(chain) = source.get(hit.range.clone()) else {
-            return false;
-        };
-        let (Some(start), Some(end)) = (chain.find("format!("), chain.rfind(").collect")) else {
-            return false;
-        };
-        let Some(help) = spans.next() else { return false };
-        if !exact_span(help, &(hit.range.start + start..hit.range.start + end)) || !help.contains(no_edit) {
-            return false;
-        }
-    }
-    if matches!(
-        hit.rule,
-        "clippy::duplicated_attributes" | "clippy::chunks_exact_to_as_chunks"
-    ) {
-        let Some(help) = spans.next() else { return false };
-        if !exact_span(help, &hit.range) || !help.contains(no_edit) {
-            return false;
-        }
-    }
-    for (range, mode, text) in &hit.edits {
-        let Some(span) = spans.next() else { return false };
-        let edit = format!(r#""suggested_replacement":{text:?},"suggestion_applicability":"{mode}""#);
-        if !exact_span(span, range) || !span.contains(&edit) || !expansion(&mut spans) {
-            return false;
-        }
-    }
-    spans.next().is_none()
 }
 
 // Drain the pipe while the child deadline runs. Drop the pipe on the first error.
@@ -1091,7 +876,7 @@ pub(super) fn capture(
 }
 
 // Other source locations and the origin of the diagnostic. Expansion sites belong to the driver.
-fn context(hit: &spelling::Finding) -> (bool, Vec<std::ops::Range<usize>>) {
+fn context(hit: &Finding) -> (bool, Vec<std::ops::Range<usize>>) {
     let one = |span| (false, std::iter::once(span).collect());
     match (hit.rule, hit.range.start) {
         ("clippy::many_single_char_names", 28) => (false, vec![35..36, 42..43, 59..60, 74..75, 89..90, 104..105]),
@@ -1132,7 +917,7 @@ fn context(hit: &spelling::Finding) -> (bool, Vec<std::ops::Range<usize>>) {
 
 // Match the controlled ASCII sources in driver order. A child note can precede a multipart replacement.
 // A desugared loop also reports the original call and the compiler's empty definition site.
-fn resolved(line: &str, path: &str, hit: &spelling::Finding) -> bool {
+fn resolved(line: &str, path: &str, hit: &Finding) -> bool {
     let header = format!(
         r#""message":{:?},"code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
         hit.message, hit.rule

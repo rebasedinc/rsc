@@ -19,6 +19,15 @@ pub(super) const ROWS: &[Row] = &[
         "inconsistent_struct_constructor init_numbered_fields",
         Check::Node(&[Form::Aggregate], constructor),
     ),
+    Row("redundant_field_names", Check::Node(&[Form::Aggregate], shorthand)),
+    Row(
+        "field_scoped_visibility_modifiers partial_pub_fields",
+        Check::Node(&[Form::Struct], visible),
+    ),
+    Row(
+        "needless_pub_self pub_with_shorthand pub_without_shorthand",
+        Check::Node(&[Form::Visibility], restricted),
+    ),
     Row(
         "default_constructed_unit_structs",
         Check::Body(&[Form::Call], super::defaults::unit),
@@ -413,4 +422,80 @@ fn enum_default<'a>(root: Node<'a>, i: Node<'_>, t: &str) -> Option<(Node<'a>, N
                 })
         })
         .map(|f| (def, f))
+}
+
+// `S { x: x }` is `S { x }`.
+fn shorthand<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    if cx.minor < 17 || !src(n).ends_with('}') {
+        return;
+    }
+    for part in parts(n).windows(3) {
+        if let [(field, name), (":", _), (value, end)] = part
+            && symbol(field) == symbol(value)
+        {
+            out.add(
+                "clippy::redundant_field_names",
+                "redundant field names in struct initialization",
+                name.start..end.end,
+            )
+            .replace(MACHINE, (*field).to_owned());
+        }
+    }
+}
+
+fn visible<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let public = |f: Node<'_>| exported(f).is_some();
+    // The first field decides, and only the first other one counts.
+    let usual = fields(n).next().is_some_and(public);
+    if let Some(odd) = fields(n).find(|f| public(*f) != usual) {
+        let start = declared(odd).start;
+        out.add(
+            "clippy::partial_pub_fields",
+            "mixed usage of pub and non-pub fields",
+            child(odd, N::Visibility).map_or(start..start, |v| v.range()),
+        );
+    }
+    for scope in fields(n).filter_map(|f| child(f, N::Visibility)) {
+        if src(scope) != "pub" && token(scope, "self").is_none() {
+            out.add(
+                "clippy::field_scoped_visibility_modifiers",
+                "scoped visibility modifier on a field",
+                scope.range(),
+            );
+        }
+    }
+}
+
+fn restricted<'a>(cx: &Cx<'a>, v: Node<'a>, out: &mut Output) {
+    let mut around = cx.parents(v);
+    let item = around.next().filter(|i| i.kind() == N::Item);
+    let owner = around.find(|i| i.kind() == N::Item).map(form);
+    if item.is_none() || matches!(owner, Some(Form::Impl | Form::Trait | Form::ExternBlock)) {
+        return;
+    }
+    let words: Vec<_> = tokens(v).map(|(w, _)| w).collect();
+    let (long, scope) = match words[..] {
+        ["pub", "(", "in", scope @ ("self" | "super" | "crate"), ")"] => (true, scope),
+        ["pub", "(", scope @ ("self" | "super" | "crate"), ")"] => (false, scope),
+        _ => return,
+    };
+    if scope == "self" {
+        let message = format!("unnecessary `pub({}self)`", if long { "in " } else { "" });
+        out.add("clippy::needless_pub_self", message, v.range())
+            .replace(MACHINE, "");
+    }
+    let (rule, message, text) = if long {
+        (
+            "clippy::pub_without_shorthand",
+            "usage of `pub` with `in`",
+            format!("pub({scope})"),
+        )
+    } else {
+        (
+            "clippy::pub_with_shorthand",
+            "usage of `pub` without `in`",
+            format!("pub(in {scope})"),
+        )
+    };
+    out.add(rule, message, v.range()).replace(MACHINE, text);
 }

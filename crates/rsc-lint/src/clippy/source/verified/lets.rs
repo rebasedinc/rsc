@@ -8,10 +8,26 @@ const LATE: &str = "clippy::needless_late_init";
 /// The most `let` values that one answer follows.
 const STEPS: usize = 16;
 
-pub(super) const ROWS: &[Row] = &[Row(
-    "needless_late_init redundant_locals",
-    Check::Body(&[Form::Block], check),
-)];
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        "needless_late_init redundant_locals",
+        Check::Body(&[Form::Block], check),
+    ),
+    Row(
+        "let_with_type_underscore",
+        Check::Node(&[Form::Statement], |_, s, out| {
+            let stated = child(s, N::Type).filter(|t| src(*t) == "_" && word(s, "let"));
+            if let Some((pattern, stated)) = child(s, N::Pattern).zip(stated) {
+                out.add(
+                    "clippy::let_with_type_underscore",
+                    "variable declared with type underscore",
+                    declared(s),
+                )
+                .edit(pattern.range().end..stated.range().end, MACHINE, "");
+            }
+        }),
+    ),
+];
 
 fn check<'a>(body: &Body<'a>, block: Node<'a>, out: &mut Output) {
     let lets = Lets {
@@ -399,7 +415,7 @@ fn never(branch: Node<'_>, open: bool) -> bool {
 }
 
 // Whether the control certainly never passes an expression: it leaves, or each of its branches leaves.
-fn diverges(e: Node<'_>) -> bool {
+pub(super) fn diverges(e: Node<'_>) -> bool {
     let e = bare(e);
     match e.kind() {
         N::Block => e.child_nodes().any(|s| {

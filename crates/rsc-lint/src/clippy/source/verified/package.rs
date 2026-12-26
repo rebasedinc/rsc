@@ -1,6 +1,5 @@
-//! One crate as the driver checks it in one build: the walk of the rows, [`SourceChecks`], [`AttributeChecks`] and
-//! [`types::Limits`] on each module file, and rustc `unreachable_pub`, with the levels of the package, the crate and each
-//! file.
+//! One crate as the driver checks it in one build: the walk of the rows on each module file and rustc `unreachable_pub`,
+//! with the levels of the package, the crate and each file.
 
 use std::collections::BTreeSet;
 
@@ -8,11 +7,7 @@ use super::*;
 use crate::{
     CheckError,
     catalog::{self, Entry, clippy},
-    clippy::{
-        AttributeChecks, Decision, SourceChecks, SourcePolicy,
-        source::{SINGLE_COMPONENT_PATH_IMPORTS, direct_imports},
-        types,
-    },
+    clippy::{Decision, SourcePolicy},
 };
 
 /// The settings of the package around one crate. The host reads them, and the check reads no file.
@@ -32,7 +27,7 @@ pub struct Package<'a> {
 }
 
 /// A finding with its effective level, or the error of a file.
-pub type Found<'f> = Result<(Level, SourceMatch<'f>), CheckError<'static>>;
+pub type Found = Result<(Level, Finding), CheckError<'static>>;
 
 // The rules of the passes before expansion. The driver runs them on each loaded file before `cfg` removes code
 // (attrs::EarlyAttributes, nonstandard_macro_braces), so they also report inactive code.
@@ -129,6 +124,7 @@ impl Levels<'_> {
 const ROWS: &[&[Row]] = &[
     amounts::ROWS,
     arithmetic::ROWS,
+    super::attributes::ROWS,
     bindings::ROWS,
     booleans::ROWS,
     borrows::ROWS,
@@ -151,6 +147,7 @@ const ROWS: &[&[Row]] = &[
     lengths::ROWS,
     lets::ROWS,
     lifetimes::ROWS,
+    literals::ROWS,
     loops::ROWS,
     matches::ROWS,
     members::ROWS,
@@ -162,6 +159,7 @@ const ROWS: &[&[Row]] = &[
     operators::ROWS,
     options::ROWS,
     pairs::ROWS,
+    patterns::ROWS,
     platform::ROWS,
     recursion::ROWS,
     references::ROWS,
@@ -169,6 +167,7 @@ const ROWS: &[&[Row]] = &[
     returns::ROWS,
     settings::ROWS,
     signatures::ROWS,
+    spacing::ROWS,
     spans::ROWS,
     spelling::ROWS,
     standard::ROWS,
@@ -177,6 +176,7 @@ const ROWS: &[&[Row]] = &[
     strings::ROWS,
     stripping::ROWS,
     traits::ROWS,
+    super::types::ROWS,
     units::ROWS,
     versions::ROWS,
 ];
@@ -286,13 +286,13 @@ fn walk<'a>(mut cx: Cx<'a>, selected: &Selected, out: &mut Output) {
 /// `code` is the same crate with the output of its macros, and `store` holds the records of the other crates.
 /// A file with a syntax error or an unreadable policy gives its error and no finding. Syntax that only needs a nightly
 /// feature is no error: the compiler checks the feature, as for the driver.
-pub fn check_crate<'f>(
-    facts: &'f rsc_resolve::Crate<'_>,
+pub fn check_crate(
+    facts: &rsc_resolve::Crate<'_>,
     code: &rsc_analysis::Source<'_>,
     store: rsc_analysis::store::Store,
     package: &Package<'_>,
     level: impl Fn(Entry<'static>) -> Level,
-) -> Vec<(usize, Found<'f>)> {
+) -> Vec<(usize, Found)> {
     // A conditional attribute that the host cannot decide counts as inactive.
     let policies: Vec<_> = facts
         .files()
@@ -329,11 +329,6 @@ pub fn check_crate<'f>(
     let types = rsc_analysis::Types::new(facts, code, store);
     let krate = Krate::new(facts, &types, package, levels);
     let config = package.config;
-    let limits = types::Limits {
-        avoid_breaking_exported_api: config.boolean("avoid-breaking-exported-api") != Some(false),
-        complexity: config.integer("type-complexity-threshold").unwrap_or(u64::MAX),
-        vec_box: config.integer("vec-box-size-threshold").unwrap_or(u64::MAX),
-    };
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for (file, (path, tree)) in facts.files().enumerate() {
@@ -360,7 +355,6 @@ pub fn check_crate<'f>(
         };
         let mut found = Output::default();
         walk(cx, &selected, &mut found);
-        let found = found.0;
         // The driver lints after `cfg` removes code. An item without facts is removed.
         // A macro call, a `macro_rules!` and an extern block have no facts of their own.
         let dead: Vec<Span> = nodes(root, N::Item)
@@ -368,90 +362,31 @@ pub fn check_crate<'f>(
             .filter(|n| !matches!(form(*n), Form::Item | Form::MacroRules | Form::ExternBlock))
             .map(|n| n.range())
             .collect();
-        let mut emit = |site: usize, since: u32, definition: Option<(usize, usize)>, hit: SourceMatch<'f>| {
-            let r = &hit.range;
-            let minor = scopes.at(r.start).0;
-            if minor < since || !minimum::met(hit.rule, minor, root, r.start) {
-                return;
-            }
-            let removed =
-                facts.active(file, r) == Some(false) || dead.iter().any(|d| d.start <= r.start && r.end <= d.end);
-            if removed && !EARLY.contains(&hit.rule) {
-                return;
-            }
-            if off_in_tests(hit.rule, config) && (in_tests(root, r.start) || cx.above(in_tests)) {
-                return;
-            }
-            let Some(e) = clippy(hit.rule) else { return };
-            let on = |file, at| krate.levels.at(facts, file, e, at).filter(|l| *l != Level::Allow);
-            if let Some(l) = on(file, site).filter(|_| definition.is_none_or(|(f, at)| on(f, at).is_some())) {
-                out.push((file, Ok((l, hit))));
-            }
-        };
-        for mut report in found {
-            if nested(root, &report) {
+        for mut report in found.0 {
+            let (rule, span) = (report.finding.rule, report.finding.range.clone());
+            let minor = scopes.at(span.start).0;
+            if minor < report.since || !minimum::met(rule, minor, root, span.start) || nested(root, &report) {
                 continue;
             }
-            // The text of a rule on documentation is itself a comment.
-            let rule = report.finding.rule.strip_prefix("clippy::");
-            if !rule.is_some_and(|r| documents.contains(&r)) {
-                keep_comments(root, &mut report.finding);
+            let removed = facts.active(file, &span) == Some(false)
+                || dead.iter().any(|d| d.start <= span.start && span.end <= d.end);
+            if removed && !EARLY.contains(&rule)
+                || off_in_tests(rule, config) && (in_tests(root, span.start) || cx.above(in_tests))
+            {
+                continue;
             }
-            let hit = report.finding;
-            let site = hit.range.end.saturating_sub(1).max(hit.range.start);
-            emit(site, report.since, report.definition, hit);
-        }
-        for &minor in &scopes.minors() {
-            let mut own = |mut hit: SourceMatch<'f>| {
-                hit.proved |= hit.rule == SINGLE_COMPONENT_PATH_IMPORTS
-                    && facts.files().nth(1).is_none()
-                    && matches!(hit.change, Change::Remove(_))
-                    && direct_imports(tree);
-                if scopes.at(hit.range.start).0 == minor {
-                    emit(hit.site, 0, None, hit);
-                }
+            let Some(e) = clippy(rule) else { continue };
+            let on = |file, at| krate.levels.at(facts, file, e, at).filter(|l| *l != Level::Allow);
+            let level = on(file, span.end.saturating_sub(1).max(span.start));
+            let defined = report.definition.is_none_or(|(file, at)| on(file, at).is_some());
+            let Some(level) = level.filter(|_| defined) else {
+                continue;
             };
-            let mut checks = SourceChecks::default().minimum(minor).exports(cx.public_module());
-            for node in root.descendants() {
-                checks.visit(node, |_, _| true, &mut own);
+            // The text of a rule on documentation is itself a comment.
+            if !rule.strip_prefix("clippy::").is_some_and(|r| documents.contains(&r)) {
+                keep_comments(root, &mut report);
             }
-            let rust = (1, u16::try_from(minor).unwrap_or(u16::MAX));
-            // The policy read above succeeded on the same tree, so this check has no other error.
-            if let Ok((_, found)) = AttributeChecks::new(|_| true).check(tree, usize::MAX, rust, |_| true) {
-                found.into_iter().for_each(&mut own);
-            }
-        }
-        // Each field type, and each signature outside a trait impl.
-        let exported = |n: Node<'_>| {
-            facts
-                .item(file, n)
-                .and_then(|i| i.effective)
-                .is_some_and(|e| e.reachable == rsc_resolve::Visibility::Public)
-        };
-        let impls: Vec<Span> = nodes(root, N::Item)
-            .filter(|n| word(*n, "impl") && word(*n, "for"))
-            .map(|n| n.range())
-            .collect();
-        for node in root.descendants() {
-            if node.kind() == N::Field
-                && let Some(ty) = child(node, N::Type)
-                && let Ok(Some(hit)) = limits.check(ty, exported(node), None)
-            {
-                emit(hit.site, 0, None, hit);
-            }
-            if function(node)
-                && child(node, N::Block).is_some()
-                && !impls
-                    .iter()
-                    .any(|r| r.start < node.range().start && node.range().end <= r.end)
-                && let Ok(found) = limits.signature(node, exported(node))
-            {
-                for hit in found {
-                    // `core` has the trait `Error` from this version.
-                    let error = hit.rule == "clippy::result_unit_err" && krate.no_std != Some(false);
-                    emit(hit.site, if error { 81 } else { 0 }, None, hit);
-                }
-            }
+            out.push((file, Ok((level, report.finding))));
         }
     }
     // This rule also reads the selected branch of a `cfg_if!`.
@@ -467,7 +402,7 @@ pub fn check_crate<'f>(
 }
 
 // Drop an edit that removes a comment. An edit can move one.
-fn keep_comments(root: Node<'_>, hit: &mut SourceMatch<'_>) {
+fn keep_comments(root: Node<'_>, report: &mut Report) {
     let comments = |r: &Span| {
         let r = r.clone();
         let holds = |c: &Node<'_>| c.range().start <= r.start && r.end <= c.range().end;
@@ -479,18 +414,16 @@ fn keep_comments(root: Node<'_>, hit: &mut SourceMatch<'_>) {
             .map(|(_, c)| c)
             .filter(move |c| r.start < c.end && c.start < r.end)
     };
-    let lost =
-        |r: &Span, texts: &[&str]| comments(r).any(|c| !texts.iter().any(|t| t.contains(slice(root, c.clone()))));
-    if match &hit.change {
-        Change::Proposal(_, text) => lost(&hit.range, &[text.as_ref()]),
-        Change::Suggest(r, _, text) => lost(r, &[text.as_str()]),
-        Change::Multipart(_, parts) => {
-            let texts: Vec<_> = parts.iter().map(|(_, t)| t.as_str()).collect();
-            parts.iter().any(|(r, _)| lost(r, &texts))
-        }
-        Change::Alternatives(_, choices) => choices.iter().flatten().any(|(r, t)| lost(r, &[t.as_str()])),
-        _ => false,
-    } {
-        (hit.change, hit.proved) = (Change::None, false);
+    let edits = &report.finding.edits;
+    let lost = edits.iter().enumerate().any(|(at, (r, ..))| {
+        let mut own = edits.iter().skip(at).take(1);
+        let mut all = edits.iter();
+        let texts: &mut dyn Iterator<Item = _> = if report.alternatives { &mut own } else { &mut all };
+        let texts: Vec<_> = texts.map(|(_, _, text)| text).collect();
+        comments(r).any(|c| !texts.iter().any(|t| t.contains(slice(root, c.clone()))))
+    });
+    if lost {
+        report.finding.edits.clear();
+        report.finding.proved = false;
     }
 }

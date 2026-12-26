@@ -241,7 +241,7 @@ fn constant(n: Node<'_>) -> bool {
 }
 
 /// The value of a character or a byte literal.
-fn character(n: Node<'_>) -> Option<char> {
+pub(super) fn character(n: Node<'_>) -> Option<char> {
     let text = src(n).strip_suffix('\'').map(|_| src(n))?;
     let value = text::unescape(text.strip_prefix('b').unwrap_or(text))?;
     let mut chars = value.chars();

@@ -2,7 +2,7 @@
 
 use rsc_lint::{
     Level::{Allow, Deny, Warn},
-    clippy::{NumericOptions, feature_names},
+    clippy::feature_names,
 };
 
 const IDENTITY_OP: &str = "clippy::identity_op";
@@ -187,39 +187,6 @@ fn crate_policy() {
     ));
 }
 
-/// The replacement covers only the name. Missing reasons highlight the entire active payload.
-/// A comment before the name hides both spelling checks. The directive still controls later attributes on its item.
-#[test]
-fn attribute_ranges() {
-    use rsc_lint::clippy::SourcePolicy;
-    let src = r#"#![allow(dead_code)]
-#[allow(unused, reason="ok")] fn one() {}
-#[allow(clippy::allow_attributes)] fn two() {}
-#[cfg_attr(all(), expect(dead_code))] fn three() {}
-#[cfg_attr(any(), allow(dead_code))] fn four() {}
-#[allow(clippy::restriction)] fn five() {}
-#[/* documented */ allow(dead_code)] fn six() {}
-#[/* scoped */ allow(clippy::restriction)] #[allow(dead_code)] fn seven() {}"#;
-    let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2024);
-    let policy = SourcePolicy::read(&tree, 4096, |r| src.as_bytes()[..r.start].ends_with(b"all(), ")).unwrap();
-    let rows = policy
-        .attributes(Deny, Warn, |_| true)
-        .map(|f| (f.rule, f.level, src.get(f.range).unwrap()))
-        .collect::<Vec<_>>();
-    let missing = "clippy::allow_attributes_without_reason";
-    assert_eq!(
-        rows,
-        [
-            (missing, Warn, "#![allow(dead_code)]"),
-            ("clippy::allow_attributes", Deny, "allow"),
-            (missing, Warn, "#[allow(clippy::allow_attributes)]"),
-            (missing, Warn, "expect(dead_code)"),
-        ]
-    );
-    assert_eq!(policy.attributes(Deny, Warn, |_| false).count(), 0);
-    assert_eq!(policy.attributes(Allow, Allow, |_| true).count(), 0);
-}
-
 /// A final command-line allow cannot silence source warnings or forced warnings.
 /// A cap must lower a denial without losing either affix or changing the other rule.
 #[test]
@@ -340,18 +307,13 @@ fn stock_controls() {
 #[path = "clippy/config.rs"]
 mod config;
 
-#[path = "clippy/expansion.rs"]
-mod expansion;
-
-#[path = "fixtures/spelling.rs"]
-mod spelling;
-
-#[path = "fixtures/batches.rs"]
-mod batches;
 #[path = "fixtures/cases.rs"]
 mod cases;
 #[path = "fixtures/corpus.rs"]
 mod corpus;
+#[path = "fixtures/finding.rs"]
+mod finding;
+use finding::Finding;
 #[path = "fixtures/probes.rs"]
 mod probes;
 #[path = "clippy/reachability.rs"]
@@ -360,32 +322,15 @@ mod reachability;
 mod recorded;
 #[path = "clippy/remaining.rs"]
 mod remaining;
-#[path = "clippy/batches.rs"]
-mod resolved;
 #[path = "clippy/verified.rs"]
 mod verified;
 
-#[path = "fixtures/structure.rs"]
-mod structure;
-
-#[path = "fixtures/methods.rs"]
-mod methods;
-
-#[path = "fixtures/attributes.rs"]
-mod attributes;
-
-fn source_finding(hit: rsc_lint::clippy::SourceMatch<'_>) -> spelling::Finding {
-    assert_eq!(hit.note, spelling::note(hit.rule));
-    spelling::Finding {
-        range: hit.range.clone(),
+fn source_finding(hit: rsc_lint::clippy::verified::Finding) -> Finding {
+    Finding {
+        range: hit.range,
         rule: hit.rule,
-        message: hit.message.to_string(),
-        advice: hit.advice.as_ref().map(|(level, text)| (*level, text.to_string())),
-        related: hit
-            .related
-            .as_ref()
-            .map(|(span, text)| (span.clone(), text.to_string())),
-        edits: hit.edits(),
+        message: hit.message.into_owned(),
+        edits: hit.edits,
     }
 }
 
@@ -396,10 +341,10 @@ fn parse(source: &[u8], edition: rsc_syntax::Edition) -> rsc_syntax::SyntaxTree<
 
 /// Compare two lists of findings by place, rule and message. The native check can report its rules in another order than
 /// the driver.
-fn same(mut actual: Vec<spelling::Finding>, mut expected: Vec<spelling::Finding>, label: &str) {
+fn same(mut actual: Vec<Finding>, mut expected: Vec<Finding>, label: &str) {
     for rows in [&mut actual, &mut expected] {
         rows.sort_by(|a, b| {
-            let key = |h: &spelling::Finding| (h.range.start, h.range.end, h.rule);
+            let key = |h: &Finding| (h.range.start, h.range.end, h.rule);
             key(a).cmp(&key(b)).then_with(|| a.message.cmp(&b.message))
         });
     }
@@ -409,162 +354,13 @@ fn same(mut actual: Vec<spelling::Finding>, mut expected: Vec<spelling::Finding>
     assert_eq!(actual.len(), expected.len(), "{label}: {actual:?}");
 }
 
-/// Compare each attribute rule with the group. Keep overlapping findings in order and exclude inactive payloads.
-/// An automatic rewrite must retain the comment before the inner directive.
-#[test]
-fn attribute_suite() {
-    use rsc_lint::clippy::{AttributeChecks, Decision, RulePolicy};
-    let expected = attributes::expected(true);
-    let selected: std::collections::BTreeSet<_> = expected.iter().map(|m| m.rule).collect();
-    for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
-        let src = attributes::SOURCE.as_bytes();
-        let tree = rsc_syntax::parse(src, edition);
-        assert_eq!(tree.diagnostics(), &[]);
-        let collect = |only: Option<&str>| {
-            let checks = AttributeChecks::new(|name| only.map_or_else(|| selected.contains(name), |rule| name == rule));
-            let (policy, hits) = checks
-                .check(&tree, 4096, (1, 102), |r| {
-                    !src[..r.start].ends_with(b"cfg_attr(any(), ")
-                })
-                .expect("fixture policy");
-            hits.into_iter()
-                .filter_map(|hit| {
-                    let entry = rsc_lint::catalog::clippy(hit.rule).expect("pinned attribute rule");
-                    let rule = RulePolicy::new(entry.name, entry.groups, Warn, Warn).with_limits(Warn, false);
-                    let decision = rule.at(&policy, 0, hit.site).expect("attribute site").decision().1;
-                    if decision == Decision::Level(Allow) {
-                        return None;
-                    }
-                    assert_eq!(decision, Decision::Level(Warn));
-                    Some(source_finding(hit))
-                })
-                .collect::<Vec<_>>()
-        };
-        let grouped = collect(None);
-        assert_eq!(grouped.len(), expected.len());
-        for (actual, wanted) in grouped.iter().zip(&expected) {
-            assert_eq!(actual, wanted)
-        }
-        for &name in &selected {
-            assert!(
-                collect(Some(name))
-                    .iter()
-                    .eq(expected.iter().filter(|m| m.rule == name)),
-                "{name}"
-            );
-        }
-    }
-}
-
-/// An older minimum version cannot use tool attributes, expectations or lint reasons.
-/// A version gate on those policies must leave an unrelated conditional warning active.
-#[test]
-fn attribute_versions() {
-    use rsc_lint::clippy::AttributeChecks;
-    let src = b"#[cfg_attr(rustfmt, rustfmt_skip)] #[cfg(all(test))] #[allow(unused)] fn f() {}";
-    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2018);
-    let checks = AttributeChecks::new(|_| true);
-    let names = |minor| {
-        checks
-            .check(&tree, 512, (1, minor), |_| true)
-            .expect("valid attribute list")
-            .1
-            .into_iter()
-            .map(|m| m.rule)
-            .collect::<Vec<_>>()
-    };
-    let fmt = "clippy::deprecated_cfg_attr";
-    let cfg = "clippy::non_minimal_cfg";
-    assert_eq!(names(29), [cfg]);
-    assert_eq!(names(30), [fmt, cfg]);
-    assert_eq!(names(80), [fmt, cfg]);
-    assert_eq!(
-        names(81),
-        [
-            fmt,
-            cfg,
-            "clippy::allow_attributes",
-            "clippy::allow_attributes_without_reason"
-        ]
-    );
-}
-
-/// Clippy compares the lint attributes of one item, field or arm. Two fields of a struct expression each keep their
-/// own `allow` (pyo3), and the condition of a `cfg_attr` is not evaluated here (memchr). A function keeps its finding.
-#[test]
-fn duplicated_attribute_owners() {
-    use rsc_lint::clippy::AttributeChecks;
-    let src =
-        b"#![cfg_attr(miri, allow(dead_code))]\n#![cfg_attr(unix, allow(dead_code))]\nfn f() -> S {\n    S {\n        #[allow(deprecated)]\n        a: g(),\n        #[allow(deprecated)]\n        b: g(),\n    }\n}\n#[warn(unused)]\n#[warn(unused)]\nfn h() {}\n";
-    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2021);
-    let checks = AttributeChecks::new(|name| name == "clippy::duplicated_attributes");
-    let found: Vec<_> = checks
-        .check(&tree, 4096, (1, 90), |_| true)
-        .expect("valid attribute list")
-        .1
-        .into_iter()
-        .map(|m| (m.rule, m.range))
-        .collect();
-    let second = src.len() - "unused)]\nfn h() {}\n".len();
-    assert_eq!(found, [("clippy::duplicated_attributes", second..second + 6)]);
-}
-
-/// `#[repr(Rust)]` is stable since Rust 1.74, and the pinned driver reports an unqualified `packed` only from there
-/// (aho-corasick declares 1.60).
-#[test]
-fn repr_packed_version() {
-    use rsc_lint::clippy::AttributeChecks;
-    let src = b"#[repr(packed)]\nstruct S {\n    a: u8,\n}\n";
-    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2021);
-    let checks = AttributeChecks::new(|name| name == "clippy::repr_packed_without_abi");
-    let count = |minor| {
-        checks
-            .check(&tree, 4096, (1, minor), |_| true)
-            .expect("valid attribute list")
-            .1
-            .len()
-    };
-    assert_eq!(count(73), 0);
-    assert_eq!(count(74), 1);
-}
-
-/// A local method must stay silent. An outer call must preserve an inner warning.
-/// Keep each primary range, binding note and partial edit. Withhold a change that can remove a panic or a comment.
-/// A float comparison and a small literal address must not take the integer and aligned pointer replacements.
-#[test]
-fn method_calls_match_driver() {
-    for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
-        compare_methods(edition);
-    }
-}
-
-fn compare_methods(edition: rsc_syntax::Edition) {
-    let expected = methods::expected(true);
-    let mut got = Vec::new();
-    with_checked(
-        &Case::new(methods::SOURCE, edition),
-        |rule| expected.iter().any(|f| f.rule == rule),
-        |hit| {
-            got.push(source_finding(hit));
-        },
-    );
-    for (got, expected) in got.iter().zip(&expected) {
-        assert_eq!(got, expected);
-    }
-    assert_eq!(got.len(), expected.len());
-}
-
 /// The findings of some rules on a crate of one file, in the order of the source.
-fn check(root: rsc_syntax::SyntaxNode<'_>, selected: impl Fn(&str) -> bool) -> Vec<spelling::Finding> {
+fn check(root: rsc_syntax::SyntaxNode<'_>, selected: impl Fn(&str) -> bool) -> Vec<Finding> {
     check_with(root, "", selected)
 }
 
 /// As [`check`], with the text of a `clippy.toml`.
-fn check_with(
-    root: rsc_syntax::SyntaxNode<'_>,
-    config: &str,
-    selected: impl Fn(&str) -> bool,
-) -> Vec<spelling::Finding> {
+fn check_with(root: rsc_syntax::SyntaxNode<'_>, config: &str, selected: impl Fn(&str) -> bool) -> Vec<Finding> {
     let mut found = Vec::new();
     let case = Case {
         config,
@@ -604,7 +400,7 @@ impl<'a> Case<'a> {
 fn with_checked(
     case: &Case<'_>,
     selected: impl Fn(&str) -> bool,
-    visit: impl FnMut(rsc_lint::clippy::SourceMatch<'_>),
+    visit: impl FnMut(rsc_lint::clippy::verified::Finding),
 ) {
     use rsc_lint::clippy::{
         config::ClippyConfig,
@@ -638,204 +434,6 @@ fn with_checked(
     let mut hits: Vec<_> = found.map(|(_, hit)| hit.expect("a readable file").1).collect();
     hits.sort_by_key(|hit| (hit.range.start, std::cmp::Reverse(hit.range.end)));
     hits.into_iter().for_each(visit);
-}
-
-/// Preserve exact gaps, spelling ranges and ordered edits. Never erase comments, remove raw prefixes or close a literal early.
-/// Parameter edits need a borrow check. A competing field policy must leave tuple edits active.
-/// A group suppression must preserve the other finding on the same literal. A denial must respect the warning cap.
-/// Keep both field warnings at the same bytes. A method visibility must not hide a free item in its body.
-/// Keep each nested assignment. Withhold deletions that discard comments or a tuple separator.
-/// Keep imports for later self paths. A public reexport can make the driver's deletion fail to compile.
-/// Public modules also exclude their private children from the single-component rule.
-/// Keep the semantics note on a self import. Renaming a type must preserve any warning about its original name.
-/// Group adjacent documentation tabs. Ignore escaped backslashes and keep both interpretations of an apparent octal escape.
-/// The null interpretation must preserve each original byte, including a single digit after the null.
-/// Keep raw field identifiers. Reject field and rounding replacements that erase comments.
-/// Check function arguments and local bindings separately from closure parameters and conditional patterns.
-/// Elide only redundant static lifetimes. Keep the reference type, comments and function lifetimes intact.
-/// A default handles an absent environment variable. A forced unwrap does not.
-/// Check tail expressions and expanded items before unit returns. Only the forwarded item keeps an automatic parentheses edit.
-/// A suspected field typo needs review. Nest only alternatives with the same constructor and preserve comments.
-/// A one-element tuple and a unit statement cannot take a final unit expression's deletion.
-/// Deleting a return type must keep the newline that ends a comment before the arrow.
-/// Group gaps across attributes without deleting comments. Ignore a blank line inside a block comment.
-/// A negated test condition must exclude tests. An alternative can keep both builds active.
-/// A strict comparison can remove an overflow panic. An inclusive range must preserve the comment between its bounds.
-/// Link both occurrences of a split bound. Move only complete bounds and preserve comments and receiver lifetimes.
-/// A predicate outside a conditional parameter can name a type that another configuration removes.
-/// A mutable binding to a reference cannot become a mutable borrow.
-#[test]
-fn source_spellings() {
-    for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
-        compare_source(spelling::SOURCE, &spelling::expected(true), edition);
-    }
-}
-
-fn compare_source(source: &str, expected: &[spelling::Finding], edition: rsc_syntax::Edition) {
-    use rsc_lint::clippy::{AttributeChecks, Decision, RulePolicy, SourceChecks};
-    let src = source.as_bytes();
-    let tree = rsc_syntax::parse(src, edition);
-    assert_eq!(tree.diagnostics(), &[]);
-    let selected: std::collections::BTreeSet<_> = expected.iter().map(|m| m.rule).collect();
-    let (policy, conditions) = AttributeChecks::new(|name| selected.contains(name))
-        .check(&tree, src.len(), (1, 102), |r| {
-            !src[..r.start].ends_with(b"cfg_attr(any(), ")
-        })
-        .expect("fixture policy");
-    let level = |name, site| {
-        let entry = rsc_lint::catalog::clippy(name).expect("pinned source rule");
-        let initial = if selected.contains(name) { Warn } else { entry.default };
-        let rule = RulePolicy::new(entry.name, entry.groups, initial, Warn).with_limits(Warn, false);
-        rule.at(&policy, 0, site)
-            .expect("source policy at the rule site")
-            .decision()
-            .1
-    };
-    let visible = |m: rsc_lint::clippy::SourceMatch<'_>| {
-        let decision = level(m.rule, m.site);
-        if decision == Decision::Level(Allow) {
-            return None;
-        }
-        assert_eq!(decision, Decision::Level(Warn), "{}", m.rule);
-        Some(source_finding(m))
-    };
-    // The library fixture starts with one attribute rule. Its pass also supplies the shared policy.
-    let conditions = conditions.into_iter().filter_map(visible).collect::<Vec<_>>();
-    let expected = expected
-        .strip_prefix(conditions.as_slice())
-        .expect("initial attribute findings");
-    let collect = |only: Option<&str>| {
-        let include = |name| only.map_or_else(|| selected.contains(name), |rule| rule == name);
-        let mut got = Vec::new();
-        let mut late = Vec::new();
-        let mut checks =
-            SourceChecks::new(NumericOptions::default(), false, "crates/rsc-lint/tests/fixtures/stock").select(include);
-        let enabled = |name, at| level(name, at) != Decision::Level(Allow);
-        for node in tree.root().descendants() {
-            checks.visit(node, enabled, |m| {
-                if include(m.rule) {
-                    let batch = if m.late { &mut late } else { &mut got };
-                    batch.extend(visible(m));
-                }
-            });
-        }
-        got.extend(expansion::macro_contexts(&tree, include));
-        got.extend(late);
-        got
-    };
-    let grouped = collect(None);
-    assert_eq!(grouped.len(), expected.len());
-    for (actual, wanted) in grouped.iter().zip(expected) {
-        assert_eq!(actual, wanted);
-    }
-    for &name in selected
-        .iter()
-        .filter(|&&name| !conditions.iter().any(|hit| hit.rule == name))
-    {
-        let individual = collect(Some(name));
-        assert!(
-            individual.iter().eq(grouped.iter().filter(|m| m.rule == name)),
-            "{name}"
-        );
-    }
-}
-
-/// An allowed plain-string rule leaves the hash rule active. The one-hash option cannot remove a required delimiter.
-#[test]
-fn raw_string_preferences() {
-    use rsc_lint::clippy::raw_string;
-    let src = br####"pub fn run() {
-    let _ = (r#"\d+"#, r###"wea ther"###, r###"a"##b"###);
-}
-"####;
-    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2024);
-    assert_eq!(tree.diagnostics(), &[]);
-    let edits = |plain| {
-        tree.root()
-            .literals()
-            .filter_map(|lit| {
-                let hit = raw_string(lit, plain, true)?;
-                Some((hit.rule, lit.range(), hit.removals().collect::<Vec<_>>()))
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        edits(false),
-        [("clippy::needless_raw_string_hashes", 38..55, vec![40..42, 52..54])]
-    );
-    assert_eq!(
-        edits(true),
-        [("clippy::needless_raw_strings", 38..55, vec![38..42, 52..55])]
-    );
-}
-
-/// A multibyte name before an array must not shift the column test. Insertion points still use physical bytes.
-#[test]
-fn continuation_columns() {
-    let source = "fn f() {\r\n    let é = [8\r\n              -2];\r\n    let ü = [7\r\n             -3];\r\n}";
-    let tree = rsc_syntax::parse(source.as_bytes(), rsc_syntax::Edition::E2024);
-    assert_eq!(tree.diagnostics(), &[]);
-    let mut sites = Vec::new();
-    for node in tree.root().descendants() {
-        rsc_lint::clippy::formatting(node, |m| sites.push((m.rule, m.range)));
-    }
-    let at = source.find("7\r\n").unwrap() + 1;
-    assert_eq!(sites, [("clippy::possible_missing_comma", at..at)]);
-}
-
-/// The representation threshold includes its endpoint. Disabling fraction length checks must preserve grouping and integer checks.
-#[test]
-fn numeric_options() {
-    let source = b"fn f(){(255, 256, 257, 1024, 1025, 1.123456, 1_234.123456, 1.12345_6, 123456.0, 1.123_456);}";
-    let tree = rsc_syntax::parse(source, rsc_syntax::Edition::E2024);
-    assert_eq!(tree.diagnostics(), &[]);
-    let changes = |options| {
-        let mut found = Vec::new();
-        let mut checks = rsc_lint::clippy::SourceChecks::new(options, false, "");
-        for node in tree.root().descendants() {
-            checks.visit(
-                node,
-                |_, _| true,
-                |hit| {
-                    let rule = hit.rule;
-                    let [(range, mode, replacement)] = <[_; 1]>::try_from(hit.edits()).unwrap();
-                    assert_eq!(mode, "MaybeIncorrect");
-                    found.push((str::from_utf8(&source[range]).unwrap(), rule, replacement));
-                },
-            );
-        }
-        found
-    };
-    let hex = "clippy::decimal_literal_representation";
-    let long = "clippy::unreadable_literal";
-    let wide = ("1.12345_6", "clippy::large_digit_groups", "1.123_456".to_owned());
-    let integer = ("123456.0", long, "123_456.0".to_owned());
-    assert_eq!(
-        changes(NumericOptions::default()),
-        [
-            ("1.123456", long, "1.123_456".into()),
-            ("1_234.123456", long, "1_234.123_456".into()),
-            wide.clone(),
-            integer.clone(),
-        ]
-    );
-    assert_eq!(
-        changes(NumericOptions {
-            threshold: 256,
-            lint_fractions: false
-        }),
-        [
-            ("256", hex, "0x0100".into()),
-            ("1024", hex, "0x0400".into()),
-            (
-                "1_234.123456",
-                "clippy::inconsistent_digit_grouping",
-                "1_234.123_456".into()
-            ),
-            wide,
-            integer,
-        ]
-    );
 }
 
 /// A child can override a rule without resetting the parent's warnings group.
@@ -912,53 +510,6 @@ fn driver_limits() {
     assert_eq!(quiet.crate_level(&file, 0), (None, Decision::Level(Allow)));
 }
 
-/// A parent can deny warnings while a child restores them. Flattening the inherited levels mislabels one of these findings.
-/// Clippy offers a replacement only for the authored name. An expansion can still lack a reason.
-#[test]
-fn inherited_attribute_levels() {
-    use rsc_lint::clippy::{AttributeMatch, Decision, RulePolicy, SourcePolicy};
-    use rsc_syntax::{Edition::E2024, parse};
-
-    let parent = parse(b"#[deny(warnings)] mod child;", E2024);
-    let child = parse(
-        b"#[allow(dead_code)] fn f() {} #[warn(warnings)] #[allow(dead_code)] fn g() {}",
-        E2024,
-    );
-    let root = SourcePolicy::read(&parent, 512, |_| false).unwrap();
-    let source = SourcePolicy::read(&child, 512, |_| false).unwrap();
-    let findings = source
-        .attribute_matches(|_| true)
-        .map(|m| {
-            let action = RulePolicy::new(m.rule, &["clippy::restriction"], Warn, Warn)
-                .at(&root, 0, 18)
-                .unwrap()
-                .at(&source, 1, m.range.start)
-                .unwrap()
-                .decision()
-                .1;
-            (action, m.suggestion(), m.range)
-        })
-        .collect::<Vec<_>>();
-    let edit = Some(("MachineApplicable", "expect"));
-    assert_eq!(
-        findings,
-        [
-            (Decision::Level(Deny), edit, 2..7),
-            (Decision::Level(Deny), None, 0..19),
-            (Decision::Level(Warn), edit, 50..55),
-            (Decision::Level(Warn), None, 48..67),
-        ]
-    );
-    let expansion = parse(b"m! { #[allow(dead_code)] #[/*x*/allow(dead_code)] }", E2024);
-    let m = AttributeMatch::expanded(&expansion, "allow", 5..24, false).unwrap();
-    assert_eq!(m.rule, "clippy::allow_attributes_without_reason");
-    assert_eq!(m.range, 5..24);
-    assert_eq!(m.suggestion(), None);
-    assert!(AttributeMatch::expanded(&expansion, "allow", 25..49, false).is_none());
-    assert!(AttributeMatch::expanded(&expansion, "allow", 5..24, true).is_none());
-    assert!(AttributeMatch::expanded(&expansion, "warn", 5..24, false).is_none());
-}
-
 /// An unknown Clippy name must not silence an unrelated warning or lower a denied warning.
 #[test]
 fn warnings_keep_their_namespace() {
@@ -970,47 +521,6 @@ fn warnings_keep_their_namespace() {
     let policy = SourcePolicy::read(&tree, 1000, |_| false).unwrap();
     let op = source.iter().position(|&byte| byte == b'+').unwrap();
     assert_eq!(policy.at(op, IDENTITY_OP, &[], Warn), Some(Decision::Level(Deny)));
-}
-
-/// The pinned rules read the minimum Rust version: field shorthand needs 1.17 and an inclusive range 1.26. Before, a
-/// package that states Rust 1.0 got the shorthand (corpus run 101: autocfg, 6 findings). The default is the newest.
-#[test]
-fn source_minimum_version() {
-    use rsc_lint::clippy::SourceChecks;
-    let src = "fn f(a: u8, c: char) -> bool {\n    let _ = S { a: a };\n    let _ = 'a'..'z';\n    match c {\n        'a'..'z' => true,\n        _ => false,\n    }\n}\n";
-    let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2021);
-    let rows = |checks: SourceChecks| {
-        let mut checks =
-            checks.select(|rule| rule == "clippy::redundant_field_names" || rule == "clippy::almost_complete_range");
-        let mut rows = Vec::new();
-        for node in tree.root().descendants() {
-            checks.visit(
-                node,
-                |_, _| true,
-                |hit| {
-                    let rule = hit.rule;
-                    rows.push((
-                        rule,
-                        hit.edits().into_iter().map(|(_, _, text)| text).collect::<Vec<_>>(),
-                    ));
-                },
-            );
-        }
-        rows
-    };
-    let range = "clippy::almost_complete_range";
-    assert_eq!(
-        rows(SourceChecks::default().minimum(16)),
-        [(range, vec![]), (range, vec!["...".to_owned()])]
-    );
-    assert_eq!(
-        rows(SourceChecks::default()),
-        [
-            ("clippy::redundant_field_names", vec!["a".to_owned()]),
-            (range, vec!["..=".to_owned()]),
-            (range, vec!["..=".to_owned()])
-        ]
-    );
 }
 
 /// `clippy::all` selects each default rule, as the wit-bindgen output `#[allow(unused_unsafe, clippy::all)]` does.
@@ -1553,10 +1063,10 @@ fn proved_edits() {
     for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
         for (source, expected) in get.iter().chain(&iterate).zip(expected) {
             let mut got = Vec::new();
-            with_checked(&Case::new(source, edition), selected, |hit| {
+            with_checked(&Case::new(source, edition), selected, |mut hit| {
                 let (rule, proved, correction) = (hit.rule, hit.proved, hit.correction.clone());
                 let whole = hit.range.clone();
-                let (range, _, text) = hit.edits().pop().unwrap_or((whole, "", String::new()));
+                let (range, _, text) = hit.edits.pop().unwrap_or((whole, "", String::new()));
                 let written = proved.then(|| correction.unwrap_or_else(|| text.clone()));
                 got.push((rule, source.get(range).unwrap(), text, written));
             });
@@ -1624,67 +1134,77 @@ fn test_functions_count_in_a_harness() {
         with_checked(
             &case,
             |rule| rule == "clippy::get_first",
-            |hit| {
-                got.push(hit.edits().pop().map(|edit| edit.2));
+            |mut hit| {
+                got.push(hit.edits.pop().map(|edit| edit.2));
             },
         );
         assert_eq!(got, vec![Some("v.first()".to_owned()); usize::from(harness)]);
     }
 }
 
-/// A literal false alternative cannot keep code in a test build. A raw flag named false can.
+/// Automatic deletion must preserve public paths, imports inside functions and comments. A neighboring deletion remains valid.
+/// Ambiguous expansion input and the 2015 edition must not reuse the permission for the same bytes.
 #[test]
-fn exclusion_with_literal_predicates() {
-    use rsc_lint::clippy::AttributeChecks;
-    let src = "#[cfg(any(not(test), false))] fn a(){} #[cfg(any(not(test), r#false))] fn b(){} #[cfg(not(all(test, true)))] fn c(){}";
-    let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2024);
-    let checks = AttributeChecks::new(|name| name == "clippy::cfg_not_test");
-    let (_, reports) = checks.check(&tree, 4096, (1, 102), |_| true).expect("valid predicates");
-    let attrs = reports
-        .iter()
-        .map(|m| src.get(m.range.clone()).expect("attribute boundaries"))
-        .collect::<Vec<_>>();
-    assert_eq!(attrs, ["#[cfg(any(not(test), false))]", "#[cfg(not(all(test, true)))]"]);
+fn checked_import_deletions() {
+    use rsc_syntax::Edition;
+    use std::collections::BTreeSet;
+    let text = "#![allow(unused_imports)]\nmod a { use core; pub use self::core::fmt; }\n\
+        mod b { use std; fn f() { use self::std::fmt; } }\n\
+        mod c { use /* reason */ std; }\nmod d { pub(crate) use core; }\n\
+        mod e { #[allow(unused_imports)] use core; fn next() {} }\n";
+    let start = text.find("pub(crate)").unwrap();
+    let end = start + "pub(crate) use core;".len();
+    let span = (start, end, end);
+    let removals = |src: &str, edition| {
+        let mut proved = BTreeSet::new();
+        with_checked(
+            &Case::new(src, edition),
+            |rule| rule == "clippy::single_component_path_imports",
+            |hit| {
+                let edits = hit.edits.into_iter().filter(|_| hit.proved);
+                proved.extend(edits.map(|(edit, _, _)| (hit.range.start, hit.range.end, edit.end)));
+            },
+        );
+        proved
+    };
+    assert_eq!(removals(text, Edition::E2024), BTreeSet::from([span]));
+    assert_eq!(removals(text, Edition::E2015), BTreeSet::new());
+    for (src, range) in [
+        ("use core;\n", (0, 9, 10)),
+        ("use core;\r\n", (0, 9, 11)),
+        (" use core;\n", (1, 10, 10)),
+    ] {
+        assert_eq!(removals(src, Edition::E2021), BTreeSet::from([range]));
+    }
+    for added in [
+        "mod other;",
+        "include!(\"more.rs\");",
+        "use crate::d::core as dependency;",
+    ] {
+        assert_eq!(
+            removals(&format!("{text}{added}"), Edition::E2021),
+            BTreeSet::new(),
+            "{added}"
+        );
+    }
 }
 
-/// The pinned rules skip an inner `cfg_attr(rustfmt, ..)`, `allow(unused_imports)` on a `#[macro_use]` crate and a
-/// `use` of a `macro_rules!` macro. Before, each gave a native finding (corpus run 64: lexical-core, addr2line,
-/// arrow-arith). One control for each rule keeps its finding.
+/// Contract: a finding carries the reason that a team writes beside a path of its `clippy.toml`.
+/// Defect: the user sees a disallowed call and not the reason of the team.
 #[test]
-fn pinned_import_and_attribute_exceptions() {
-    use rsc_lint::clippy::{AttributeChecks, NumericOptions, SourceChecks};
-    let src = "#![cfg_attr(rustfmt, rustfmt_skip)]\n#[cfg_attr(rustfmt, rustfmt_skip)]\nfn f() {}\nmacro_rules! m { () => {} }\npub(crate) use m;\nuse core;\n#[allow(unused_imports)]\n#[macro_use]\nextern crate alloc;\n#[allow(unused_imports)]\nextern crate std;\n";
-    let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2021);
-    let mut hits = AttributeChecks::new(|_| true)
-        .check(&tree, 4096, (1, 102), |_| true)
-        .expect("valid attributes")
-        .1;
-    let mut checks = SourceChecks::new(NumericOptions::default(), false, "");
-    for node in tree.root().descendants() {
-        checks.visit(node, |_, _| true, |hit| hits.push(hit));
-    }
-    let mut rows: Vec<_> = hits
-        .iter()
-        .filter(|m| {
-            matches!(
-                m.rule,
-                "clippy::deprecated_cfg_attr" | "clippy::useless_attribute" | "clippy::single_component_path_imports"
-            )
-        })
-        .map(|m| {
-            (
-                m.rule,
-                src.get(..m.range.start).unwrap_or_default().matches('\n').count() + 1,
-            )
-        })
-        .collect();
-    rows.sort_unstable();
-    assert_eq!(
-        rows,
-        [
-            ("clippy::deprecated_cfg_attr", 2),
-            ("clippy::single_component_path_imports", 6),
-            ("clippy::useless_attribute", 10),
-        ]
+fn disallowed_reason() {
+    let case = Case {
+        config: r#"disallowed-methods = [{ path = "std::mem::drop", reason = "end the scope" }, "std::mem::swap"]"#,
+        ..Case::new(
+            "fn f(mut a: u8, mut b: u8) { std::mem::swap(&mut a, &mut b); std::mem::drop(a); }",
+            rsc_syntax::Edition::E2024,
+        )
+    };
+    let mut notes = Vec::new();
+    with_checked(
+        &case,
+        |rule| rule == "clippy::disallowed_methods",
+        |hit| notes.push(hit.note),
     );
+    assert_eq!(notes, [None, Some("end the scope".to_owned())]);
 }

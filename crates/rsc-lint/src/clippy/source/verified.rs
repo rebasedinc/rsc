@@ -3,6 +3,7 @@
 
 mod amounts;
 mod arithmetic;
+mod attributes;
 mod bindings;
 mod body;
 mod booleans;
@@ -30,6 +31,7 @@ mod layout;
 mod lengths;
 mod lets;
 mod lifetimes;
+mod literals;
 mod loops;
 mod maps;
 mod matches;
@@ -45,6 +47,7 @@ mod options;
 mod package;
 mod pairs;
 mod parameters;
+mod patterns;
 mod platform;
 mod ranges;
 mod reachability;
@@ -54,6 +57,7 @@ mod repetitions;
 mod returns;
 mod settings;
 mod signatures;
+mod spacing;
 mod spans;
 mod spelling;
 mod standard;
@@ -64,21 +68,21 @@ mod stripping;
 mod temporaries;
 mod text;
 mod traits;
+mod types;
 mod units;
 mod unwraps;
 mod variants;
 mod versions;
 
-use std::{cell::OnceCell, collections::BTreeMap};
+use std::{borrow::Cow, cell::OnceCell, collections::BTreeMap, ops::Range};
 
-use super::{
-    Change, Cow, Element, Kind, MACHINE, N, PLACEHOLDERS, REVIEW, Range, SourceMatch, SyntaxNode, UNSPECIFIED,
-};
 use crate::{
     Level,
+    attribute::trivia,
     clippy::{binary, config::ClippyConfig},
 };
 use rsc_analysis::method_name;
+use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 use text::{receiver, written};
 
 use body::Body;
@@ -88,10 +92,38 @@ pub use package::{Found, Package, check_crate};
 type Node<'a> = SyntaxNode<'a>;
 type Span = Range<usize>;
 
-/// A finding of a rule, with the conditions that [`check_crate`] tests.
+// How sure the driver is of an edit, in its own words.
+const MACHINE: &str = "MachineApplicable";
+const REVIEW: &str = "MaybeIncorrect";
+const PLACEHOLDERS: &str = "HasPlaceholders";
+const UNSPECIFIED: &str = "Unspecified";
+
+/// A finding of a rule. The host decides whether one of its edits can change a file.
+#[derive(Debug)]
+pub struct Finding {
+    /// The name of the rule in the pinned catalog.
+    pub rule: &'static str,
+    /// The primary range, in bytes of the file.
+    pub range: Range<usize>,
+    /// The primary message.
+    pub message: Cow<'static, str>,
+    /// The reason that `clippy.toml` gives for a disallowed name.
+    pub note: Option<String>,
+    /// The edits that the driver proposes: the range, the applicability and the new text of each one.
+    pub edits: Vec<(Range<usize>, &'static str, String)>,
+    /// Whether the edit is known to keep the behavior: it calls only methods of the library or deletes an import that no
+    /// path uses, and it removes no panic and no comment. Only the rules on elements, iterators and imports prove it.
+    pub proved: bool,
+    /// The proved text of an edit whose driver proposal does not compile.
+    pub correction: Option<String>,
+}
+
+/// A finding with the conditions that [`check_crate`] tests.
 #[derive(Debug)]
 struct Report {
-    finding: SourceMatch<'static>,
+    finding: Finding,
+    // Each edit is a choice of its own. The edits of another finding belong together.
+    alternatives: bool,
     // The minor number of the Rust 1.x version that this form of the rule needs. `check_crate` drops the finding below
     // that version.
     since: u32,
@@ -101,9 +133,19 @@ struct Report {
 }
 
 impl Report {
-    fn new(rule: &'static str, message: impl Into<Cow<'static, str>>, span: Span) -> Self {
+    fn new(rule: &'static str, message: impl Into<Cow<'static, str>>, range: Span) -> Self {
+        let message = message.into();
         Self {
-            finding: SourceMatch::new(rule, span, message),
+            finding: Finding {
+                rule,
+                range,
+                message,
+                note: None,
+                edits: Vec::new(),
+                proved: false,
+                correction: None,
+            },
+            alternatives: false,
             since: 0,
             definition: None,
         }
@@ -117,21 +159,21 @@ impl Report {
         self.finding.proved = safe;
         self
     }
-    fn replace(&mut self, mode: &'static str, value: impl Into<Cow<'static, str>>) {
-        self.finding.change = Change::Proposal(mode, value.into());
+    fn replace(&mut self, mode: &'static str, text: impl Into<String>) {
+        self.edit(self.finding.range.clone(), mode, text);
     }
-    fn edit(&mut self, span: Span, mode: &'static str, value: impl Into<String>) {
-        self.finding.change = Change::Suggest(span, mode, value.into());
+    fn edit(&mut self, span: Span, mode: &'static str, text: impl Into<String>) {
+        self.finding.edits = vec![(span, mode, text.into())];
     }
     fn parts(&mut self, mode: &'static str, parts: Vec<(Span, String)>) {
-        self.finding.change = Change::Multipart(mode, parts);
+        self.finding.edits = parts.into_iter().map(|(span, text)| (span, mode, text)).collect();
     }
-    // Each edit is one choice.
     fn alternatives(&mut self, mode: &'static str, choices: Vec<(Span, String)>) {
-        self.choices(mode, choices.into_iter().map(|edit| vec![edit]).collect());
+        self.parts(mode, choices);
+        self.alternatives = true;
     }
     fn choices(&mut self, mode: &'static str, choices: Vec<Vec<(Span, String)>>) {
-        self.finding.change = Change::Alternatives(mode, choices);
+        self.alternatives(mode, choices.into_iter().flatten().collect());
     }
 }
 
@@ -925,6 +967,19 @@ fn fields(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
 fn sub(n: Node<'_>, part: &str) -> Option<Span> {
     let start = n.range().start + src(n).find(part)?;
     Some(start..start + part.len())
+}
+// The tokens of a node without white space and comments, with their text.
+fn tokens(n: Node<'_>) -> impl Iterator<Item = (&str, Span)> {
+    let all = n.tokens().filter(|(kind, _)| !trivia(*kind));
+    all.map(move |(_, r)| (slice(n, r.clone()), r))
+}
+// The tokens and the nodes directly in a node, without white space and comments, with their text.
+fn parts(n: Node<'_>) -> Vec<(&str, Span)> {
+    let all = n.children().filter_map(|c| match c {
+        Element::Node(n) => Some(n.range()),
+        Element::Token(kind, r) => (!trivia(kind)).then_some(r),
+    });
+    all.map(|r| (slice(n, r.clone()), r)).collect()
 }
 fn token(n: Node<'_>, text: &str) -> Option<Span> {
     n.tokens().find_map(|(_, r)| (slice(n, r.clone()) == text).then_some(r))

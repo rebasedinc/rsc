@@ -6,6 +6,10 @@ pub(super) const ROWS: &[Row] = &[
     Row("four_forward_slashes", Check::File(slashes)),
     Row("excessive_nesting", Check::Node(&[Form::Block], nesting)),
     Row(
+        "just_underscores_and_digits",
+        Check::Node(&[Form::Parameter, Form::Statement], numbered),
+    ),
+    Row(
         "invisible_characters non_ascii_literal unicode_not_nfc",
         Check::Node(&[Form::Literal], characters),
     ),
@@ -182,5 +186,39 @@ fn short<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
             },
             r,
         );
+    }
+}
+
+// A name such as `_1` or `__` in a function.
+fn numbered<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let own = |f: &Node<'_>| function(*f) && child(*f, N::Block).is_some();
+    let Some(f) = cx.item.filter(own) else { return };
+    let member = |i: Node<'_>| i.kind() == N::Item;
+    let provided = cx
+        .parents(f)
+        .find(|i| member(*i))
+        .is_some_and(|i| form(i) == Form::Trait);
+    // A closure has parameters of its own.
+    let direct = n.kind() == N::Statement || cx.parents(n).next().is_some_and(member);
+    let Some(pattern) = child(n, N::Pattern).filter(|_| direct && !provided) else {
+        return;
+    };
+    let mut end = 0;
+    for p in nodes(pattern, N::Pattern) {
+        let Some(name) = bound_name(p).filter(|r| r.start >= end) else {
+            continue;
+        };
+        // The pass does not read the pattern behind `@`.
+        if word(p, "@") {
+            end = p.range().end;
+        }
+        let text = symbol(slice(p, name.clone()));
+        if text.len() > 1 && text.bytes().all(|b| b == b'_' || b.is_ascii_digit()) {
+            out.add(
+                "clippy::just_underscores_and_digits",
+                "consider choosing a more descriptive name",
+                name,
+            );
+        }
     }
 }

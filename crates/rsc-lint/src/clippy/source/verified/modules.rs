@@ -21,6 +21,7 @@ pub(super) const ROWS: &[Row] = &[
     Row("nonstandard_macro_braces", Check::Node(&[Form::Macro], braces)),
     Row("crate_in_macro_def", Check::Node(&[Form::MacroRules], definition)),
     Row("duplicate_mod", Check::Node(&[Form::Mod], duplicate)),
+    Row("inline_modules", Check::Node(&[Form::Mod], inline)),
     Row(
         "items_after_test_module",
         Check::Node(&[Form::File, Form::Mod], after_tests),
@@ -354,3 +355,12 @@ fn header(n: Node<'_>) -> Span {
     };
     r.start..end
 }
+
+fn inline<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let test = |i: Node<'_>| form(i) == Form::Mod && i.child_nodes().any(|a| tokens(a).map(|(w, _)| w).eq(TEST));
+    if src(n).ends_with('}') && !test(n) && !cx.parents(n).any(test) {
+        out.add("clippy::inline_modules", "inline module found", declared(n));
+    }
+}
+
+const TEST: [&str; 7] = ["#", "[", "cfg", "(", "test", ")", "]"];

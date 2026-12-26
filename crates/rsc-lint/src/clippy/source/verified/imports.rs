@@ -1,10 +1,25 @@
 use super::*;
+use rsc_syntax::Edition;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
         "alloc_instead_of_core enum_glob_use missing_enforced_import_renames std_instead_of_alloc \
          std_instead_of_core unused_trait_names wildcard_imports",
         Check::Node(&[Form::Use], import),
+    ),
+    Row(
+        "pub_use",
+        Check::Node(&[Form::Use], |_, i, out| {
+            if exported(i).is_some() {
+                out.add("clippy::pub_use", "using `pub use`", declared(i));
+            }
+        }),
+    ),
+    Row("unnecessary_self_imports", Check::Node(&[Form::Use], itself)),
+    Row("unsafe_removed_from_name", Check::Node(&[Form::Use], renamed)),
+    Row(
+        "single_component_path_imports",
+        Check::Node(&[Form::File, Form::Mod], component),
     ),
     Row("redundant_pub_crate", Check::Node(&[Form::Visibility], crate_visible)),
     Row("use_self", Check::Node(&[Form::Impl], use_self)),
@@ -365,4 +380,157 @@ fn kind_name(n: Node<'_>) -> &'static str {
         None if word(n, "static") => "static",
         None => "extern crate",
     }
+}
+
+// The tokens of a `use` item behind its keyword, without the semicolon.
+fn imported(i: Node<'_>) -> Vec<(&str, Span)> {
+    let words = tokens(i).skip_while(|(w, _)| *w != "use").skip(1);
+    words.filter(|(w, _)| *w != ";").collect()
+}
+
+// `use a::{self}` imports the module `a`. `use a` also imports each other item with that name.
+fn itself<'a>(_: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let words = imported(i);
+    for (at, part) in words.windows(5).enumerate() {
+        let [(parent, name), (":", _), (":", _), ("{", _), ("self", _)] = part else {
+            continue;
+        };
+        let (alias, rest) = match words.get(at + 5..).unwrap_or_default() {
+            [("as", _), (alias, _), rest @ ..] => (Some(alias), rest),
+            rest => (None, rest),
+        };
+        let ([("}", close), ..] | [(",", _), ("}", close), ..]) = rest else {
+            continue;
+        };
+        // The path in a list of paths, or the whole item.
+        let list = words.iter().take(at).rposition(|(w, _)| matches!(*w, "{" | ","));
+        let start = list.and_then(|k| words.get(k + 1)).map(|(_, r)| r.start);
+        let span = start.map_or_else(|| declared(i), |start| start..close.end);
+        let (from, text) = match alias {
+            Some(alias) => (name.start, format!("{parent} as {alias}")),
+            None => (name.end, String::new()),
+        };
+        out.add(
+            "clippy::unnecessary_self_imports",
+            "import ending with `::{self}`",
+            span,
+        )
+        .edit(from..close.end, REVIEW, text);
+    }
+}
+
+fn renamed<'a>(_: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let marked = |name: &str| name.contains("unsafe") || name.contains("Unsafe");
+    for part in imported(i).windows(3) {
+        if let [(old, _), ("as", _), (new, _)] = part
+            && marked(old)
+            && !marked(new)
+            && *new != "_"
+        {
+            let (old, new) = (symbol(old), symbol(new));
+            let message = format!("removed `unsafe` from the name of `{old}` in use as `{new}`");
+            out.add("clippy::unsafe_removed_from_name", message, declared(i));
+        }
+    }
+}
+
+// `use name;` of another crate, whose paths work without it. The pass reads no module below a `mod` item written `pub`.
+fn component<'a>(cx: &Cx<'a>, module: Node<'a>, out: &mut Output) {
+    let public = |i: Node<'_>| form(i) == Form::Mod && exported(i).is_some();
+    if module.edition() == Edition::E2015 || cx.public_module() || public(module) || cx.parents(module).any(public) {
+        return;
+    }
+    let (mut macros, mut needed, mut found) = (Vec::new(), Vec::new(), Vec::new());
+    for i in items(module) {
+        if form(i) == Form::MacroRules {
+            macros.extend(title(i).map(|r| slice(i, r)));
+        }
+        if form(i) != Form::Use || exported(i).is_some() {
+            continue;
+        }
+        let words = imported(i);
+        let mut depth = 0;
+        let paths = match &words[..] {
+            [("self", _), _, _, (name, _), ..] => {
+                needed.push(symbol(name));
+                continue;
+            }
+            [("{", _), list @ .., ("}", _)] => list,
+            all => all,
+        };
+        for path in paths.split(|(w, _)| {
+            depth += i32::from(*w == "{") - i32::from(*w == "}");
+            depth == 0 && *w == ","
+        }) {
+            // A macro in front of the import has its name.
+            if let [(name, r)] = path
+                && !macros.contains(name)
+            {
+                let whole = paths.len() == words.len();
+                found.push((
+                    symbol(name),
+                    if whole { declared(i) } else { r.clone() },
+                    whole.then_some(i),
+                ));
+            }
+        }
+    }
+    // A path `self::name` in the module needs the import.
+    let owned = |name: &str| {
+        nodes(module, N::Path).any(|p| {
+            let words: Vec<_> = tokens(p).take(4).map(|(w, _)| symbol(w)).collect();
+            words == ["self", ":", ":", name]
+        })
+    };
+    for (name, span, item) in found {
+        if needed.contains(&name) || owned(name) {
+            continue;
+        }
+        let hit = out.add(
+            "clippy::single_component_path_imports",
+            "this import is redundant",
+            span.clone(),
+        );
+        // An attribute of a removed item would belong to the next one.
+        if item.is_some_and(|i| i.range() == span) && !reached(cx, module, name) {
+            let lines = slice(module, 0..span.start).is_empty() || slice(module, 0..span.start).ends_with('\n');
+            let rest = slice(module, span.end..module.source().len());
+            let ending = ["\r\n", "\n"].into_iter().find(|e| lines && rest.starts_with(e));
+            hit.edit(span.start..span.end + ending.map_or(0, str::len), MACHINE, "");
+            hit.proved(shown(cx));
+        }
+    }
+}
+
+// Whether a path of the module from `self`, `crate` or `super` has this name behind it.
+fn reached(cx: &Cx<'_>, module: Node<'_>, name: &str) -> bool {
+    let local = |w: &&str| matches!(*w, "self" | "crate" | "super");
+    module
+        .descendants()
+        .filter(|n| matches!(form(*n), Form::Path | Form::Use))
+        .filter(|n| marks(*n).flatten().skip_while(|w| !local(w)).any(|w| symbol(w) == name))
+        .filter_map(|n| cx.parents(n).find(|p| matches!(form(*p), Form::File | Form::Mod)))
+        .any(|m| m.range() == module.range())
+}
+
+// Whether the text of a crate of one file shows each path that can use an import. A macro, a condition or another file
+// can add a path. A path from the root, from a parent or to all names of a module can use an import without its name.
+fn shown(cx: &Cx<'_>) -> bool {
+    let mut files = cx.krate.facts.files();
+    let (Some((_, tree)), None) = (files.next(), files.next()) else {
+        return false;
+    };
+    let indirect = |n| ["crate", "super", "*"].iter().any(|w| word(n, w));
+    let mut nodes = tree.root().descendants_pruned(|kind| kind == N::Attribute);
+    tree.diagnostics().is_empty()
+        && nodes.all(|n| match form(n) {
+            Form::Attribute => matches!(
+                child(n, N::Path).map(src),
+                Some("allow" | "warn" | "deny" | "forbid" | "expect" | "doc")
+            ),
+            Form::TokenTree | Form::Error => false,
+            Form::Path | Form::Use => !indirect(n),
+            Form::Mod => !src(n).ends_with(';'),
+            _ => true,
+        })
 }

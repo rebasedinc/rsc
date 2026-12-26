@@ -9,6 +9,8 @@ pub(super) const ROWS: &[Row] = &[
     Row("result_large_err", Check::Node(FN, large_error)),
     Row("impl_trait_in_params", Check::Node(&[Form::Parameter], impl_trait)),
     Row("not_unsafe_ptr_arg_deref", Check::Node(FN, pointer)),
+    Row("needless_arbitrary_self_type", Check::Node(FN, explicit)),
+    Row("inline_trait_bounds multiple_bound_locations", Check::Node(FN, bounds)),
     Row(
         "misnamed_getters renamed_function_params",
         Check::Node(FN, implementation),
@@ -251,4 +253,100 @@ fn getter(root: Node<'_>, owner: &str, f: Node<'_>, key: &str, body: Node<'_>, o
             format!("{}{field}", text.strip_suffix(used).unwrap_or(text)),
         );
     }
+}
+
+// `self: &Self` is `&self`.
+fn explicit<'a>(_: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    let Some(p) = params(f).next() else { return };
+    let start = declared(p).start;
+    let words: Vec<_> = tokens(p).filter(|(_, r)| r.start >= start).collect();
+    let (name, prefix, last) = match &words[..] {
+        [("mut", _), ("self", name), (":", _), ("Self", last)] => (name, String::new(), last),
+        [("self", name), (":", _), borrow @ .., ("Self", last)] => {
+            let lifetime = |l: &str| l.starts_with('\'');
+            let prefix = match borrow {
+                [] => String::new(),
+                [("&", _)] => "&".to_owned(),
+                [("&", _), (mode, _)] if *mode == "mut" || lifetime(mode) => format!("&{mode} "),
+                [("&", _), (l, _), ("mut", _)] if lifetime(l) => format!("&{l} mut "),
+                _ => return,
+            };
+            (name, prefix, last)
+        }
+        _ => return,
+    };
+    let mut edits = vec![(name.end..last.end, String::new())];
+    if !prefix.is_empty() {
+        edits.push((start..start, prefix));
+    }
+    out.add(
+        "clippy::needless_arbitrary_self_type",
+        "the type of the `self` parameter does not need to be arbitrary",
+        start..last.end,
+    )
+    .parts(MACHINE, edits);
+}
+
+// The bounds of a parameter list, and a parameter that also has bounds in the `where` clause.
+fn bounds<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    let Some(generics) = child(f, N::Generics) else { return };
+    let clause = child(f, N::Where).map(parts).unwrap_or_default();
+    let list = parts(generics);
+    let comma = |p: &(&str, Span)| p.0 == ",";
+    let (mut predicates, mut edits, mut safe) = (Vec::new(), Vec::new(), true);
+    for part in list.get(1..list.len() - 1).unwrap_or_default().split(comma) {
+        let attributes = part.iter().take_while(|(text, _)| text.starts_with(['#', '/']));
+        let (attributes, rest) = part.split_at(attributes.count());
+        let [(name, span), (":", colon), rest @ ..] = rest else {
+            continue;
+        };
+        let bounds = rest.split(|p| p.0 == "=").next().unwrap_or_default();
+        let ([(_, first), ..], [.., (plus, last)]) = (bounds, bounds) else {
+            continue;
+        };
+        for predicate in clause.get(1..).unwrap_or_default().split(comma) {
+            // `where T:` without a bound counts only below a `for<..>`.
+            let subject = predicate.iter().position(|p| p.0 == ":").and_then(|i| i.checked_sub(1));
+            let subject = subject
+                .filter(|i| predicate.len() > i + 2 || predicate[0].0 == "for")
+                .and_then(|i| predicate.get(i));
+            if subject.is_some_and(|(text, _)| *text == symbol(name)) {
+                out.add(
+                    "clippy::multiple_bound_locations",
+                    "bound is defined in more than one place",
+                    span.clone(),
+                );
+            }
+        }
+        // `cfg` can remove the parameter and not the predicate. A last `+` would stay behind the deletion.
+        safe &= *plus != "+" && !attributes.iter().any(|(text, _)| text.starts_with("#[cfg"));
+        predicates.push(format!("{name}: {}", slice(f, first.start..last.end)));
+        edits.push((colon.start..last.end, String::new()));
+    }
+    let foreign = cx.item.is_some_and(|i| form(i) == Form::ExternBlock);
+    let derived = |i: Node<'_>| i.child_nodes().any(|a| gaps::path(a) == Some("automatically_derived"));
+    if edits.is_empty() || foreign || derived(f) || cx.parents(f).any(derived) {
+        return;
+    }
+    let hit = out.add(
+        "clippy::inline_trait_bounds",
+        "inline trait bounds used",
+        generics.range(),
+    );
+    let close = f.children().filter_map(|c| match c {
+        Element::Token(Kind::Punct(b')'), r) => Some(r.end),
+        Element::Node(n) if n.kind() == N::Type => Some(n.range().end),
+        _ => None,
+    });
+    let end = clause.iter().rfind(|p| !comma(p)).map(|(_, r)| r.end);
+    let Some(at) = end.or_else(|| close.last()).filter(|_| safe) else {
+        return;
+    };
+    let joint = match clause.len() {
+        0 => " where ",
+        1 => " ",
+        _ => ", ",
+    };
+    edits.push((at..at, format!("{joint}{}", predicates.join(", "))));
+    hit.parts(MACHINE, edits);
 }

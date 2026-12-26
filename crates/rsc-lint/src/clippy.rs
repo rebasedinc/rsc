@@ -5,24 +5,12 @@
 
 mod cargo;
 pub mod config;
-mod formatting;
-mod numeric;
-mod patterns;
 mod policy;
-mod precedence;
-mod raw;
 mod source;
 
 pub use cargo::{FeatureName, NEGATIVE_FEATURE_NAMES, REDUNDANT_FEATURE_NAMES, feature_names, workspace_features};
-pub use formatting::{FormattingMatch, formatting};
-pub use numeric::{NumericMatch, NumericOptions};
-pub use patterns::{PatternChecks, PatternMatch, REST_PATTERN_ACCESSIBLE_FIELD};
-pub use policy::{AttributeMatch, CrateLevel, CratePolicy, Decision, LevelLimit, RulePolicy, SourcePolicy};
-pub use precedence::{PrecedenceMatch, precedence};
-pub use raw::{NEEDLESS_RAW_STRINGS, RawStringMatch, raw_string};
-pub use source::{
-    AttributeChecks, ItemError, ItemMatch, ItemOrigin, SourceChecks, SourceItem, SourceMatch, types, verified,
-};
+pub use policy::{CrateLevel, CratePolicy, Decision, LevelLimit, RulePolicy, SourcePolicy};
+pub use source::verified;
 
 use rsc_syntax::{NodeKind as N, SyntaxNode};
 

@@ -14,6 +14,22 @@ pub(super) const ROWS: &[Row] = &[
         Check::Node(&[Form::Method], mapped),
     ),
     Row("redundant_closure_call", Check::Node(&[Form::Call], called_closure)),
+    Row(
+        "multi_assignments",
+        Check::Node(&[Form::Binary], |_, n, out| {
+            if op(n, "=").is_some_and(|(_, value)| op(unwrapped(value), "=").is_some()) {
+                out.add(
+                    "clippy::multi_assignments",
+                    "assignments don't nest intuitively",
+                    n.range(),
+                );
+            }
+        }),
+    ),
+    Row(
+        "double_parens",
+        Check::Node(&[Form::Aggregate, Form::Call], parentheses),
+    ),
     Row("needless_continue", Check::Node(&[Form::Statement], repeated)),
     Row("needless_parens_on_range_literals", Check::Node(&[Form::Range], bounds)),
 ];
@@ -50,6 +66,33 @@ fn swaps<'a>(_: &Cx<'a>, f: Node<'a>, out: &mut Output) {
                 p[0].range().start..y.range().end,
             );
         }
+    }
+}
+
+// `((x))` and `f((x))`. A nested group gives its own finding, so the call around it gives none.
+fn parentheses<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let holds = |outer: Span, inner: Span| {
+        let (open, close) = (outer.start..inner.start, inner.end..outer.end);
+        slice(n, open).trim() == "(" && slice(n, close).trim() == ")"
+    };
+    let call = form(n) == Form::Call;
+    let group = if call {
+        let value = first(n).zip(arg(n));
+        let value = value.filter(|(f, v)| holds(f.range().end..n.range().end, v.range()));
+        let Some((_, value)) = value else { return };
+        value
+    } else {
+        n
+    };
+    let inner = bare(group);
+    let nested = inner.kind() == N::Aggregate && src(inner).starts_with('(');
+    let plain = holds(group.range(), inner.range());
+    if inner.range() == group.range() || nested == call || !plain && !call {
+        return;
+    }
+    let hit = out.add("clippy::double_parens", "unnecessary parentheses", group.range());
+    if plain {
+        hit.replace(MACHINE, src(inner).to_owned());
     }
 }
 

@@ -545,9 +545,6 @@ pub(super) fn skipped<'a>(body: &Body<'a>, call: &Call<'a>, skip: &Call<'a>, out
         "called `skip(..).next()` on an iterator",
         body.span(skip.receiver).end..body.span(call.node).end,
     );
-    let name = src(unwrapped(skip.receiver));
-    let note = |at| (at, format!("for this change `{name}` has to be mutable").into());
-    hit.finding.related = binding.map(note);
     hit.proved(body.lent(skip.receiver))
         .replace(mode, format!(".nth({})", src(*count)));
 }

@@ -1,5 +1,9 @@
 //! Compare resolved Rust input, alternate editions and policy interactions against the pinned driver.
-use super::{Case, cases, check, check_with, same, source_finding, spelling::Finding, with_checked};
+use super::{
+    Case, cases, check, check_with,
+    finding::{Finding, MACHINE},
+    same, source_finding, with_checked,
+};
 use rsc_syntax::Edition;
 use std::collections::BTreeSet;
 
@@ -317,14 +321,14 @@ fn import_alias() {
         assert_eq!(hits.len(), count);
         let origin = hits.pop().expect("crate origin");
         assert_eq!(origin.rule, "clippy::std_instead_of_alloc");
-        assert_eq!(origin.edits, vec![(4..7, super::batches::MACHINE, "alloc".to_owned())]);
+        assert_eq!(origin.edits, vec![(4..7, MACHINE, "alloc".to_owned())]);
         if let Some(hit) = hits.pop() {
             assert_eq!(hit.rule, "clippy::missing_enforced_import_renames");
             assert_eq!(
                 hit.edits,
                 vec![(
                     4..input.len() - 1,
-                    super::batches::MACHINE,
+                    MACHINE,
                     "std::collections::BTreeMap as Map".to_owned()
                 )]
             );

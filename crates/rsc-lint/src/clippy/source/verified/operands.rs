@@ -1,4 +1,4 @@
-//! The pinned rules for the operands of integer arithmetic: `needless_nonzero_get` and `panicking_overflow_checks`.
+//! The pinned rules for the operands of integer arithmetic and of comparisons side by side.
 
 use super::*;
 use rsc_analysis::{Ty, Typed};
@@ -11,6 +11,11 @@ pub(super) const ROWS: &[Row] = &[
     Row(
         "needless_nonzero_get",
         Check::Body(&[Form::Binary, Form::Method], nonzero),
+    ),
+    Row("int_plus_one", Check::Node(&[Form::Binary], offset)),
+    Row(
+        "suspicious_operation_groupings",
+        Check::Node(&[Form::Binary], groupings),
     ),
 ];
 
@@ -114,4 +119,66 @@ fn nonzero_integer(ty: &Ty) -> Option<&'static str> {
             _ => return None,
         };
     }
+}
+
+// `a >= b + 1` and `a - 1 >= b` are `a > b`.
+fn offset<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let (less, more) = match binary(n).map(|[a, o, b]| (src(o), a, b)) {
+        Some(("<=", a, b)) => (a, b),
+        Some((">=", a, b)) => (b, a),
+        _ => return,
+    };
+    let one = |e: Node<'_>| rsc_analysis::integer(src(e)).is_some_and(|(value, ty)| value == 1 && !ty.starts_with('f'));
+    let shifted = match (binary(less), binary(more)) {
+        (Some([a, sign, b]), _) if src(sign) == "+" && (one(a) || one(b)) => true,
+        (_, Some([_, sign, b])) => src(sign) == "-" && one(b),
+        _ => false,
+    };
+    if shifted {
+        let message = "unnecessary `>= y + 1` or `x - 1 >=`";
+        out.add("clippy::int_plus_one", message, n.range());
+    }
+}
+
+// The two fields that a comparison or an operation reads.
+fn read(term: Node<'_>) -> Option<[Span; 2]> {
+    let field = |e: Node<'_>| match e.children().last()? {
+        Element::Token(Kind::Ident | Kind::RawIdent, r) if e.kind() == N::Postfix => Some(r),
+        _ => None,
+    };
+    let known = ["==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/"];
+    let [a, _, b] = binary(term).filter(|[_, op, _]| known.contains(&src(*op)))?;
+    Some([field(a)?, field(b)?])
+}
+
+// Two terms side by side of which one reads the same field two times, as `a.x == b.x && a.y == b.x`. Only the author
+// knows which fields belong together.
+fn groupings<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let linked = |[_, op, _]: &[Node<'_>; 3]| matches!(src(*op), "&&" | "||" | "+" | "-" | "*" | "/");
+    let Some([left, op, right]) = binary(n).filter(linked) else {
+        return;
+    };
+    // In a chain, the expression on the left has the term in front of this one.
+    let chain = binary(left).filter(|[_, link, _]| src(*link) == src(op));
+    let (left, right) = (bare(chain.map_or(left, |[_, _, last]| last)), bare(right));
+    let (Some(a), Some(b)) = (read(left), read(right)) else {
+        return;
+    };
+    let text = |r: &Span| slice(n, r.clone());
+    let same = |[a, b]: &[Span; 2]| text(a) == text(b);
+    let (field, term, [x, y]) = match (same(&a), same(&b)) {
+        (true, false) => (text(&a[0]), right, b),
+        (false, true) if chain.is_none() => (text(&b[0]), left, a),
+        _ => return,
+    };
+    let (old, new) = if text(&x) == field { (x, y) } else { (y, x) };
+    let start = term.range().start;
+    let mut fixed = src(term).to_owned();
+    fixed.replace_range(old.start - start..old.end - start, text(&new));
+    out.add(
+        "clippy::suspicious_operation_groupings",
+        "this sequence of operators looks suspiciously like a bug",
+        term.range(),
+    )
+    .replace(REVIEW, fixed);
 }
