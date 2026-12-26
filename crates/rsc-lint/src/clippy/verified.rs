@@ -76,11 +76,7 @@ mod versions;
 
 use std::{borrow::Cow, cell::OnceCell, collections::BTreeMap, ops::Range};
 
-use crate::{
-    Level,
-    attribute::trivia,
-    clippy::{binary, config::ClippyConfig},
-};
+use crate::{Level, attribute::trivia, clippy::config::ClippyConfig};
 use rsc_analysis::method_name;
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 use text::{receiver, written};
@@ -967,6 +963,13 @@ fn fields(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
 fn sub(n: Node<'_>, part: &str) -> Option<Span> {
     let start = n.range().start + src(n).find(part)?;
     Some(start..start + part.len())
+}
+// The operands and the operator of a binary expression or of a range with both ends.
+fn binary(n: Node<'_>) -> Option<[Node<'_>; 3]> {
+    let known = matches!(n.kind(), N::Binary | N::Range);
+    let mut children = n.child_nodes().filter(|c| known && c.kind() != N::Attribute);
+    let [left, op, right] = [children.next()?, children.next()?, children.next()?];
+    (op.kind() == N::Operator && children.next().is_none()).then_some([left, op, right])
 }
 // The tokens of a node without white space and comments, with their text.
 fn tokens(n: Node<'_>) -> impl Iterator<Item = (&str, Span)> {

@@ -1,25 +1,11 @@
-//! Native predicates for comparison with Clippy. They have no effect on the active registry.
+//! The rules of the pinned Clippy on the syntax, the names and the types of a crate.
 //!
-//! The caller supplies the effective levels after configuration and source suppressions.
-//! A candidate is evidence for a comparison. It never authorizes an edit or replaces a driver result.
+//! [`verified::check_crate`] runs them. A finding is evidence for a comparison and replaces no result of the driver.
 
 mod cargo;
 pub mod config;
 mod policy;
-mod source;
+pub mod verified;
 
 pub use cargo::{FeatureName, NEGATIVE_FEATURE_NAMES, REDUNDANT_FEATURE_NAMES, feature_names, workspace_features};
 pub use policy::{CrateLevel, CratePolicy, Decision, LevelLimit, RulePolicy, SourcePolicy};
-pub use source::verified;
-
-use rsc_syntax::{NodeKind as N, SyntaxNode};
-
-// The operands and the operator of a binary expression or of a range with both ends.
-fn binary(node: SyntaxNode<'_>) -> Option<[SyntaxNode<'_>; 3]> {
-    let known = matches!(node.kind(), N::Binary | N::Range);
-    let mut children = node.child_nodes().filter(|n| known && n.kind() != N::Attribute);
-    let left = children.next()?;
-    let op = children.next()?;
-    let right = children.next()?;
-    (op.kind() == N::Operator && children.next().is_none()).then_some([left, op, right])
-}

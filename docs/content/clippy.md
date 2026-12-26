@@ -14,7 +14,7 @@ A missing required fact leaves the comparison incomplete. Count these cases sepa
 
 ## Check a crate
 
-[`verified::check_crate`](../../crates/rsc-lint/src/clippy/source/verified/package.rs) checks one crate as the
+[`verified::check_crate`](../../crates/rsc-lint/src/clippy/verified/package.rs) checks one crate as the
 driver does in one build. A host calls it once for each build of a crate. No other call runs a rule on source code.
 
 1. Read the crate with [`rsc_resolve::expand::Expanded::read`](parser.md#resolve-names-and-trace-macro-expansions). Supply the edition, the external crates and the host `cfg`.
@@ -384,7 +384,7 @@ Undecided code has no types.
 
 The pinned driver treats a call of a macro that `#[clippy::format_args]` marks as a call of `format_args!`.
 `log` 0.4.21 and later and `anyhow` mark their macros. An earlier `log` marks none, and the driver gives no finding.
-[`verified::format_macros`](../../crates/rsc-lint/src/clippy/source/verified.rs) reads the marked `#[macro_export]`
+[`verified::format_macros`](../../crates/rsc-lint/src/clippy/verified.rs) reads the marked `#[macro_export]`
 macros of one source file of a dependency. It parses only a file that names the attribute, so a host can cache the
 result for each package version. The host passes the macros of the resolved dependencies as `log::info` in
 `Package::macros`. A local marked macro needs no input. A call resolves through its path, a `use` item of its
