@@ -111,9 +111,10 @@ struct Body<'w, 'a> {
     macros: &'w [&'a str],
     at: At,
     traits: Rc<[D]>,
-    locals: Vec<(&'a str, T)>,
+    /// Each local in scope with the place of its name. `self` has no place, and an item of a block no type.
+    locals: Vec<(&'a str, u32, T)>,
     /// The names of the current pattern.
-    bound: Vec<(&'a str, T)>,
+    bound: Vec<(&'a str, u32, T)>,
     frames: Vec<Frame<'a>>,
     returns: Vec<Merge>,
     diverges: bool,
@@ -129,6 +130,8 @@ struct Body<'w, 'a> {
     callee: Vec<(Id, D, T)>,
     /// True for a reference that the compiler borrows again.
     adjusted: Vec<(Id, T, bool)>,
+    /// The place in `adjusted` of each array or slice whose index had no known type, with the type of both.
+    indexed: Vec<(usize, T, T)>,
     /// Each expression that shares its type with others, and the place of the one before it here, or `NO`.
     merged: Vec<(Id, u32)>,
     /// The number of the first closure of the body.
@@ -182,6 +185,7 @@ pub(crate) fn infer(w: &mut World<'_>) -> Answers {
             names: Vec::new(),
             callee: Vec::new(),
             adjusted: Vec::new(),
+            indexed: Vec::new(),
             merged: Vec::new(),
             closures: 0,
             borrows: Vec::new(),
@@ -310,7 +314,7 @@ impl<'a> Body<'_, 'a> {
             if n.kind == N::SelfParam {
                 let at = ast.text(n.lo, n.hi).windows(4).position(|w| w == b"self").unwrap_or(0);
                 self.names.push((n.lo + pos(at), t));
-                self.locals.push(("self", t));
+                self.locals.push(("self", NO, t));
             } else {
                 self.top_pattern(ast.kid(p, 0), t);
             }
@@ -355,6 +359,16 @@ impl<'a> Body<'_, 'a> {
                     Terms::ERROR
                 } else {
                     to
+                };
+                self.adjusted.push((id, by, false));
+            } else {
+                let from = self.resolved(from);
+                let by = match (self.kind(from), self.kind(t)) {
+                    // A function item becomes a function pointer before the cast.
+                    (K::FnDef, K::Ptr | K::Prim) => self.w.cx.signature(from).unwrap_or(Terms::ERROR),
+                    // `&[T; N]` becomes a pointer to the array, and the cast makes it a `*const T`.
+                    (K::Ref, K::Ptr) => self.make(K::Ptr, &[self.def(from)], &[self.arg(from, 0)]),
+                    _ => continue,
                 };
                 self.adjusted.push((id, by, false));
             }
@@ -402,6 +416,15 @@ impl<'a> Body<'_, 'a> {
                 }
             }
         }
+        // An index that becomes a `usize` later uses no trait.
+        for (at, t, i) in mem::take(&mut self.indexed) {
+            let by = match self.kind(i) {
+                K::Prim => t,
+                K::Error | K::Var => Terms::ERROR,
+                _ => continue,
+            };
+            self.adjusted[at] = (self.adjusted[at].0, by, false);
+        }
         // The end of a block without a value has no node.
         for (mut id, t, again) in mem::take(&mut self.adjusted) {
             let t = self.w.cx.settle(t);
@@ -422,8 +445,9 @@ impl<'a> Body<'_, 'a> {
             || matches!(self.kind(t), K::Ptr | K::FnPtr)
     }
 
-    /// The place is written or borrowed as mutable, so each overloaded `Deref` and `Index` in it is too.
-    fn mutable(&mut self, mut id: Id) {
+    /// The place is written or borrowed as mutable, so each overloaded `Deref` and `Index` in it is too. An unknown
+    /// method can borrow it both ways, so it is not `sure`.
+    fn mutable(&mut self, mut id: Id, sure: bool) {
         let ast = self.ast();
         loop {
             let n = ast.get(id);
@@ -435,7 +459,8 @@ impl<'a> Body<'_, 'a> {
             if overloads && let Some(i) = self.adjusted.iter().rposition(|x| x.0 == kid) {
                 let t = self.adjusted[i].1;
                 if self.w.cx.s.t.kind(t) == K::Ref {
-                    self.adjusted[i].1 = self.reference(true, self.w.cx.s.t.arg(t, 0));
+                    let by = sure.then(|| self.reference(true, self.w.cx.s.t.arg(t, 0)));
+                    self.adjusted[i].1 = by.unwrap_or(Terms::ERROR);
                 }
             }
             id = kid;
@@ -461,6 +486,7 @@ impl<'a> Body<'_, 'a> {
         } else {
             self.w.cx.spoil(from);
             self.w.cx.spoil(to);
+            self.adjusted.push((id, Terms::ERROR, false));
         }
     }
 
@@ -613,15 +639,15 @@ impl<'a> Body<'_, 'a> {
                     self.assign(kids[0], kids[1], got);
                 } else {
                     let t = self.check(kids[0], Want::Any);
-                    self.mutable(kids[0]);
+                    self.mutable(kids[0], true);
                     self.expect(kids[1], t);
                 }
                 Terms::UNIT
             }
             N::AssignOp => {
                 let t = self.check(kids[0], Want::Any);
-                self.operator(ast.text(n.a, n.b - 1), kids[0], t, kids[1], true);
-                self.mutable(kids[0]);
+                self.operator(ast.text(n.a, n.b - 1), kids[0], t, (kids[1], None), true);
+                self.mutable(kids[0], true);
                 Terms::UNIT
             }
             N::Cast => {
@@ -758,7 +784,7 @@ impl<'a> Body<'_, 'a> {
             }
             N::Continue => Terms::prim(NEVER),
             N::Mac => self.macro_call(id, want),
-            N::ArgWord => self.local(self.source(n)).unwrap_or(Terms::ERROR),
+            N::ArgWord => self.local(self.source(n), n.lo).unwrap_or(Terms::ERROR),
             _ => Terms::ERROR,
         }
     }
@@ -805,7 +831,7 @@ impl<'a> Body<'_, 'a> {
         };
         let t = self.check(x, hint);
         if mutable {
-            self.mutable(x);
+            self.mutable(x, true);
         }
         self.make(if raw { K::Ptr } else { K::Ref }, &[mutable.into()], &[t])
     }
@@ -964,7 +990,7 @@ impl<'a> Body<'_, 'a> {
         let t = self.check(l, Want::Any);
         let lt = self.var();
         self.coerce(l, t, lt);
-        self.operator(op, l, lt, r, false)
+        self.operator(op, l, lt, (r, None), false)
     }
 
     /// `(a, b) = c` gives each place its part of the type of `c`.
@@ -981,14 +1007,15 @@ impl<'a> Body<'_, 'a> {
             }
             _ => {
                 let t = self.check(to, Want::Any);
-                self.mutable(to);
+                self.mutable(to, true);
                 self.coerce(value, got, t);
             }
         }
     }
 
-    /// The result of an operator whose left side has the type `lt`.
-    fn operator(&mut self, op: &[u8], l: Id, lt: T, r: Id, assign: bool) -> T {
+    /// The result of an operator whose left side has the type `lt`. An assertion compares references that it makes, so it
+    /// gives the type of the right side, and nothing changes the sides.
+    fn operator(&mut self, op: &[u8], l: Id, lt: T, (r, by): (Id, Option<T>), assign: bool) -> T {
         let lt = self.resolved(lt);
         let name = match op {
             b"+" => "add",
@@ -1028,10 +1055,11 @@ impl<'a> Body<'_, 'a> {
             }
             self.w.cx.run(0);
         }
-        if known {
-            self.expect(r, rv);
-        } else {
-            self.lose(&[r]);
+        match by {
+            Some(t) if known => _ = self.w.cx.attempt(|cx| cx.fits(t, rv)),
+            Some(t) => self.give(t),
+            None if known => _ = self.expect(r, rv),
+            None => self.lose(&[r]),
         }
         self.w.cx.run(0);
         let [x, y] = [lt, rv].map(|t| {
@@ -1051,7 +1079,7 @@ impl<'a> Body<'_, 'a> {
             _ => 0,
         };
         let (cx, cy) = (class(x), class(y));
-        if holds && (compares || assign) {
+        if holds && (compares || assign) && by.is_none() {
             self.borrows.push(([(l, lt), (r, rv)], assign));
         }
         let shifts = matches!(name, "shl" | "shr");
@@ -1141,6 +1169,9 @@ impl<'a> Body<'_, 'a> {
                 if self.w.cx.can(goal) != Ans::No {
                     self.w.cx.goal(goal);
                     let by = self.reference(false, this);
+                    if element.is_some() {
+                        self.indexed.push((self.adjusted.len(), t, i));
+                    }
                     self.adjusted.push((base, by, true));
                     self.coerce(index, i, v);
                     let out = self.w.cx.assoc(self.w.cx.k.index_output, &[this, v]);
@@ -1157,8 +1188,10 @@ impl<'a> Body<'_, 'a> {
 
     // Paths.
 
-    fn local(&self, name: &str) -> Option<T> {
-        self.locals.iter().rev().find(|(n, _)| *n == name).map(|(_, t)| *t)
+    /// The type of the local that `name` at byte `at` means.
+    fn local(&self, name: &str, at: u32) -> Option<T> {
+        let means = |(n, lo, _): &&(&str, u32, T)| *n == name && self.w.src.means(self.at.file, *lo, at);
+        self.locals.iter().rev().find(means).map(|l| l.2).filter(|t| *t != NO)
     }
 
     /// The type of a path, and its definition with the arguments.
@@ -1189,7 +1222,7 @@ impl<'a> Body<'_, 'a> {
             return self.trait_value(of, args, segs[i]);
         }
         if let [name] = names[..]
-            && let Some(t) = self.local(name)
+            && let Some(t) = self.local(name, n.lo)
         {
             return (t, None);
         }
@@ -1398,14 +1431,15 @@ impl<'a> Body<'_, 'a> {
                     let ty = field.map(|field| self.w.field_ty(t, field));
                     match (ty, x) {
                         (Some(ty), NONE) => {
-                            let got = self.shorthand(self.name(f));
+                            let got = self.shorthand(self.name(f), ast.get(f).lo);
                             self.tys.push((f, got));
                             self.coerce(f, got, ty);
                         }
                         (Some(ty), _) => _ = self.expect(x, ty),
                         (None, NONE) => {
-                            let got = self.shorthand(self.name(f));
+                            let got = self.shorthand(self.name(f), ast.get(f).lo);
                             self.tys.push((f, got));
+                            self.adjusted.push((f, Terms::ERROR, false));
                             self.give(got);
                         }
                         (None, _) => self.lose(&[x]),
@@ -1423,8 +1457,8 @@ impl<'a> Body<'_, 'a> {
     }
 
     /// The value of `x` in `S { x }`.
-    fn shorthand(&mut self, name: &'a str) -> T {
-        if let Some(t) = self.local(name) {
+    fn shorthand(&mut self, name: &'a str, at: u32) -> T {
+        if let Some(t) = self.local(name, at) {
             return t;
         }
         match self.w.resolve(self.at, &[name], true) {
@@ -1467,6 +1501,7 @@ impl<'a> Body<'_, 'a> {
                 // The unknown context can ask for a coercion here.
                 if matches!(want, Want::Lost) && self.w.cx.unknown(formal) && self.w.cx.flexible(t) {
                     self.w.cx.spoil(formal);
+                    self.adjusted.push((x, Terms::ERROR, false));
                     continue;
                 }
                 let to = self.w.cx.deep(hint.only().unwrap_or(formal));
@@ -1526,7 +1561,7 @@ impl<'a> Body<'_, 'a> {
         let is_ref = self.w.cx.s.t.kind(by) == K::Ref;
         self.adjusted.push((id, by, is_ref));
         if is_ref && self.def(by) == 1 {
-            self.mutable(id);
+            self.mutable(id, true);
         }
     }
 
@@ -1545,6 +1580,7 @@ impl<'a> Body<'_, 'a> {
         let Some((item, args, this)) = self.select(kids[0], recv, self.name(kids[1])) else {
             self.w.cx.spoil(recv);
             self.adjusted.push((kids[0], Terms::ERROR, false));
+            self.mutable(kids[0], false);
             self.lose(&kids[2..]);
             return Terms::ERROR;
         };
@@ -1698,6 +1734,13 @@ impl<'a> Body<'_, 'a> {
         if let Some(start) = self.w.src.scope(at, kids) {
             self.at.start = start;
             self.traits = self.w.in_scope(self.at).0;
+            // A function or a constant of the block hides an outer local in the whole block.
+            for &k in kids {
+                let item = (ast.get(k).kind == N::StItem && self.on(k)).then(|| ast.item_of(k));
+                if let Some(it) = item.filter(|it| matches!(it.form, Form::Fn | Form::Const)) {
+                    self.locals.push((self.w.src.text(at.file, it.name), NO, NO));
+                }
+            }
         }
         let mut m = Merge::new(self.target(want));
         let (mut done, doubt) = (false, mem::replace(&mut self.doubt, false));
@@ -1720,8 +1763,11 @@ impl<'a> Body<'_, 'a> {
                 self.check(x, Want::Any);
             } else if k == last {
                 let t = self.check(x, want);
-                self.merge(&mut m, x, t);
-                done = true;
+                // An unknown macro with braces can give statements.
+                done = n.kind == N::StExpr || x != self.opaque;
+                if done {
+                    self.merge(&mut m, x, t);
+                }
             } else {
                 self.expect(x, Terms::UNIT);
             }
@@ -1770,7 +1816,7 @@ impl<'a> Body<'_, 'a> {
         let got = self.check(value, Want::Is(t));
         self.w.cx.equate(got, t);
         if mutable {
-            self.mutable(value);
+            self.mutable(value, true);
         }
     }
 
@@ -1865,9 +1911,10 @@ impl<'a> Body<'_, 'a> {
             _ => self.reference(by == By::Mut, t),
         };
         self.names.push((lo, t));
-        match self.bound.iter().find(|(n, _)| *n == name).copied() {
-            Some((_, old)) => _ = self.w.cx.equate(t, old),
-            None => self.bound.push((name, t)),
+        let same = |(n, first, _): &&(&str, u32, T)| *n == name && self.w.src.means(self.at.file, *first, lo);
+        match self.bound.iter().find(same).copied() {
+            Some((.., old)) => _ = self.w.cx.equate(t, old),
+            None => self.bound.push((name, lo, t)),
         }
     }
 
@@ -2109,10 +2156,8 @@ impl<'a> Body<'_, 'a> {
                 self.format(rest, Terms::UNIT)
             }
             ("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne", [x, y, rest @ ..]) => {
-                let t = self.check(*x, Want::Any);
-                self.operator(b"==", *x, t, *y, false);
-                // The macro compares references that it makes.
-                self.borrows.pop_if(|b| b.0[0].0 == *x);
+                let [t, by] = [*x, *y].map(|x| self.check(x, Want::Any));
+                self.operator(b"==", *x, t, (*y, Some(by)), false);
                 self.format(rest, Terms::UNIT)
             }
             ("write" | "writeln", [x, rest @ ..]) => {
@@ -2165,8 +2210,11 @@ impl<'a> Body<'_, 'a> {
                 self.question(t)
             }
             ("addr_of" | "addr_of_mut", [x]) => {
-                let t = self.check(*x, Want::Any);
-                self.make(K::Ptr, &[(name == "addr_of_mut").into()], &[t])
+                let (t, mutable) = (self.check(*x, Want::Any), name == "addr_of_mut");
+                if mutable {
+                    self.mutable(*x, true);
+                }
+                self.make(K::Ptr, &[mutable.into()], &[t])
             }
             _ => self.unknown_macro(id),
         }
@@ -2203,7 +2251,7 @@ impl<'a> Body<'_, 'a> {
                     if let Some(at) = at {
                         counts.extend(count.then_some(at + 1));
                     } else {
-                        let t = self.shorthand(name);
+                        let t = self.shorthand(name, n.lo);
                         self.names.push((r.0, t));
                     }
                 }
@@ -2229,8 +2277,11 @@ impl<'a> Body<'_, 'a> {
         let (n, error) = (self.ast().get(id), Terms::ERROR);
         let text = self.w.src.text(self.at.file, (n.b, n.hi));
         for word in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
-            if let Some(t) = self.local(word) {
-                self.give(t);
+            // The caller of a macro can write the argument, so this takes each local of the name.
+            for i in 0..self.locals.len() {
+                if self.locals[i].0 == word && self.locals[i].2 != NO {
+                    self.give(self.locals[i].2);
+                }
             }
             if word == "break" {
                 for f in &mut self.frames {

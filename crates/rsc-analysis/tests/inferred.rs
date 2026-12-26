@@ -124,6 +124,12 @@ fn types() {
         ),
         ("fn f(a: u8) { «dbg!(a)»; }", "u8"),
         ("fn f(a: u8) { «dbg!(a, a)»; }", "(u8, u8)"),
+        // A macro does not hide a local of its caller, but an item of a block hides each outer local.
+        (
+            "macro_rules! m { ($a:expr) => {{ let x = 1u8; ($a, x) }}; } fn f(x: bool) { let y = «m!(x)»; }",
+            "(bool, u8)",
+        ),
+        ("fn f(a: u8) { { const a: bool = true; let x = «a»; } }", "bool"),
         // A later use decides an open type.
         ("fn f() { let mut a = Vec::new(); a.push(1u8); «a»; }", "Vec<u8>"),
         (
@@ -236,6 +242,12 @@ fn types() {
             "#[dependency::keep] fn g(a: u8) -> bool { true } fn f() { «g(1)»; }",
             "bool",
         ),
+        // One of the two attributes keeps its function. An unknown macro can give statements that stop.
+        (
+            "#[dependency::since] fn g() -> u8 { 1 } #[dependency::before] fn g() -> u8 { 1 } fn f() { «g()»; }",
+            "",
+        ),
+        ("fn f() { let a: () = «{ dependency::call! {} }»; }", ""),
         (
             "#[dependency::async_trait] trait T { async fn g(&self) -> u8; } async fn f(a: &impl T) { «a.g().await»; }",
             "u8",
@@ -424,6 +436,25 @@ fn coercions() {
         ),
         ("fn f(a: Box<u8>) -> Box<dyn Send> { («a») }", Some(true)),
         ("fn f(a: Box<u8>) { «a» as Box<dyn Send>; }", Some(true)),
+        // A cast needs a function pointer. An unknown function can ask for one.
+        ("fn g() {} fn f() -> usize { «g» as usize }", Some(true)),
+        ("fn g() {} fn f() { dependency::call(Some(«g»)); }", None),
+        ("fn f(a: &[u8; 2]) -> *const u8 { «a» as *const u8 }", Some(true)),
+        // An index that becomes a `usize` later uses no trait.
+        (
+            "fn f(a: [u8; 2]) { |mut i| { u8::max(«a»[i], 0); i = 1usize; }; }",
+            Some(false),
+        ),
+        // An assertion compares references that it makes.
+        (
+            "fn f(a: *const u8, b: *mut u8) { assert_eq!(a, «b.cast::<u8>()»); }",
+            Some(false),
+        ),
+        // The last field decides whether a struct can lose its size.
+        (
+            "trait A { type X: ?Sized; } impl A for u8 { type X = [u8; 2]; } impl A for u16 { type X = [u8]; } struct S<T: A> { x: T::X } fn f(a: &S<u8>) -> &S<u16> { «a» }",
+            Some(true),
+        ),
         // An unknown method, field or operator can borrow the value.
         ("fn f(a: String) { «a».call(); }", None),
         (
@@ -447,6 +478,8 @@ fn coercions() {
         ),
         ("fn f(mut a: &mut u8) { let b = «&mut a» as *mut _; }", Some((1, false))),
         ("fn g(a: u8) {} fn f(a: u8) { g(«a»); }", None),
+        // An unknown method can borrow the place as mutable.
+        ("fn f(a: &mut Vec<u8>) { «a»[0].call(); }", None),
         // A `ref mut` binding borrows the place as mutable.
         (
             "fn f(a: &mut Vec<Option<u8>>) { if let Some(ref mut b) = «a»[0] {} }",

@@ -53,8 +53,8 @@ type Rows<'tcx> = BTreeMap<PathBuf, BTreeMap<(usize, usize), Row<'tcx>>>;
 
 struct Row<'tcx> {
     span: Span,
-    owner: DefId,
-    types: Vec<[ty::Ty<'tcx>; 2]>,
+    /// The expansions of a macro can give one place several types, each with the generics of its own item.
+    types: Vec<(DefId, [ty::Ty<'tcx>; 2])>,
 }
 
 struct Oracle;
@@ -143,7 +143,8 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
 
     let mut rows = Rows::new();
     // A derive gives its code the places of the fields.
-    let written = |d: DefId| !tcx.is_typeck_child(d) && !tcx.opt_parent(d).is_some_and(|up| tcx.is_builtin_derived(up));
+    let written =
+        |d: DefId| !tcx.is_typeck_child(d) && !tcx.opt_parent(d).is_some_and(|up| tcx.is_automatically_derived(up));
     for owner in tcx.hir_body_owners().filter(|d| written(d.to_def_id())) {
         let mut body = Body {
             tcx,
@@ -170,8 +171,9 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
             };
             let store = types.store();
             let mut class = 0;
-            for (i, (own, t)) in row.types.iter().flat_map(|t| own.into_iter().zip(*t)).enumerate() {
-                let rustc = writer.ty(t, row.owner);
+            let types = (row.types.iter()).flat_map(|&(owner, types)| types.map(|t| (owner, t)));
+            for (i, (own, (owner, t))) in own.into_iter().cycle().zip(types).enumerate() {
+                let rustc = writer.ty(t, owner);
                 match verdict((&store, own), (&writer.store, rustc)) {
                     Some(exact) if i % 2 == 0 => class = class.max(usize::from(!exact)),
                     None if class < 3 => {
@@ -279,10 +281,9 @@ impl<'tcx> Visitor<'tcx> for Body<'_, 'tcx> {
         {
             let row = self.rows.entry(path).or_default().entry(range).or_insert(Row {
                 span: e.span,
-                owner: self.owner,
                 types: Vec::new(),
             });
-            let types = [ty, self.types.expr_ty_adjusted_opt(e).unwrap_or(ty)];
+            let types = (self.owner, [ty, self.types.expr_ty_adjusted_opt(e).unwrap_or(ty)]);
             if !row.types.contains(&types) {
                 row.types.push(types);
             }

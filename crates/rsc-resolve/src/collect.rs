@@ -345,7 +345,8 @@ pub(crate) struct Model<'t> {
     pub(crate) partial: Option<&'static str>,
     /// A macro that is not known can add any item. A derive adds impls of its own type alone.
     pub(crate) open: bool,
-    /// The names that an item with an undecided `cfg` can bind, with their scope. The empty name is any name.
+    /// The names that an item with an undecided `cfg` can bind and those of two definitions, each with its scope. The empty
+    /// name is any name.
     pub(crate) undecided: Vec<(usize, &'t str)>,
 }
 
@@ -1139,6 +1140,8 @@ impl<'t> Collector<'t, '_> {
                 .insert(Key { name, ns, anon: 0 }, Decl::Def(d))
             {
                 self.model.lost.push(lost);
+                // An attribute macro that is not known keeps one of the two.
+                self.model.undecided.push((def.scope, name));
             }
         }
         if let Some(owner) = def.owner {

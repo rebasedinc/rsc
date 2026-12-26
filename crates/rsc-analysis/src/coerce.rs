@@ -112,11 +112,14 @@ impl Cx {
                 true
             }
             (K::Adt, K::Adt) if t.def(x) == t.def(y) && self.s.kind(t.def(x)) == Kind::Struct => {
-                let [mut x, mut y] = [x, y].map(|r| t.args(r).to_vec());
-                let (Some(last), Some(to)) = (x.pop(), y.pop()) else {
-                    return false;
-                };
-                self.unsize_inner(last, to) && x.iter().zip(&y).all(|(x, y)| self.unify(*x, *y))
+                let [a, b] = [x, y].map(|r| t.args(r).to_vec());
+                let [from, to] = [x, y].map(|t| self.tail(t).unwrap_or(Terms::ERROR));
+                let fits = self.unsize_inner(from, to);
+                // The parameters that the last field does not hold stay.
+                for (x, y) in a.into_iter().zip(b).filter(|_| fits) {
+                    self.attempt(|cx| cx.unify(x, y));
+                }
+                fits
             }
             _ => false,
         }

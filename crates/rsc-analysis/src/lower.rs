@@ -131,6 +131,12 @@ impl<'a> Source<'a> {
         token.map_or(NO, |(.., span)| row(span.range.start))
     }
 
+    /// Whether a name can mean a local of its scope. The names that a macro writes and those of its caller are different.
+    pub(crate) fn means(&self, file: u32, local: u32, name: u32) -> bool {
+        let file = file as usize;
+        self.tokens[file].is_none() || local == NO || self.krate.local_visible(file, local as usize, name as usize)
+    }
+
     /// The integer type of `#[repr(..)]`.
     pub(crate) fn repr(&self, file: u32, id: Id) -> Option<T> {
         let attrs = self.ast(file).attrs(id).iter().map(|x| self.text(file, (x.lo, x.hi)));
