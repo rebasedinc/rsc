@@ -9,3 +9,4 @@ enum-variant-name-threshold = 2
 literal-representation-threshold = 256
 struct-field-name-threshold = 2
 unreadable-literal-lint-fractions = false
+upper-case-acronyms-aggressive = true

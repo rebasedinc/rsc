@@ -336,7 +336,7 @@ fn boolean(text: &str) -> Option<bool> {
 }
 
 /// Whether a node holds a comment.
-fn commented(n: Node<'_>) -> bool {
+pub(super) fn commented(n: Node<'_>) -> bool {
     n.descendants()
         .any(|c| c.children().filter_map(comment).next().is_some())
 }

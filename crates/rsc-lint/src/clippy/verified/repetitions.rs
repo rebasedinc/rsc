@@ -1,5 +1,5 @@
 //! The pinned rules for a name that repeats the name around it: `enum_variant_names`, `struct_field_names`,
-//! `module_inception` and `module_name_repetitions`.
+//! `module_inception` and `module_name_repetitions`. `upper_case_acronyms` reads the same names.
 
 use super::*;
 
@@ -21,6 +21,10 @@ pub(super) const ROWS: &[Row] = &[
     ),
     Row("enum_variant_names", Check::Node(&[Form::Enum], enumeration)),
     Row("struct_field_names", Check::Node(&[Form::Struct], structure)),
+    Row(
+        "upper_case_acronyms",
+        Check::Node(&[Form::Struct, Form::Enum, Form::Trait, Form::Alias], acronyms),
+    ),
 ];
 
 // The settings keep a name that the crate exports. Partial facts prove no private name.
@@ -144,6 +148,34 @@ fn structure<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
             format!("all fields have the same {place}: `{value}`"),
             declared(i),
         );
+    }
+}
+
+// A name of capitals only. With the setting, a name that holds an acronym too.
+fn acronyms<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let associated = |p| matches!(form(p), Form::Trait | Form::Impl | Form::ExternBlock);
+    if kept(cx, i) || cx.parents(i).next().is_some_and(associated) {
+        return;
+    }
+    let capital = |c: char| c.is_ascii_uppercase();
+    let each = cx.config.boolean("upper-case-acronyms-aggressive") == Some(true);
+    let variants = fields(i).filter(|v| form(i) == Form::Enum && cx.active(*v));
+    for (span, name) in std::iter::once(i).chain(variants).filter_map(label) {
+        let own = name.trim_start_matches('_');
+        let runs: Vec<_> = own.split(|c| !capital(c)).map(str::len).collect();
+        let holds = own.starts_with(capital) && (runs.iter().any(|n| *n > 2) || runs.last() == Some(&2));
+        if !(holds && each || name.len() > 2 && name.chars().all(capital)) {
+            continue;
+        }
+        // A capital behind a capital becomes lowercase when a capital or the end of the name follows it.
+        let (mut before, mut letters, mut text) = (false, name.chars().peekable(), String::new());
+        while let Some(c) = letters.next() {
+            let inner = std::mem::replace(&mut before, capital(c)) && letters.peek().is_none_or(|c| capital(*c));
+            text.push(if inner { c.to_ascii_lowercase() } else { c });
+        }
+        let message = format!("name `{name}` contains a capitalized acronym");
+        out.add("clippy::upper_case_acronyms", message, span)
+            .replace(REVIEW, text);
     }
 }
 

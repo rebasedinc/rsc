@@ -390,7 +390,6 @@ fn d(a: &[u8], b: &mut Vec<u8>, d: &Vec<u8>) { for x in a.iter() { drop(x); } fo
 /// `for_unbounded_range` stays silent when a `break` or a `return` can leave the loop.
 /// `explicit_counter_loop` also needs the `let` in the block of the loop and no use of the counter after it, nor
 /// between the `let` and the loop (smallvec).
-/// `for_kv_map` needs a reference to a `HashMap` or a `BTreeMap`. The pinned driver gives an owned map no finding.
 #[test]
 fn loop_exits() {
     let input = b"fn a(v: Vec<u8>) { for x in v { drop(x); break; } }
@@ -401,9 +400,6 @@ fn e(n: u8) { for i in n.. { drop(i); } }
 fn f(v: Vec<u8>) { let mut n = 0; for x in v { drop((x, n)); n += 1; } }
 fn g(v: Vec<u8>) -> usize { let mut n = 0; for x in v { drop(x); n += 1; } n }
 fn h(v: Vec<u8>) { let mut n = 0; for x in v { if x > 1 { continue; } drop((x, n)); n += 1; } }
-fn i(m: &HashMap<u8, u8>) { for (k, _) in m { drop(k); } }
-fn j(m: HashMap<u8, u8>) { for (k, _) in m { drop(k); } }
-fn k(m: &mut BTreeMap<u8, u8>) { for (_, v) in m { *v = 1; } }
 fn l(v: Vec<u8>) { for x in v { for y in 0..x { if y > 1 { continue; } } break; } }
 fn m() { for i in 0.. { for j in 0..i { if j > 1 { break; } } } }
 fn n(v: Vec<u8>, w: Vec<u8>) { let mut c = 0; for x in w { drop(x); c += 1; } for x in v { drop((x, c)); c += 1; } }";
@@ -411,8 +407,8 @@ fn n(v: Vec<u8>, w: Vec<u8>) { let mut c = 0; for x in w { drop(x); c += 1; } fo
         let found = by_line(input, rule);
         found.into_iter().map(|(line, _)| line).collect::<Vec<_>>()
     };
-    assert_eq!(lines("clippy::never_loop"), [0, 11]);
-    assert_eq!(lines("clippy::for_unbounded_range"), [2, 4, 12]);
+    assert_eq!(lines("clippy::never_loop"), [0, 8]);
+    assert_eq!(lines("clippy::for_unbounded_range"), [2, 4, 9]);
     assert_eq!(lines("clippy::explicit_counter_loop"), [5]);
     // An owned vector parameter gives `into_iter`, as in the pinned driver.
     assert_eq!(
@@ -422,10 +418,6 @@ fn n(v: Vec<u8>, w: Vec<u8>) { let mut c = 0; for x in w { drop(x); c += 1; } fo
     assert_eq!(
         replacements(input, "clippy::explicit_counter_loop"),
         ["for (n, x) in v.into_iter().enumerate()"]
-    );
-    assert_eq!(
-        replacements(input, "clippy::for_kv_map"),
-        ["k ; m.keys()", "v ; m.values_mut()"]
     );
     assert_eq!(replacements(input, "clippy::for_unbounded_range"), ["", "=u8::MAX", ""]);
 }

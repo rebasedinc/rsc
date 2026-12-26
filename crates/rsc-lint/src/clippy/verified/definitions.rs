@@ -3,7 +3,7 @@ use super::*;
 pub(super) const ROWS: &[Row] = &[
     Row(
         "empty_enum_variants_with_brackets empty_enums empty_structs_with_brackets exhaustive_enums \
-         exhaustive_structs pub_underscore_fields struct_excessive_bools upper_case_acronyms",
+         exhaustive_structs pub_underscore_fields struct_excessive_bools",
         Check::Node(&[Form::Struct, Form::Enum], declaration),
     ),
     Row(
@@ -82,7 +82,6 @@ fn is_bool(n: &Node<'_>) -> bool {
 
 fn declaration<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
     let Some(id) = ident(i) else { return };
-    let key = slice(i, id.clone());
     let fields: Vec<_> = i.child_nodes().filter(|f| f.kind() == N::Field).collect();
     let enumeration = word(i, "enum");
     if enumeration && fields.is_empty() {
@@ -112,19 +111,6 @@ fn declaration<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
             };
             hit.edit(start..start, REVIEW, format!("#[non_exhaustive]\n{}", indent(public)));
         }
-    } else if key.len() > 2
-        && key.bytes().all(|c| c.is_ascii_uppercase())
-        && let Some(rest) = key.get(1..)
-    {
-        out.add(
-            "clippy::upper_case_acronyms",
-            format!("name `{key}` contains a capitalized acronym"),
-            id.clone(),
-        )
-        .replace(
-            REVIEW,
-            format!("{}{}", key.get(..1).unwrap_or_default(), rest.to_lowercase()),
-        );
     }
     if !enumeration {
         if fields.is_empty() && src(i).ends_with("{}") {

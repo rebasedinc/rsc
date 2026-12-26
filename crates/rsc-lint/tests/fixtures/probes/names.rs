@@ -3,7 +3,7 @@
 #![warn(clippy::extra_unused_type_parameters, clippy::inherent_to_string, clippy::items_after_test_module)]
 #![warn(clippy::len_without_is_empty, clippy::module_inception, clippy::needless_doctest_main)]
 #![warn(clippy::redundant_field_names, clippy::redundant_static_lifetimes, clippy::self_named_constructors)]
-#![warn(clippy::unused_unit)]
+#![warn(clippy::unused_unit, clippy::upper_case_acronyms)]
 #![allow(unused)]
 use std::{marker::PhantomData, ops::RangeFrom};
 enum A1 { OneKind, TwoKind, ThreeKind }
@@ -80,3 +80,19 @@ fn j02() {}
 fn j03() {}
 #[cfg_attr(rustfmt, rustfmt_skip)] fn k01() {}
 #[cfg_attr(rustfmt, rustfmt::skip)] fn k02() {}
+struct ABC;
+pub struct ABD;
+struct AB;
+struct ABc;
+struct ABC1;
+type ABE = u8;
+pub type ABF = u8;
+trait ABG { type ABH; const ABI: u8; }
+impl ABG for u8 { type ABH = u8; const ABI: u8 = 1; }
+enum ABJ { ABK, Abl, #[cfg(any())] ABM }
+enum Abn { ABO(u8), ABP { a: u8 }, AB }
+pub enum ABQ { ABR }
+union ABS { a: u8 }
+mod inner { pub struct ABT; pub(crate) struct ABU; pub struct ABV; }
+pub use inner::ABV;
+fn l01() { struct ABW; const ABX: u8 = 1; static ABY: u8 = 1; }

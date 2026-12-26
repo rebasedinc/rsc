@@ -116,6 +116,13 @@ impl<'a> Body<'a> {
         }
     }
 
+    /// Whether a pattern is `_`, or a name that starts with `_` and has no use.
+    pub(super) fn ignores(&self, p: Node<'a>) -> bool {
+        let locals = self.typed.locals();
+        let unused = |i| locals.names(i).count() == 1;
+        src(p) == "_" || identifier(p) && src(p).starts_with('_') && locals.at(p.range().start).is_some_and(unused)
+    }
+
     /// The name in the declaration of the local that a path or its fields name.
     pub(super) fn declaration(&self, n: Node<'a>) -> Option<Span> {
         let mut at = unwrapped(n);

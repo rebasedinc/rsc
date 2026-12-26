@@ -29,3 +29,12 @@ pub trait G1 { fn to_g(self); fn is_g(self); }
 fn h1() { let _ = (255, 256, 257, 1024, 1025, 8191); }
 fn h2() { let _ = (1.123456, 1.12345_6, 1_234.123456, 123456.0); }
 fn h3() { let _ = (r"", r#""#, r##"a"##, r#"a"b"#, r##"a"b"##, r###"a"b"###); }
+struct HTTPResponse;
+struct ParseIPAddr;
+struct XmlABC;
+struct UserID;
+struct _HTTPName;
+struct ABCd1;
+type URLs = u8;
+trait IOError {}
+enum XMLKind { JSONValue, Id, ToJS }

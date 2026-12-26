@@ -375,6 +375,16 @@ impl<'a> Typed<'a> {
         }
     }
 
+    /// The type of a value at its place, after the adjustments of the compiler.
+    #[must_use]
+    pub fn placed(&self, expr: SyntaxNode<'_>) -> Option<Ty> {
+        let (file, id) = self.read(&expr.range()).filter(|(_, id)| *id != NONE)?;
+        let answers = &self.types.answers;
+        let own = answers.ty[file as usize][id as usize];
+        let to = answers.adjusted.get(&pair(file, id)).copied().unwrap_or(own);
+        Some(self.show(to)).filter(|t| *t != Ty::Unknown)
+    }
+
     /// The number of references that the compiler removes from a value at its place, and whether it borrows the rest as
     /// `&mut` again. `None` for a value that it does not adjust, and when an unknown type can decide the number.
     #[must_use]

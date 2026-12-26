@@ -1,6 +1,6 @@
 //! Collection rules: the collection, the element type and the later use decide the report.
 #![warn(clippy::comparison_to_empty, clippy::manual_pop_if, clippy::manual_retain, clippy::manual_slice_fill)]
-#![warn(clippy::needless_range_loop, clippy::single_range_in_vec_init, clippy::unnecessary_map_or)]
+#![warn(clippy::needless_range_loop, clippy::single_range_in_vec_init, clippy::unnecessary_map_or)] #![warn(clippy::byte_char_slices, clippy::for_kv_map)]
 #![warn(clippy::unused_enumerate_index, clippy::unused_format_specs, clippy::unwrap_or_default, clippy::useless_vec)]
 #![allow(unused)]
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
@@ -49,3 +49,21 @@ fn takes(_: &[u8]) {}
 fn vectors(_: &Vec<u8>) {}
 fn k01() { takes(&vec![1]); vectors(&vec![1]); for x in vec![1, 2] {} let v = vec![1, 2]; v.len(); }
 fn k02() -> Vec<u8> { let v = vec![1, 2]; v }
+struct Maps(HashMap<u8, u8>, std::sync::Arc<BTreeMap<u8, u8>>);
+fn l01(m: &HashMap<u8, u8>) { for (k, _) in m {} for (_, v) in m {} for (_, _) in m {} for (k, v) in m {} }
+fn l02(m: HashMap<u8, u8>) { for (k, _) in &m {} for (_, v) in m.iter() {} for (k, _) in m {} }
+fn l03(mut m: BTreeMap<u8, u8>) { for (_, v) in &mut m { *v = 1; } for (_, v) in m.iter_mut() { *v = 1; } for (k, _) in m.iter_mut() {} }
+fn l04(m: &mut BTreeMap<u8, u8>) { for (_, v) in m { *v = 1; } }
+fn l05(m: &HashMap<u8, u8>) { for (_k, v) in m {} for (_k, v) in m { takes(&[*_k]); } for (k, _v) in m {} }
+fn l06(m: &&HashMap<u8, u8>) { for (_, v) in m.iter() {} for (_, v) in *m {} for (_, v) in &**m {} }
+fn l07(m: &Maps, all: &[Maps]) { for (_, v) in &m.0 {} for (_, v) in m.1.iter() {} for (_, v) in &*m.1 {} for (k, _) in all[0].0.iter() {} }
+fn l08(v: &[(u8, u8)], m: &HashMap<u8, u8>) { for (_, x) in v {} for (_, x) in v.iter() {} for (_, x) in m.iter().skip(1) {} }
+fn m01(x: u8) { let a = &[b'a', b'b']; let b = [b'a', b'b']; let c: &[u8] = &[b'"', b'\'', b'\\', b'\n', b'\x7f']; let d = &([b'a']); }
+fn m02(x: u8) -> bool { let a = &mut [b'a', b'b']; let b = [b'a', 1]; let c = [b'a'; 2]; [b'a', b'b'].contains(&x) || ([b'"']).iter().any(|y| *y == x) }
+fn m03() { let a = [b'a', /* b */ b'b']; let b = [b'a', #[cfg(any())] b'b']; let c: [u8; 0] = []; takes(&[b'a']); let d = [b'a', b'b'][0]; }
+const M4: [u8; 2] = [b'a', b'b'];
+const M5: &[u8] = &[b'a', b'b'];
+static M6: [[u8; 2]; 2] = [[b'a', b'b'], [b'c', b'd']];
+fn m07(x: [u8; 2]) -> [u8; 2] { for y in [b'a', b'b'] {} if x == [b'a', b'b'] { return [b'a', b'b']; } [b'c', b'd'] }
+macro_rules! bytes { ($($b:literal),*) => { [$($b),*] } }
+fn m08() { let a = bytes!(b'a', b'b'); let b: Vec<u8> = vec![b'a', b'b']; let c = Some([b'a', b'b']); }

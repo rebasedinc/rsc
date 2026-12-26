@@ -1,12 +1,14 @@
 use super::*;
+use rsc_analysis::Ty;
 
 pub(super) const ROWS: &[Row] = &[
     Row("range_minus_one range_plus_one", Check::Node(&[Form::For], counted)),
     Row("reversed_empty_ranges", Check::Node(&[Form::Range], reversed)),
     Row(
-        "byte_char_slices deref_by_slicing redundant_slicing",
+        "deref_by_slicing redundant_slicing",
         Check::Node(&[Form::Prefix], borrow),
     ),
+    Row("byte_char_slices", Check::Body(&[Form::Aggregate], bytes)),
     Row(
         "cmp_null manual_slice_size_calculation ptr_eq",
         Check::Node(&[Form::Binary], comparison),
@@ -92,22 +94,39 @@ fn borrow<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
                 .replace(MACHINE, format!("&*{v}")),
             _ => {}
         }
-    } else if x.kind() == N::Aggregate
-        && src(n).starts_with("&[")
-        && let Some(bytes) = x
-            .child_nodes()
-            .map(|b| src(b).strip_prefix("b'")?.strip_suffix('\''))
-            .collect::<Option<String>>()
-        && !bytes.is_empty()
-        && !bytes.contains(['"', '\\'])
-    {
-        out.add(
-            "clippy::byte_char_slices",
-            "can be more succinctly written as a byte str",
-            n.range(),
-        )
-        .replace(MACHINE, format!("b\"{bytes}\""));
     }
+}
+
+/// An array of byte characters is the array behind a byte string.
+fn bytes<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    if !src(n).starts_with('[') || word(n, ";") || matches::commented(n) {
+        return;
+    }
+    let text = n.child_nodes().map(|b| {
+        let own = src(b).strip_prefix("b'")?.strip_suffix('\'')?;
+        Some(match own {
+            "\"" => "\\\"",
+            "\\'" => "'",
+            _ => own,
+        })
+    });
+    let Some(text) = text.collect::<Option<String>>().filter(|t| !t.is_empty()) else {
+        return;
+    };
+    let borrow = body.around(n).next();
+    let borrow = borrow.filter(|p| references::prefix(*p).is_some_and(|(sign, _)| sign == "&"));
+    let whole = body.enclosed(borrow.unwrap_or(n));
+    // A byte string is a reference, and so is an array where the compiler makes a slice of it.
+    let slice = |ty| matches!(ty, Ty::Ref(_, of) if matches!(*of, Ty::Slice(_)));
+    let Some(same) = borrow.map_or_else(|| body.typed.placed(whole).map(slice), |_| Some(true)) else {
+        return;
+    };
+    out.add(
+        "clippy::byte_char_slices",
+        "can be more succinctly written as a byte str",
+        whole.range(),
+    )
+    .replace(MACHINE, format!("{}b\"{text}\"", if same { "" } else { "*" }));
 }
 
 fn comparison<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {

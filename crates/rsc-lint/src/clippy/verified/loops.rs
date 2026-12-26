@@ -5,11 +5,12 @@ use super::*;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        "char_indices_as_byte_indices explicit_counter_loop explicit_into_iter_loop explicit_iter_loop for_kv_map \
+        "char_indices_as_byte_indices explicit_counter_loop explicit_into_iter_loop explicit_iter_loop \
          for_unbounded_range iter_next_loop manual_find manual_flatten manual_memcpy manual_slice_fill \
          mut_range_bound needless_range_loop never_loop same_item_push single_element_loop unused_enumerate_index",
         Check::Node(&[Form::For], for_loop),
     ),
+    Row("for_kv_map", Check::Body(&[Form::For], map_loop)),
     Row(
         "manual_while_let_some missing_spin_loop while_float while_immutable_condition while_let_on_iterator",
         Check::Node(&[Form::While], while_loop),
@@ -151,32 +152,6 @@ fn for_loop<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         }
         Some("enumerate") if selects("enumerate") => enumerate(p, v, body, out),
         _ => {}
-    }
-    // The pinned driver needs a reference to a `HashMap` or a `BTreeMap`. The pattern `(_, v)` keeps the values.
-    let kept = match (first(p), arg(p)) {
-        (Some(k), Some(value)) if src(k) == "_" => Some((value, "value")),
-        (Some(k), Some(value)) if src(value) == "_" => Some((k, "key")),
-        _ => None,
-    };
-    if let Some((kept, kind)) = kept
-        && let Some((map, unique)) = ty(f, x).and_then(target)
-        && ["HashMap<", "BTreeMap<"]
-            .iter()
-            .any(|m| map.trim_start_matches("std::collections::").starts_with(m))
-    {
-        let suffix = if unique && kind == "value" { "_mut" } else { "" };
-        out.add(
-            "clippy::for_kv_map",
-            format!("you seem to want to iterate on a map's {kind}s"),
-            v.range(),
-        )
-        .parts(
-            MACHINE,
-            vec![
-                (p.range(), src(kept).into()),
-                (v.range(), format!("{x}.{kind}s{suffix}()")),
-            ],
-        );
     }
     if v.kind() == N::Range {
         range_loop(f, n, p, v, body, out);
@@ -347,6 +322,39 @@ fn interrupted(n: Node<'_>) -> bool {
         N::Expression if ["return", "break", "continue", "for", "while"].iter().any(exit) => true,
         N::Postfix if src(n).ends_with('?') || word(n, "await") => true,
         _ => n.child_nodes().any(interrupted),
+    }
+}
+
+/// A loop over a reference to a map that uses only the keys or only the values. An owned map has no finding.
+fn map_loop<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let typed = body.typed;
+    let (Some(p), Some(v)) = (first(n).filter(|p| src(*p).starts_with('(')), arg(n)) else {
+        return;
+    };
+    let (kept, kind) = match p.child_nodes().collect::<Vec<_>>()[..] {
+        [key, value] if body.ignores(key) => (value, "value"),
+        [key, value] if body.ignores(value) => (key, "key"),
+        _ => return,
+    };
+    let called = v
+        .method_receiver()
+        .filter(|_| matches!(method_name(v), Some("iter" | "iter_mut")));
+    let (map, ty) = match (references::prefix(v), called) {
+        (Some(("&" | "&mut", map)), _) => (map, typed.ty(v)),
+        (_, Some(map)) => (map, typed.placed(map)),
+        _ => (v, typed.ty(v)),
+    };
+    if let Some(Ty::Ref(mutable, of)) = ty
+        && matches!(*of, Ty::Std("HashMap" | "BTreeMap", _))
+    {
+        let suffix = if mutable && kind == "value" { "_mut" } else { "" };
+        let items = format!("{}.{kind}s{suffix}()", receiver(map));
+        out.add(
+            "clippy::for_kv_map",
+            format!("you seem to want to iterate on a map's {kind}s"),
+            v.range(),
+        )
+        .parts(MACHINE, vec![(p.range(), src(kept).into()), (v.range(), items)]);
     }
 }
 
