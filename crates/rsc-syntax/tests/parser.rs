@@ -1520,7 +1520,7 @@ fn paren_call_fields() {
         assert_eq!(tree.diagnostics()[0].range, start..start + expected.len(), "{call}");
         assert_eq!(tree.root().child_nodes().last().unwrap().text(), b"fn after() {}");
     }
-    let valid = b"fn f(){ F(a::b, S { x: 1 }, m!(x: 2)); }";
+    let valid = b"fn f(){ F(a::b, S { x: 1 }, m!(x: 2)); F(.., a::b); }";
     assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
 }
 
@@ -1858,7 +1858,7 @@ fn ambiguous_type_boundaries() {
     for edition in [Edition::E2015, Edition::E2024] {
         for source in [
             "impl(crate::T) {} impl (A, B) {}",
-            "struct S(pub (crate::T)); type V = Vec<-1>;",
+            "struct S(pub (crate::T)); type V = Vec<-1>; struct C<Const: ::core::fmt::Debug>(Const);",
             "fn f(){ g::<<T as Tr>::Assoc>(); if flag { module::run() } }",
             "fn f(){ let x = (v as usize).to_string(); let y = v? + 1; }",
             &chain,

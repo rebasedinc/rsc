@@ -217,7 +217,7 @@ impl Parser<'_> {
                             p.take_lifetime();
                             p.finish(name, N::LifetimeParameter);
                         } else {
-                            if p.word().eq_ignore_ascii_case(b"const") && p.after_next() == b":" {
+                            if p.word().eq_ignore_ascii_case(b"const") && p.colon_after_next() {
                                 p.recover("const");
                             }
                             let name = p.mark();
@@ -843,11 +843,8 @@ impl Parser<'_> {
         let simple = (self.name() || matches!(self.word(), b"_" | b"true" | b"false" | b"Self" | b"crate" | b"super"))
             && self.following() == b":"
             && !self.next_is_path_separator();
-        let modified = matches!(self.word(), b"mut" | b"&")
-            && !self.next_is_path_separator()
-            && self.after_next() == b":"
-            && !self.tree.source[self.tree.offset(self.significant(self.significant(self.pos + 1) + 1))..]
-                .starts_with(b"::");
+        let modified =
+            matches!(self.word(), b"mut" | b"&") && !self.next_is_path_separator() && self.colon_after_next();
         if trait_arg && (simple || modified || self.at(b"...")) {
             self.unstable("extended_fn_trait_syntax");
         }
@@ -905,6 +902,13 @@ impl Parser<'_> {
     pub(super) fn next_is_path_separator(&self) -> bool {
         let next = self.significant(self.pos + 1);
         self.tree.source[self.tree.offset(next)..].starts_with(b"::")
+    }
+
+    /// Is the token behind the next one a colon that starts no `::`?
+    pub(super) fn colon_after_next(&self) -> bool {
+        let at = self.significant(self.significant(self.pos + 1) + 1);
+        let text = &self.tree.source[self.tree.offset(at)..];
+        text.starts_with(b":") && !text.starts_with(b"::")
     }
 
     // A binding can contain nested alternatives. A top-level alternative needs parentheses.

@@ -904,7 +904,7 @@ impl Parser<'_> {
                     p.diagnostic_at(next, E::Expected("argument separator"));
                 }
             }
-            if base && p.at(b",") && p.after_next() == b":" {
+            if base && p.at(b",") && p.colon_after_next() {
                 p.diagnostic_span(start, p.end, E::Expected("base after struct fields"));
             }
             fields = name && p.end == start + 1 || base && p.at(b")");
