@@ -1,5 +1,6 @@
 //! The pinned rules on references and the types of the crate: a borrow that the compiler removes again
-//! (`needless_borrow`) and a dereference that it adds itself (`explicit_auto_deref`).
+//! (`needless_borrow`), a borrow that the callee does not need (`needless_borrows_for_generic_args`) and a dereference
+//! that the compiler adds itself (`explicit_auto_deref`).
 
 use rsc_analysis::{SelfKind, Ty, Typed};
 
@@ -13,6 +14,10 @@ pub(super) const ROWS: &[Row] = &[
     Row(
         "needless_borrow",
         Check::Body(&[Form::Prefix], |body, n, out| check(body, n, false, out)),
+    ),
+    Row(
+        "needless_borrows_for_generic_args",
+        Check::Body(&[Form::Prefix], borrowed_argument),
     ),
     Row("borrow_deref_ref", Check::Body(&[Form::Prefix], reborrow)),
     Row("deref_addrof", Check::Node(&[Form::Prefix], deref_addrof)),
@@ -153,6 +158,45 @@ fn check<'a>(body: &Body<'a>, n: Node<'a>, auto: bool, out: &mut Output) {
     };
     out.add("clippy::needless_borrow", message, outer.range())
         .replace(MACHINE, text);
+}
+
+/// The pinned `needless_borrows_for_generic_args`: the callee of `f(&x)` takes `x` too, and the call leaves the code its
+/// value, because `x` is a copy or the result of another call.
+fn borrowed_argument<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let typed = body.typed;
+    let calls = |n: Node<'_>| n.kind() == N::Postfix && src(n).ends_with(')');
+    let function = body.parents(n).next().filter(|p| calls(*p)).and_then(first);
+    // The written arguments of the function can name the type of the reference.
+    if function.is_none_or(|f| f.range() == n.range() || src(f).ends_with('>')) {
+        return;
+    }
+    let mut value = n;
+    while let Some(("&" | "&mut", next)) = prefix(value) {
+        let Some(ty) = typed.ty(next) else { break };
+        let inner = unwrapped(next);
+        let macros = &body.krate.types;
+        let made = calls(inner)
+            || called(inner).is_some_and(|name| matches!(name, "format" | "vec") && !macros.defines_macro(name));
+        // A value with a `Drop` keeps its fields.
+        let kept = base(inner).filter(|_| !word(inner, "[")).is_some_and(|holder| {
+            let holder = typed.ty(holder);
+            holder.is_none_or(|ty| typed.holds(&ty, "ops::Drop") != Some(false))
+        });
+        // An array is an iterator since Rust 1.53.
+        let early = matches!(ty, Ty::Array(..)) && body.minor < 53;
+        if kept || early || !(made || typed.copy(&ty)) || !typed.takes(n, &ty) {
+            break;
+        }
+        value = next;
+    }
+    if value.range() != n.range() {
+        out.add(
+            "clippy::needless_borrows_for_generic_args",
+            "the borrowed expression implements the required traits",
+            n.range(),
+        )
+        .replace(MACHINE, src(value).to_owned());
+    }
 }
 
 // As the pinned `is_block_like`. `?` and `.await` expand to a `match`.

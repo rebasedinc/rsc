@@ -1,6 +1,7 @@
 //! Code that a rule leaves alone, beside the nearest code that it reports. Subrosa has each quiet form.
 #![warn(clippy::borrow_deref_ref, clippy::deref_addrof, clippy::explicit_auto_deref, clippy::if_same_then_else)]
 #![warn(clippy::manual_slice_fill, clippy::map_identity, clippy::map_or_identity, clippy::option_map_or_none)]
+#![warn(clippy::needless_borrows_for_generic_args)]
 #![warn(clippy::or_fun_call, clippy::type_complexity, clippy::unit_arg, clippy::unit_cmp)]
 #![warn(clippy::unnecessary_lazy_evaluations)]
 #![allow(unused)]
@@ -63,3 +64,35 @@ fn i03(a: Option<bool>, b: u8) -> bool { a.unwrap_or_else(|| matches!(b, 1)) }
 fn j01(f: impl Fn(&mut Table, &Table) -> Result<(Option<Arc<Table>>, Vec<Table>), Vec<String>>) {}
 fn j02(f: Box<dyn Fn(&mut Table, &Table) -> Result<(Option<Arc<Table>>, Vec<Table>), Vec<String>>>) {}
 fn j03(f: Result<(Option<impl Fn(&Table) -> Result<Vec<Vec<Table>>, u8>>, Option<Arc<Table>>, Option<Vec<Arc<Table>>>), Vec<String>>) {}
+// A callee takes `x` for `&x` when `x` is a copy or the result of a call, and no other part of the signature changes.
+mod takes {
+    pub fn text(_: impl AsRef<str>) {}
+    pub fn two<T: AsRef<str>>(_: T, _: T) {}
+    pub fn back<T: AsRef<str>>(t: T) -> T { t }
+    pub fn any<T>(_: T) {}
+    pub fn dynamic<T: std::any::Any>(_: T) {}
+    pub fn all<I: IntoIterator<Item = S>, S: AsRef<str>>(_: I) {}
+    pub fn given<I: IntoIterator<Item = S>, S: AsRef<str>>(_: I, _: S) {}
+    pub fn items<I>(_: I) where I: IntoIterator, I::Item: std::borrow::Borrow<u8> {}
+    pub fn shown(_: impl std::fmt::Display + Copy) {}
+    pub fn sync<T: Sync>(_: T) {}
+    pub fn first<T: AsRef<str> + Clone>(_: T) {}
+    pub fn last<T: Clone + AsRef<str>>(_: T) {}
+    pub fn reads<R: std::io::Read>(_: R) {}
+    pub struct List<T>(pub Vec<T>);
+    impl<T> List<T> { pub fn add<I: IntoIterator<Item = T>>(&mut self, _: I) {} pub fn each<F: AsRef<str>>(&self, _: F) {} }
+}
+struct Held { name: &'static str, own: String }
+impl Drop for Held { fn drop(&mut self) {} }
+struct Loose { name: &'static str, own: String }
+fn k01(s: &str, t: String) { takes::text(&s); takes::text(&t); takes::text(&&s); takes::text(&t.as_str()); takes::text(&s.to_string()); takes::text(&(s)); takes::text(&"a"); }
+fn k02(s: &str, n: u8) { takes::text(&format!("{s}")); takes::text(&format!("a{n}")); takes::text(&if n > 1 { s } else { "a" }); }
+fn k03(s: &str) { takes::two(&s, &s); takes::back(&s); takes::any(&s); takes::dynamic(&1); takes::shown(&s); takes::shown(&1); takes::sync(&s); takes::sync::<&&str>(&s); takes::first(&s); takes::last(&s); }
+fn k04(s: &str) { takes::all(&["a"]); takes::all(&[s, s]); takes::all(&vec!["a"]); takes::all(&[s.to_string()]); takes::given(&["a"], &"b"); takes::items(&[1, 2]); takes::items(&[1u8]); }
+fn k05(l: takes::List<u8>, s: &str, h: Held, f: Loose) { l.each(&s); l.each(&s.to_string()); takes::text(&h.name); takes::text(&f.name); takes::text(&f.own); l.each::<&&str>(&s); }
+fn k06<'a>(mut l: takes::List<&'a u8>, mut v: Vec<u8>) { l.add(&[1, 2]); v.extend(&[1, 2]); let a: Vec<_> = v.iter().chain(&[1]).zip(&[2]).collect(); }
+fn k07(s: &str, p: &std::path::Path, c: &mut std::process::Command) { std::fs::read(&p); std::fs::read(&s); std::fs::read(&p.join("a")); p.join(&s); c.args(&["a", "b"]).arg(&"a"); c.env(&"A", &s); }
+#[clippy::msrv = "1.52"]
+fn k08(c: &mut std::process::Command) { c.args(&["a", "b"]); }
+fn k09(s: &str, mut f: &File) { takes::reads(&mut s.as_bytes()); takes::reads(&mut f); takes::reads(&mut &b"a"[..]); takes::reads(&File::open("a").unwrap()); }
+fn k10<T: std::fmt::Display + Copy, U: AsRef<str>>(t: T, u: &T, w: U) { takes::shown(&t); takes::shown(&u); takes::text(&w); println!("{:?}", std::fs::read(&"a")); }

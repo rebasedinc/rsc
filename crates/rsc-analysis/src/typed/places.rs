@@ -54,6 +54,77 @@ fn any(mut parts: impl Iterator<Item = Option<bool>>) -> Option<bool> {
     (found || !unknown).then_some(found)
 }
 
+impl World<'_> {
+    /// Whether a function with the arguments `args` also takes the type `ty` for the part `at` of its signature. The
+    /// type of that part is a generic parameter with a bound, and no other part changes.
+    fn takes(&mut self, d: D, args: T, at: usize, ty: T) -> bool {
+        let cx = &mut self.cx;
+        let (def, sig) = (*cx.s.def(d), cx.declared(d));
+        if def.kind != Kind::Fn || sig == NO {
+            return false;
+        }
+        let (sig, clauses) = (cx.s.t.args(sig).to_vec(), cx.scope(d));
+        let Some(parameter) = sig.get(at).copied().filter(|t| cx.s.t.kind(*t) == K::Param) else {
+            return false;
+        };
+        // Each type can have these bounds.
+        let any = cx.s.path("std::any::Any", false);
+        let free = [cx.k.sized, cx.k.meta_sized, cx.k.destruct, any];
+        let is = |c: &&T| cx.s.t.kind(**c) == K::Is && cx.this_of(**c) == parameter;
+        let traits = clauses.iter().filter(is).map(|c| cx.s.t.def(*c));
+        let traits: Vec<D> = traits.filter(|of| !free.contains(of)).collect();
+        // A method with `&mut self` would change a copy of the value.
+        let exclusive = |t: T| cx.s.t.kind(t) == K::Ref && cx.s.t.def(t) == 1;
+        let mut items = traits.iter().flat_map(|of| cx.s.items(*of)).map(|i| cx.s.def(*i));
+        let changes = |i: &Def| i.flags & METHOD != 0 && i.ty != NO && exclusive(cx.s.t.arg(i.ty, 1));
+        if traits.is_empty() || !exclusive(ty) && items.any(changes) {
+            return false;
+        }
+        // The clauses `<A as Trait>::Type == B` with a parameter `B`: the clause, `A` and `B`.
+        let gives = clauses
+            .iter()
+            .map(|c| (*c, cx.this_of(*c), cx.s.t.arg(*c, 0)))
+            .filter(|(c, _, b)| cx.s.t.kind(*c) == K::Gives && cx.s.t.kind(*b) == K::Param);
+        let gives: Vec<(T, T, T)> = gives.collect();
+        let mixed = gives.iter().any(|(_, a, b)| {
+            let mut a = *a;
+            while cx.s.t.kind(a) == K::Alias {
+                a = cx.s.t.arg(a, 0);
+            }
+            cx.s.t.kind(a) == K::Param && cx.s.t.def(a) >= def.before && cx.s.t.def(*b) < def.before
+        });
+        let old = cx.s.t.args(args).to_vec();
+        if mixed || old.len() != cx.s.arity(d) {
+            return false;
+        }
+        let place = |cx: &Cx, t: T| cx.s.t.def(t) as usize;
+        let mut types = old.clone();
+        types[place(cx, parameter)] = ty;
+        // Each pass can change one more parameter.
+        for _ in &gives {
+            for (clause, a, b) in &gives {
+                if cx.s.t.kind(*a) == K::Param && types[place(cx, *a)] != old[place(cx, *a)] {
+                    let all = cx.s.t.make(K::Tuple, &[], &types);
+                    let now = cx.s.t.subst(*clause, all);
+                    let parts = cx.s.t.args(now)[1..].to_vec();
+                    let given = cx.assoc(cx.s.t.def(*clause), &parts);
+                    types[place(cx, *b)] = cx.normal(given);
+                }
+            }
+        }
+        let types = cx.s.t.make(K::Tuple, &[], &types);
+        let same = |cx: &mut Cx, t: T| cx.s.t.subst(t, types) == cx.s.t.subst(t, args);
+        let kept = sig.iter().enumerate().all(|(i, t)| i == at || same(cx, *t));
+        kept && clauses.iter().all(|c| {
+            same(cx, *c) || {
+                let goal = cx.s.t.subst(*c, types);
+                let goal = cx.normal(goal);
+                !cx.s.t.has(goal, ERROR | VAR | CLOSURE) && cx.can(goal) == Ans::Yes
+            }
+        })
+    }
+}
+
 impl<'a> Typed<'a> {
     /// The nodes from the function down to the parent of `expr`.
     fn above(&self, expr: SyntaxNode<'a>) -> Vec<SyntaxNode<'a>> {
@@ -234,6 +305,23 @@ impl<'a> Typed<'a> {
             N::Block if at.kind() == N::Statement && chain.len() == 2 => result(true),
             _ => None,
         }
+    }
+
+    /// Whether the callee also takes an argument of the type `ty` instead of this one, as the pinned
+    /// `needless_borrows_for_generic_args` reads it: a generic parameter with a bound is the type of the parameter, `ty`
+    /// meets each bound, and no other part of the signature changes.
+    #[must_use]
+    pub fn takes(&self, argument: SyntaxNode<'_>, ty: &Ty) -> bool {
+        let found = self.own(argument).and_then(|argument| {
+            let call = self.above(argument).pop()?;
+            let index = call.child_nodes().position(|n| n.range() == argument.range())?;
+            let method = crate::method_name(call).is_some();
+            let (d, args) = self.callee(if method { call } else { call.child_nodes().next()? })?;
+            let mut w = self.world();
+            let ty = self.types.term(&mut w, ty, self.at.d);
+            Some(index > 0 && w.takes(d, args, index + usize::from(method), ty))
+        });
+        found == Some(true)
     }
 
     /// The expression that gives an expression its value: itself, or the value of the local without a stated type that

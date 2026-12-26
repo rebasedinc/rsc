@@ -69,23 +69,6 @@ pub(super) const ROWS: &[Row] = &[
             }
         }),
     ),
-    Row(
-        "needless_borrows_for_generic_args",
-        Check::Node(&[Form::Call], |cx, n, out| {
-            if let (Some(path), Some(x), Some(f)) = (first(n), arg(n), cx.inner)
-                && let Some(k) = src(x).strip_prefix('&')
-                && ty(f, k) == Some("u32")
-                && items(cx.root).any(|f| name(f) == Some(src(path)) && params(f).any(|p| src(p).contains(":impl ")))
-            {
-                out.add(
-                    "clippy::needless_borrows_for_generic_args",
-                    "the borrowed expression implements the required traits",
-                    x.range(),
-                )
-                .replace(MACHINE, k.to_owned());
-            }
-        }),
-    ),
     Row("index_refutable_slice", Check::Node(&[Form::If], indexed)),
 ];
 
