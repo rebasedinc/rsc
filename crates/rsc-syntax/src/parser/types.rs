@@ -217,7 +217,7 @@ impl Parser<'_> {
                             p.take_lifetime();
                             p.finish(name, N::LifetimeParameter);
                         } else {
-                            if p.word().eq_ignore_ascii_case(b"const") && p.colon_after_next() {
+                            if p.word().eq_ignore_ascii_case(b"const") && p.colon_behind(p.significant(p.pos + 1)) {
                                 p.recover("const");
                             }
                             let name = p.mark();
@@ -313,7 +313,7 @@ impl Parser<'_> {
             self.bump();
             if !self.at(b"{") {
                 let keyword = self.end - 1;
-                if self.name() && self.following() == b":" && !self.next_is_path_separator() {
+                if self.name() && self.colon_behind(self.pos) {
                     self.bump();
                     self.bump();
                     self.ty();
@@ -840,19 +840,15 @@ impl Parser<'_> {
             self.ty();
             return;
         }
-        let simple = (self.name() || matches!(self.word(), b"_" | b"true" | b"false" | b"Self" | b"crate" | b"super"))
-            && self.following() == b":"
-            && !self.next_is_path_separator();
-        let modified =
-            matches!(self.word(), b"mut" | b"&") && !self.next_is_path_separator() && self.colon_after_next();
-        if trait_arg && (simple || modified || self.at(b"...")) {
+        let named = self.named_parameter();
+        if trait_arg && (named || self.at(b"...")) {
             self.unstable("extended_fn_trait_syntax");
         }
         if self.variadic() || self.receiver(first) {
             return;
         }
-        if simple || modified {
-            if modified {
+        if named {
+            if matches!(self.word(), b"mut" | b"&") {
                 self.pattern(false);
             } else {
                 self.bump();
@@ -865,32 +861,52 @@ impl Parser<'_> {
             // Direct bounds stop at the invalid type token before pattern recovery.
             self.ty();
         } else {
-            let start = self.pos;
-            let previous = self.tree.errors.len();
-            let qualified = self.name() && self.next_is_path_separator();
-            if matches!(self.current(), Some(Kind::Literal(_)))
-                || self.at(b"ref")
-                || self.name() && matches!(self.following(), b"{" | b"@")
-            {
-                self.pattern(false);
-                if !self.at(b":") && !self.rejected_since(previous) {
-                    self.diagnostic_at(start, E::Expected("type"));
-                }
-            } else {
-                self.ty();
-                if qualified && self.eat(b"{") {
-                    self.list("}", Self::pattern_field);
-                }
-            }
-            if self.at(b":") && !self.at(b"::") {
-                if !self.rejected_since(previous) || qualified && self.word_at(self.end - 1) == b")" {
-                    self.diagnostic_span(start, self.end, E::Expected("simple parameter name"));
-                }
-                self.bump();
-                self.ty();
-            }
+            self.unnamed_parameter();
         }
         self.parameter_default();
+    }
+
+    /// As rustc, a parameter has a name when a colon follows its first word, or the word behind one `&`, `&&` or `mut`.
+    pub(super) fn named_parameter(&self) -> bool {
+        let name = match self.word() {
+            // The lexer splits a joint && into two leaves.
+            b"&" if self.at(b"&&") => self.significant(self.pos + 2),
+            b"&" | b"mut" => self.significant(self.pos + 1),
+            _ => self.pos,
+        };
+        let pattern = matches!(
+            self.word_at(name),
+            b"_" | b"true" | b"false" | b"Self" | b"crate" | b"super"
+        );
+        (pattern || self.name_at(name)) && self.colon_behind(name)
+    }
+
+    /// The type of a parameter without a name, in a function pointer, a function trait or a method of a Rust 2015 trait.
+    pub(super) fn unnamed_parameter(&mut self) {
+        let start = self.pos;
+        let previous = self.tree.errors.len();
+        let qualified = self.name() && self.next_is_path_separator();
+        if matches!(self.current(), Some(Kind::Literal(_)))
+            || self.at(b"ref")
+            || self.name() && matches!(self.following(), b"{" | b"@")
+        {
+            self.pattern(false);
+            if !self.at(b":") && !self.rejected_since(previous) {
+                self.diagnostic_at(start, E::Expected("type"));
+            }
+        } else {
+            self.ty();
+            if qualified && self.eat(b"{") {
+                self.list("}", Self::pattern_field);
+            }
+        }
+        if self.at(b":") && !self.at(b"::") {
+            if !self.rejected_since(previous) || qualified && self.word_at(self.end - 1) == b")" {
+                self.diagnostic_span(start, self.end, E::Expected("simple parameter name"));
+            }
+            self.bump();
+            self.ty();
+        }
     }
 
     pub(super) fn abi(&mut self) {
@@ -904,10 +920,9 @@ impl Parser<'_> {
         self.tree.source[self.tree.offset(next)..].starts_with(b"::")
     }
 
-    /// Is the token behind the next one a colon that starts no `::`?
-    pub(super) fn colon_after_next(&self) -> bool {
-        let at = self.significant(self.significant(self.pos + 1) + 1);
-        let text = &self.tree.source[self.tree.offset(at)..];
+    /// Does a colon that starts no `::` follow the token `at`?
+    pub(super) fn colon_behind(&self, at: u32) -> bool {
+        let text = &self.tree.source[self.tree.offset(self.significant(at + 1))..];
         text.starts_with(b":") && !text.starts_with(b"::")
     }
 

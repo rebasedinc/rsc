@@ -633,46 +633,11 @@ impl Parser<'_> {
             self.bump();
         }
         if !self.variadic() && !self.receiver(first) {
-            let anonymous = self.scope == Scope::Trait && self.token_edition() == Edition::E2015;
-            if anonymous
-                && (self.at(b"[")
-                    || self.path_start()
-                        && (matches!(self.following(), b"," | b")" | b"<") || self.next_is_path_separator()))
-            {
-                let start = self.pos;
-                self.ty();
-                if self.at(b":") {
-                    self.diagnostic_span(
-                        start,
-                        self.end,
-                        E::Expected("simple parameter name in a Rust 2015 trait"),
-                    );
-                    self.bump();
-                    self.ty();
-                }
+            if self.scope == Scope::Trait && self.token_edition() == Edition::E2015 && !self.named_parameter() {
+                self.unnamed_parameter();
             } else {
-                let start = self.pos;
                 let previous = self.tree.errors.len();
-                if anonymous {
-                    self.pattern(false);
-                } else {
-                    self.binding_pattern();
-                }
-                if anonymous && self.at(b":") && !self.rejected_since(previous) {
-                    // Rust 2015 permits one prefix token. The lexer splits a joint && into two leaves.
-                    let name = match self.word_at(start) {
-                        b"&" if self.word_at(start + 1) == b"&" => self.significant(start + 2),
-                        b"&" | b"mut" => self.significant(start + 1),
-                        _ => start,
-                    };
-                    if self.significant(name + 1) != self.pos {
-                        self.diagnostic_span(
-                            start,
-                            self.end,
-                            E::Expected("simple parameter name in a Rust 2015 trait"),
-                        );
-                    }
-                }
+                self.binding_pattern();
                 if self.eat(b":") {
                     if constant || !self.eat(b"...") {
                         self.ty();
@@ -680,7 +645,7 @@ impl Parser<'_> {
                             self.parameter_tail();
                         }
                     }
-                } else if !anonymous {
+                } else {
                     self.missing("parameter type");
                 }
             }

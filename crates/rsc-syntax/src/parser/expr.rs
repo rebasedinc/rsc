@@ -53,7 +53,7 @@ impl Parser<'_> {
 
     // A field separator differs from the first colon of a path.
     fn field_head(&self) -> bool {
-        self.name() && self.following() == b":" && !self.next_is_path_separator()
+        self.name() && self.colon_behind(self.pos)
     }
 
     fn label_body(&self) -> bool {
@@ -883,7 +883,7 @@ impl Parser<'_> {
             let start = p.pos;
             let name = fields && p.name();
             let base = fields && p.at(b"..");
-            if fields && p.following() == b":" && !p.next_is_path_separator() {
+            if fields && p.colon_behind(p.pos) {
                 if name || matches!(p.current(), Some(Kind::Literal(crate::Literal::Integer(_)))) {
                     p.bump();
                     colon.get_or_insert(p.pos);
@@ -904,7 +904,7 @@ impl Parser<'_> {
                     p.diagnostic_at(next, E::Expected("argument separator"));
                 }
             }
-            if base && p.at(b",") && p.colon_after_next() {
+            if base && p.at(b",") && p.colon_behind(p.significant(p.pos + 1)) {
                 p.diagnostic_span(start, p.end, E::Expected("base after struct fields"));
             }
             fields = name && p.end == start + 1 || base && p.at(b")");

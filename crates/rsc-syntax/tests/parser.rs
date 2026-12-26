@@ -1372,6 +1372,26 @@ fn paren_type_parameters() {
     }
 }
 
+/// A method of a Rust 2015 trait takes a type without a name. As in rustc, only a word with a colon behind it is a name.
+/// A pattern in place of the type rejects a reference to a type with arguments, a lifetime or a raw pointer.
+#[test]
+fn unnamed_trait_parameters() {
+    let valid = b"trait T { fn f(&self, &A<B>, &'static C, &[D<E>], *const u8, (F<G>, u8), fn(u8), x: H, &&y: I); }";
+    assert_eq!(parse(valid, Edition::E2015).diagnostics(), []);
+    for (source, range) in [
+        ("trait T { fn f((a, b): (u8, u8)); }", 15..21),
+        ("trait T { fn f(ref x: u8); }", 15..20),
+        ("trait T { fn f(&mut x: &mut u8); }", 15..21),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2015);
+        assert_eq!(
+            tree.diagnostics().iter().map(|d| d.range.clone()).collect::<Vec<_>>(),
+            [range],
+            "{source}"
+        );
+    }
+}
+
 /// An invalid parameter default includes its expression. An ellipsis before a colon cannot name a parameter.
 /// An invalid pattern in a function trait must leave the next declared item available.
 #[test]
