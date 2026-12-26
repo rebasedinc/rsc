@@ -1,7 +1,7 @@
 //! Whole-crate controls for the local expansion and import fixed point.
 use rsc_resolve::{
     Crate, Input, Named, Visibility,
-    expand::{Contribution, Error, Expanded},
+    expand::{Contribution, Error, Traced},
 };
 use rsc_syntax::{Edition, NodeKind as N};
 
@@ -13,8 +13,8 @@ fn input(edition: Edition) -> Input<'static> {
     }
 }
 
-fn expand(source: &str, edition: Edition) -> Expanded<'_> {
-    Expanded::read("test", "lib.rs", input(edition), |_| Some(source.as_bytes()), || false).expect("bounded crate")
+fn expand(source: &str, edition: Edition) -> Traced<'_> {
+    Traced::read("test", "lib.rs", input(edition), |_| Some(source.as_bytes()), || false).expect("bounded crate")
 }
 
 /// The matcher must commit before transcription. Falling back hides ambiguity or a repetition error.
@@ -479,7 +479,7 @@ fn generated_import() {
 fn cancelled() {
     let source = "macro_rules! m {()=>{fn f(){}}} m!();";
     let count = std::cell::Cell::new(0);
-    let result = Expanded::read(
+    let result = Traced::read(
         "test",
         "lib.rs",
         input(Edition::E2024),
@@ -524,7 +524,7 @@ fn generated_modules() {
             ("category.rs", "pub const CASED_LETTER: char = 'A';"),
             ("script.rs", "pub const ADLAM: char = 'x';"),
         ];
-        let view = Expanded::read(
+        let view = Traced::read(
             "pest",
             "lib.rs",
             input(Edition::E2024),
@@ -573,10 +573,8 @@ fn generated_modules() {
             let function = item(prop);
             let names = item(table);
             assert_eq!(facts.item(0, function).expect("function").nominal, Visibility::Public);
-            assert_eq!(
-                facts.item(0, names).expect("table").effective.expect("export").direct,
-                Visibility::Public
-            );
+            let export = facts.exports(0).find(|(name, _)| *name == table);
+            assert_eq!(export, Some((table, Named::Local(0, names.range().start))));
             assert_eq!(
                 facts.item(0, item(module)).expect("module").nominal,
                 Visibility::Restricted(0)
@@ -617,7 +615,7 @@ fn revisions() {
     assert_eq!(original.gaps(), &[]);
     let call = &original.calls()[0];
     let key = call.anchor.as_ref().expect("unique");
-    let anchor = |view: &Expanded<'_>| {
+    let anchor = |view: &Traced<'_>| {
         let facts = view.facts();
         let root = facts.files().next().expect("root").1;
         let caller = root
@@ -702,7 +700,7 @@ fn generated_shadow() {
 #[test]
 fn resource_limit() {
     let src = b"macro_rules! grow { ($($i:ident)*)=>{grow!($($i)* $($i)*);} } grow!(x);";
-    let result = Expanded::read("test", "lib.rs", input(Edition::E2021), |_| Some(src), || false);
+    let result = Traced::read("test", "lib.rs", input(Edition::E2021), |_| Some(src), || false);
     assert!(matches!(result, Err(Error::Limit)));
 }
 
@@ -713,7 +711,7 @@ fn coverage() {
         b"#[cfg(unknown)] mod maybe; #[cfg(off)] mod removed; fn f(){ let _=include_str!(\"missing\"); external!(); }";
     let mut options = input(Edition::E2024);
     options.cfg = &|key, _| (key != "unknown").then_some(false);
-    let view = Expanded::read(
+    let view = Traced::read(
         "test",
         "lib.rs",
         options,
@@ -850,7 +848,7 @@ fn moved_module() {
             macro_rules! wrapper {{()=>{{$crate::make!();}}}}
             #[path="{path}"] mod storage;"#
         );
-        let view = Expanded::read(
+        let view = Traced::read(
             "test",
             "lib.rs",
             input(Edition::E2024),
@@ -937,7 +935,7 @@ fn meta_forwarding() {
     "#;
     let mut input = input(Edition::E2024);
     input.cfg = &|k, v| Some(k == "target_arch" && v == Some("aarch64"));
-    let view = Expanded::read("unit", "lib.rs", input, |_| Some(src.as_bytes()), || false).expect("forward");
+    let view = Traced::read("unit", "lib.rs", input, |_| Some(src.as_bytes()), || false).expect("forward");
     assert_eq!(view.gaps(), &[]);
     assert_eq!(
         view.calls().iter().find(|c| c.name == "nested").expect("nested").arm,
@@ -1039,7 +1037,7 @@ fn rejected_output() {
         "macro_rules! step {{ () => {{fn done(){{}}}}; (x $($t:tt)*) => {{step!($($t)*);}} }} step!({});",
         "x ".repeat(115)
     );
-    let view = Expanded::read(
+    let view = Traced::read(
         "test",
         "lib.rs",
         input(Edition::E2024),
@@ -1284,7 +1282,7 @@ fn inner_macro_use() {
         ("macros.rs", "#![macro_use] macro_rules! seven { () => { 7 } }"),
     ];
     let load = |path: &str| files.iter().find(|f| f.0 == path).map(|f| f.1.as_bytes());
-    let view = Expanded::read("test", "lib.rs", input(Edition::E2024), load, || false).expect("bounded crate");
+    let view = Traced::read("test", "lib.rs", input(Edition::E2024), load, || false).expect("bounded crate");
     assert_eq!(view.gaps(), &[]);
     assert_eq!(view.calls().len(), 1);
 }
@@ -1520,7 +1518,7 @@ fn configured_rounds() {
             seen.borrow_mut().push((name.to_owned(), value.map(str::to_owned)));
             Some(if value.is_some() { !enabled } else { enabled })
         };
-        let view = Expanded::read(
+        let view = Traced::read(
             "cfg",
             "lib.rs",
             Input {

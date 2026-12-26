@@ -1,7 +1,7 @@
 //! Source interfaces of the units in one project revision. A link names the exact configured unit.
 //! Import resolution uses the same namespace tables for authored and expanded definitions.
 
-use super::{Error, Expanded, RuleSource, Span};
+use super::{Error, Expanded, RuleSource, Span, Traced};
 use crate::collect::{self, Decl, DefKind, Import, Model, Ns};
 use crate::{Input, Loaded, Visibility};
 use rsc_syntax::{Edition, Kind, NodeKind as N, SyntaxNode};
@@ -228,7 +228,7 @@ impl Links {
 /// All requested units at one revision. The project retains no borrowed compiler metadata.
 #[derive(Debug)]
 pub struct Project<'s> {
-    units: Vec<(Unit<'s>, Expanded<'s>, Arc<Interface>)>,
+    units: Vec<(Unit<'s>, Traced<'s>, Arc<Interface>)>,
     by_key: BTreeMap<&'s str, usize>,
 }
 
@@ -282,7 +282,7 @@ impl<'s> Project<'s> {
                 return Err(Error::Cancelled);
             }
             let unit = work.remove(key).ok_or(Error::Definition)?.0;
-            let mut view = Expanded::new(key, unit.root, unit.input);
+            let mut view = Expanded::new(key, unit.root, unit.input, true);
             let slot = project.units.len();
             view.links.slot = slot;
             for link in unit.links {
@@ -302,7 +302,7 @@ impl<'s> Project<'s> {
             let view = view.expand(|path| host.file(key, path), Some(host), &cancel)?;
             let interface = Arc::new(view.interface());
             project.by_key.insert(key, slot);
-            project.units.push((*unit, view, interface));
+            project.units.push((*unit, Traced(view), interface));
             for user in users.get(key).into_iter().flatten() {
                 let (_, pending) = work.get_mut(user).ok_or(Error::Definition)?;
                 *pending = pending.checked_sub(1).ok_or(Error::Definition)?;
@@ -321,7 +321,7 @@ impl<'s> Project<'s> {
     }
 
     /// Current expanded unit by logical key.
-    pub fn view(&self, key: &str) -> Option<&Expanded<'s>> {
+    pub fn view(&self, key: &str) -> Option<&Traced<'s>> {
         Some(&self.units[*self.by_key.get(key)?].1)
     }
 

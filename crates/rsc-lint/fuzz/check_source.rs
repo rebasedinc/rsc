@@ -5,7 +5,7 @@ use rsc_lint::{
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
     analysis::{Source, store::Store},
     clippy::verified::{Package, check_crate},
-    resolve::expand::Expanded,
+    resolve::expand::Traced,
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
@@ -197,7 +197,7 @@ fn crate_check(bytes: &[u8]) {
         cfg: &|_: &str, _: Option<&str>| Some(false),
     };
     let load = |p: &str| (p == "lib.rs").then_some(bytes);
-    let Ok(view) = Expanded::read("fuzz", "lib.rs", input, load, || false) else {
+    let Ok(view) = Traced::read("fuzz", "lib.rs", input, load, || false) else {
         return;
     };
     let (facts, expanded) = (view.written(), view.facts());

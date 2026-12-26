@@ -1,6 +1,6 @@
 //! Token contributions and logical anchors. Offsets and file indices are local to one immutable view.
 
-use super::{Error, Expanded, Form, Site};
+use super::{Error, Expanded, Form, Site, Traced};
 use rsc_syntax::stream::{Fragment, InputToken, Invisible, Spacing, TokenBuffer};
 use rsc_syntax::{Doc, Edition, Kind, SyntaxNode, SyntaxTree, ast::pos};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -53,7 +53,8 @@ pub enum Observation {
     Environment(String),
 }
 
-/// An invocation in this view. Indices never identify calls across revisions.
+/// An invocation in this view. Indices never identify calls across revisions. Only a [`Traced`] view has the anchor, the
+/// captures, the inputs and the operands.
 #[derive(Debug)]
 pub struct Call {
     /// Logical identity. Equal siblings invalidate the key.
@@ -165,6 +166,37 @@ impl<'s> File<'s> {
     }
 }
 
+/// The call that emits a token, as the number of its unit and its own number.
+#[derive(Debug)]
+pub(super) struct Caller {
+    pub unit: usize,
+    call: usize,
+    /// The step of each token when no one follows the chains.
+    step: Option<Arc<Step>>,
+}
+
+impl Caller {
+    pub(super) fn new(unit: usize, call: usize, traced: bool) -> Self {
+        let step = Step {
+            unit,
+            call,
+            slot: 0,
+            repetition: Vec::new(),
+            contribution: Contribution::Definition,
+            previous: None,
+        };
+        Self {
+            unit,
+            call,
+            step: (!traced).then(|| Arc::new(step)),
+        }
+    }
+
+    pub(super) fn traced(&self) -> bool {
+        self.step.is_none()
+    }
+}
+
 /// One token. The limits of a request keep each number of its span in 32 bits.
 #[derive(Clone, Debug)]
 pub(super) struct Piece {
@@ -267,18 +299,23 @@ impl Piece {
         Ok(())
     }
 
-    pub(super) fn derive(&mut self, (unit, call): (usize, usize), slot: usize, path: &[usize], variable: Option<&str>) {
-        let contribution = if self.invisible.is_some() {
-            Contribution::Boundary
-        } else if let Some(name) = variable {
-            Contribution::Capture(name.to_owned())
-        } else {
-            self.context = pos(call + 1);
-            Contribution::Definition
+    pub(super) fn derive(&mut self, by: &Caller, slot: usize, path: &[usize], variable: Option<&str>) {
+        if self.invisible.is_none() && variable.is_none() {
+            self.context = pos(by.call + 1);
+        }
+        // `$crate` keeps its unit through each capture.
+        if let Some(step) = by.step.as_ref().filter(|_| self.text() != "crate") {
+            self.step = Some(step.clone());
+            return;
+        }
+        let contribution = match variable {
+            _ if self.invisible.is_some() => Contribution::Boundary,
+            Some(name) => Contribution::Capture(name.to_owned()),
+            None => Contribution::Definition,
         };
         self.step = Some(Arc::new(Step {
-            unit,
-            call,
+            unit: by.unit,
+            call: by.call,
             slot,
             repetition: path.to_vec(),
             contribution,
@@ -343,11 +380,12 @@ pub(super) struct Stream {
 pub struct Tokens<'a>(&'a Stream);
 
 impl Tokens<'_> {
-    /// The start of the token that holds a byte of the final syntax tree, and its source.
-    pub fn at(self, byte: usize) -> Option<(usize, Span)> {
+    /// The number of the token that holds a byte of the final syntax tree, its start and its source. The search starts at
+    /// the token `near`.
+    pub fn at(self, byte: usize, near: usize) -> Option<(usize, usize, Span)> {
         let Stream { buffer, pieces } = self.0;
-        let index = buffer.indices(0..byte.checked_add(1)?).end.checked_sub(1)?;
-        Some((buffer.start(index)?, pieces.get(index)?.span()))
+        let index = buffer.holding(byte, near)?;
+        Some((index, buffer.start(index)?, pieces.get(index)?.span()))
     }
 }
 
@@ -595,7 +633,9 @@ impl Expanded<'_> {
             }
         }
     }
+}
 
+impl Traced<'_> {
     /// All generated leaves of a file in syntax order. Use each step and its call to follow the input chain.
     pub fn occurrences(&self, path: &str) -> impl Iterator<Item = Occurrence<'_>> {
         self.file(path)
@@ -668,6 +708,24 @@ impl Expanded<'_> {
         })
     }
 
+    /// Generated token at a virtual byte position.
+    pub fn origin(&self, path: &str, at: usize) -> Option<Occurrence<'_>> {
+        let stream = self.streams.get(&self.file(path)?)?;
+        let index = stream.buffer.holding(at, 0)?;
+        let p = &stream.pieces[index];
+        let range = stream.buffer.range(index)?;
+        if !range.contains(&at) {
+            return None;
+        }
+        Some(Occurrence {
+            range,
+            span: p.span(),
+            step: p.step.as_deref()?,
+        })
+    }
+}
+
+impl Expanded<'_> {
     pub(crate) fn local_visible(&self, path: &str, declaration: usize, usage: usize) -> bool {
         let Some(id) = self.file(path).filter(|id| self.streams.contains_key(id)) else {
             return true;
@@ -704,33 +762,13 @@ impl Expanded<'_> {
     pub fn tokens(&self, path: &str) -> Option<Tokens<'_>> {
         self.streams.get(&self.file(path)?).map(Tokens)
     }
-
-    /// Generated token at a virtual byte position.
-    pub fn origin(&self, path: &str, at: usize) -> Option<Occurrence<'_>> {
-        let stream = self.streams.get(&self.file(path)?)?;
-        let index = stream
-            .buffer
-            .indices(at.saturating_add(1)..usize::MAX)
-            .start
-            .checked_sub(1)?;
-        let p = &stream.pieces[index];
-        let range = stream.buffer.range(index)?;
-        if !range.contains(&at) {
-            return None;
-        }
-        Some(Occurrence {
-            range,
-            span: p.span(),
-            step: p.step.as_deref()?,
-        })
-    }
 }
 
-impl Expanded<'_> {
+impl Traced<'_> {
     /// Compare a fresh candidate after deletion of an argument suffix. The caller must prove the
     /// semantics of each removed operation. A different transcription or observation blocks the edit.
     /// Only the default message of an assertion can change its text.
-    pub fn same_except(&self, candidate: &Expanded<'_>, path: &str, deleted: Range<usize>) -> bool {
+    pub fn same_except(&self, candidate: &Self, path: &str, deleted: Range<usize>) -> bool {
         let Some(id) = self.file(path) else { return false };
         let (Some(before), Some(after)) = (self.source(path), candidate.source(path)) else {
             return false;

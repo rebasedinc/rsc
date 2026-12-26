@@ -172,8 +172,9 @@ impl Table {
     }
 
     fn find(&self, hash: u64, same: impl Fn(u32) -> bool) -> Option<u32> {
-        let own = || Self::probe(&self.own, hash, &same);
-        Self::probe(&self.shared, hash, &same).or_else(|_| own()).ok()
+        // Most finds give a row of this store.
+        let shared = || Self::probe(&self.shared, hash, &same);
+        Self::probe(&self.own, hash, &same).or_else(|_| shared()).ok()
     }
 
     /// Add a place that is not in the table. `hash` gives the hash of each place.

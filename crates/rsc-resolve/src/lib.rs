@@ -93,7 +93,8 @@ pub struct Item {
     pub module: usize,
     /// The written visibility. An item without one is restricted to its module.
     pub nominal: Visibility,
-    /// The effective visibility from the source of the crate. `None` when no module or interface raises it.
+    /// The effective visibility from the source of the crate. `None` when no module or interface raises it, and in the
+    /// code after the expansion.
     pub effective: Option<Effective>,
     /// The effective visibility when each name in an unexpanded macro is re-exported from the crate root.
     pub largest: Option<Effective>,
@@ -343,7 +344,11 @@ impl<'s> Crate<'s> {
             .collect();
         let (parents, items, modules, (incomplete, open), (features, library, crates), (names, resolving, opened)) = {
             let mut model = loaded.model(input, false, view);
-            let (lower, upper, done) = levels::compute(&model);
+            // The rules on visibility read the code as the source writes it, with an upper bound for each macro.
+            let (lower, upper, done) = match view {
+                Some(_) => (Vec::new(), Vec::new(), true),
+                None => levels::compute(&model),
+            };
             if !done {
                 model.partial.get_or_insert("visibility fixed point");
             }
@@ -383,8 +388,8 @@ impl<'s> Crate<'s> {
                     let item = Item {
                         module: def.module,
                         nominal: def.nominal,
-                        effective: lower[d].map(Effective::new),
-                        largest: upper[d].map(Effective::new),
+                        effective: lower.get(d).copied().flatten().map(Effective::new),
+                        largest: upper.get(d).copied().flatten().map(Effective::new),
                         owner,
                         macros: macros.contains(&d),
                     };

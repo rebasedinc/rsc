@@ -13,7 +13,7 @@ pub use project::{Binding, Failure, Host, Link, Project, Read, Role, Unit};
 
 use crate::{Crate, Input, Loaded, collect};
 pub use origins::{Anchor, Call, Capture, Contribution, Definition, Observation, Occurrence, Span, Step, Tokens};
-use origins::{Arena, File, OUTPUT, Output, Piece, Stream, word};
+use origins::{Arena, Caller, File, OUTPUT, Output, Piece, Stream, word};
 use rsc_syntax::stream::{Fragment, Invisible, Spacing};
 use rsc_syntax::{Kind, Literal, NodeKind as N, ParseError, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -212,6 +212,7 @@ pub struct Expanded<'s> {
     links: Links,
     env: BTreeMap<String, Read<&'s str>>,
     observed: bool,
+    traced: bool,
     root: String,
     input: Input<'s>,
     files: BTreeMap<String, File<'s>>,
@@ -220,6 +221,18 @@ pub struct Expanded<'s> {
     /// The calls of the running round. A complete view has none.
     round: Arena<Output>,
     gaps: Vec<Gap>,
+}
+
+/// An expansion that keeps how each token came from its source. A check does not pay for these chains.
+#[derive(Debug)]
+pub struct Traced<'s>(Expanded<'s>);
+
+impl<'s> std::ops::Deref for Traced<'s> {
+    type Target = Expanded<'s>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -271,15 +284,16 @@ impl<'s> Expanded<'s> {
         cancel: impl Fn() -> bool,
     ) -> Result<Self, Error> {
         let mut load = load;
-        Self::new(unit, root, input).expand(|p| Ok(load(p)), None, cancel)
+        Self::new(unit, root, input, false).expand(|p| Ok(load(p)), None, cancel)
     }
 
-    fn new(unit: &str, root: &str, input: Input<'s>) -> Self {
+    fn new(unit: &str, root: &str, input: Input<'s>, traced: bool) -> Self {
         Self {
             unit: unit.to_owned(),
             links: Links::default(),
             env: BTreeMap::new(),
             observed: false,
+            traced,
             root: root.to_owned(),
             input,
             files: BTreeMap::new(),
@@ -799,7 +813,7 @@ impl<'s> Expanded<'s> {
             return Err(Error::Recursion(round.recursion_limit));
         }
         let args = interior(&group)?;
-        let call = (self.slot(), budget.calls);
+        let call = &Caller::new(self.slot(), budget.calls, self.traced);
         let mut matched = match callee {
             Callee::Rules(_, definition) => {
                 budget.charge(args.len())?;
@@ -854,7 +868,7 @@ impl<'s> Expanded<'s> {
             Callee::Builtin(_, _, edition) => (None, collect::Transparency::SemiOpaque, None, *edition),
         };
         let arm = definition.is_some().then_some(matched.arm);
-        let operands = if matches!(callee, Callee::Builtin(op, ..) if eager(op)) {
+        let operands = if self.traced && matches!(callee, Callee::Builtin(op, ..) if eager(op)) {
             args.iter()
                 .filter_map(|p| p.step.as_ref())
                 .filter(|s| s.unit == self.slot() && Some(s.call) != parent)
@@ -865,7 +879,7 @@ impl<'s> Expanded<'s> {
         } else {
             Vec::new()
         };
-        if arm.is_none() {
+        if self.traced && arm.is_none() {
             matched
                 .combinations
                 .extend(args.iter().enumerate().filter_map(|(input, p)| {
@@ -883,7 +897,7 @@ impl<'s> Expanded<'s> {
             operands,
             observation: matched.observation,
             includes_source: matches!(callee, Callee::Builtin("include", ..)),
-            anchor: Some(self.anchor(site, head)),
+            anchor: self.traced.then(|| self.anchor(site, head)),
             site: location,
             definition,
             depth,
@@ -893,7 +907,7 @@ impl<'s> Expanded<'s> {
             form: site.form,
             arm,
             captures: matched.captures,
-            inputs: args.iter().map(Piece::span).collect(),
+            inputs: args.iter().filter(|_| self.traced).map(Piece::span).collect(),
         };
         Ok(Output { call, stream, group })
     }
@@ -902,7 +916,7 @@ impl<'s> Expanded<'s> {
         &self,
         args: &[Piece],
         form: Form,
-        call: (usize, usize),
+        call: &Caller,
         input: &Input<'_>,
         budget: &mut Budget,
     ) -> Result<matcher::Match, Error> {
@@ -945,43 +959,14 @@ impl<'s> Expanded<'s> {
         Crate::from_loaded(self.loaded(true), &self.input, None)
     }
 
-    /// Resolve the final token streams with the existing module and visibility owners.
+    /// Resolve the final token streams with the existing module owner. [`Expanded::written`] gives the effective
+    /// visibility.
     pub fn facts(&self) -> Crate<'_> {
         let mut facts = Crate::from_loaded(self.loaded(false), &self.input, Some(self));
         if !self.gaps.is_empty() {
             facts.partial.get_or_insert("expansion");
         }
         facts
-    }
-
-    /// Recompute a candidate from exactly this view. No new host read can enter the comparison.
-    ///
-    /// # Errors
-    /// Return the refusal of the new view or a missing input.
-    pub fn revised<'a>(
-        &'a self,
-        path: &str,
-        bytes: &'a [u8],
-        cancel: impl Fn() -> bool,
-    ) -> Result<Expanded<'a>, Error> {
-        if self.source(path).is_none() {
-            return Err(Error::Missing(path.to_owned()));
-        }
-        let mut next = Expanded::new(&self.unit, &self.root, self.input);
-        next.links = self.links.clone();
-        next.env = self.env.clone();
-        next.observed = self.observed;
-        next.expand(
-            |p| {
-                if p == path {
-                    Ok(Some(bytes))
-                } else {
-                    self.file_read(p).unwrap_or(Err(Failure::Unsupported))
-                }
-            },
-            None,
-            cancel,
-        )
     }
 
     fn file_error(&self, path: &str) -> Error {
@@ -1020,6 +1005,46 @@ impl<'s> Expanded<'s> {
     /// The original immutable bytes. Expanded ranges belong to the separate syntax view.
     pub fn source(&self, path: &str) -> Option<&'s [u8]> {
         self.files.get(path)?.source
+    }
+}
+
+impl<'s> Traced<'s> {
+    /// As [`Expanded::read`].
+    ///
+    /// # Errors
+    /// As [`Expanded::read`].
+    pub fn read(
+        unit: &str,
+        root: &str,
+        input: Input<'s>,
+        load: impl FnMut(&str) -> Option<&'s [u8]>,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Self, Error> {
+        let mut load = load;
+        let view = Expanded::new(unit, root, input, true);
+        view.expand(|p| Ok(load(p)), None, cancel).map(Self)
+    }
+
+    /// Recompute a candidate from exactly this view. No new host read can enter the comparison.
+    ///
+    /// # Errors
+    /// Return the refusal of the new view or a missing input.
+    pub fn revised<'a>(&'a self, path: &str, bytes: &'a [u8], cancel: impl Fn() -> bool) -> Result<Traced<'a>, Error> {
+        if self.source(path).is_none() {
+            return Err(Error::Missing(path.to_owned()));
+        }
+        let mut next = Expanded::new(&self.unit, &self.root, self.input, true);
+        next.links = self.links.clone();
+        next.env = self.env.clone();
+        next.observed = self.observed;
+        let load = |p: &str| {
+            if p == path {
+                Ok(Some(bytes))
+            } else {
+                self.file_read(p).unwrap_or(Err(Failure::Unsupported))
+            }
+        };
+        next.expand(load, None, cancel).map(Traced)
     }
 }
 
@@ -1088,7 +1113,7 @@ fn builtin(
     name: &str,
     args: &[Piece],
     head: &Piece,
-    call: (usize, usize),
+    call: &Caller,
     input: &Input<'_>,
     budget: &mut Budget,
 ) -> Result<matcher::Match, Error> {

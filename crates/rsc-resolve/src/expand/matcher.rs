@@ -2,7 +2,7 @@
 
 mod metavar;
 
-use super::{Budget, Capture, Error, Piece, word};
+use super::{Budget, Caller, Capture, Error, Piece, word};
 use rsc_syntax::stream::{Fragment, Invisible, TokenBuffer};
 use rsc_syntax::{Edition, Kind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -538,7 +538,7 @@ struct Template<'a, 'b, 'c> {
     program: &'b Program,
     bindings: Bindings<'a>,
     args: &'b [Piece],
-    call: (usize, usize),
+    call: &'b Caller,
     output: Vec<Piece>,
     lengths: Vec<usize>,
     combinations: Vec<super::origins::Combination>,
@@ -715,7 +715,7 @@ impl Rules {
     pub(super) fn expand(
         &self,
         args: &[Piece],
-        call: (usize, usize),
+        call: &Caller,
         features: &BTreeSet<&str>,
         budget: &mut Budget,
     ) -> Result<Match, Error> {
@@ -726,6 +726,7 @@ impl Rules {
                 let captures = bindings
                     .values
                     .iter()
+                    .filter(|_| call.traced())
                     .map(|((name, path), range)| Capture {
                         name: (*name).to_owned(),
                         repetition: path.clone(),

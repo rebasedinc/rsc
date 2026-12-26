@@ -1,6 +1,6 @@
 //! Eager built-ins consume classified arguments after their nested calls resolve.
 //! Only the request host can supply files and environment variables.
-use super::{Budget, Contribution, Error, Expanded, Form, Piece, Round, Span, matcher, origins};
+use super::{Budget, Caller, Contribution, Error, Expanded, Form, Piece, Round, Span, matcher, origins};
 use crate::{directory, join};
 use rsc_syntax::stream::Spacing;
 use rsc_syntax::{Kind, Literal, parse, parse_expression};
@@ -53,7 +53,7 @@ impl Expanded<'_> {
         round: &mut Round,
     ) -> Result<matcher::Match, Error> {
         let values = literals(args, name, budget)?;
-        let call = (self.slot(), budget.calls);
+        let call = &Caller::new(self.slot(), budget.calls, self.traced);
         let mut output = Vec::new();
         let mut observation = None;
         let mut emit = |kind: Kind, text: &str, spacing: Spacing| -> Result<(), Error> {

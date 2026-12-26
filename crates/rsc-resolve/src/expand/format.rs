@@ -2,7 +2,7 @@
 //! The output is an internal form of the compiler, so each operand stays an expression.
 
 use super::assertion::{Part, punct, write};
-use super::{Budget, Contribution::Definition, Error, Expanded, Piece, matcher, origins};
+use super::{Budget, Caller, Contribution::Definition, Error, Expanded, Piece, matcher, origins};
 use crate::Input;
 use rsc_syntax::stream::Spacing::{Alone, JointHidden};
 use rsc_syntax::{Kind, ast::pos};
@@ -14,7 +14,7 @@ impl Expanded<'_> {
         newline: bool,
         args: &[Piece],
         head: &Piece,
-        call: (usize, usize),
+        call: &Caller,
         input: &Input<'_>,
         budget: &mut Budget,
     ) -> Result<matcher::Match, Error> {

@@ -216,6 +216,19 @@ impl TokenBuffer {
         index(bytes.start)..index(bytes.end)
     }
 
+    /// The input token that holds a byte. The search starts at the token `near`, because a caller often reads places in
+    /// their order.
+    pub fn holding(&self, byte: usize, near: usize) -> Option<usize> {
+        let before = |index: usize| self.starts.get(index).is_some_and(|&s| s as usize <= byte);
+        let (mut low, mut step) = (if before(near) { near } else { 0 }, 1);
+        while before(low + step) {
+            low += step;
+            step *= 2;
+        }
+        let rest = &self.starts[low..self.starts.len().min(low + step)];
+        (low + rest.partition_point(|&s| s as usize <= byte)).checked_sub(1)
+    }
+
     /// Extend a range of tokens over the closing markers that follow it, for each invisible group that opens inside.
     /// The grammar skips some of these markers as trivia, so a node can end before the group of its last token.
     pub fn closed(&self, tokens: Range<usize>) -> Range<usize> {

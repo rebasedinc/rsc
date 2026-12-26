@@ -2,7 +2,7 @@
 //! This owner selects the panic path of the pin. Each input token stays a capture.
 
 use super::observations::quoted;
-use super::{Budget, Contribution, Error, Expanded, Piece, matcher, origins};
+use super::{Budget, Caller, Contribution, Error, Expanded, Piece, matcher, origins};
 use crate::Input;
 use rsc_syntax::stream::{Fragment, Invisible, Spacing};
 use rsc_syntax::{Edition, Kind, Literal};
@@ -35,7 +35,7 @@ fn path<'a>(declared: usize, names: [&'static str; 2]) -> impl Iterator<Item = P
 pub(super) fn write(
     template: Vec<Part<'_>>,
     head: &Piece,
-    call: (usize, usize),
+    call: &Caller,
     budget: &mut Budget,
 ) -> Result<matcher::Match, Error> {
     let mut output = Vec::new();
@@ -82,7 +82,7 @@ pub(super) fn panic(
     name: &'static str,
     args: &[Piece],
     head: &Piece,
-    call: (usize, usize),
+    call: &Caller,
     declared: usize,
     budget: &mut Budget,
 ) -> Result<matcher::Match, Error> {
@@ -127,7 +127,7 @@ impl Expanded<'_> {
         &self,
         args: &[Piece],
         head: &Piece,
-        call: (usize, usize),
+        call: &Caller,
         declared: usize,
         input: &Input<'_>,
         budget: &mut Budget,

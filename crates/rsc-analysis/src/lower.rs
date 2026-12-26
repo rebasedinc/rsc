@@ -64,12 +64,14 @@ impl<'a> Source<'a> {
     }
 
     /// Where the source writes the code at a range of a file: the number of the source file and the range. Code of a
-    /// macro has no place.
-    pub(crate) fn written(&self, file: u32, lo: u32, hi: u32) -> Option<(u32, u32, u32)> {
+    /// macro has no place. `near` is the first token of the last code.
+    pub(crate) fn written(&self, file: u32, lo: u32, hi: u32, near: &mut usize) -> Option<(u32, u32, u32)> {
         let Some(tokens) = self.tokens[file as usize] else {
             return Some((self.numbers[file as usize], lo, hi));
         };
-        let ((at, first), (_, last)) = (tokens.at(lo as usize)?, tokens.at((hi as usize).checked_sub(1)?)?);
+        let (index, at, first) = tokens.at(lo as usize, *near)?;
+        *near = index;
+        let (_, _, last) = tokens.at((hi as usize).checked_sub(1)?, index)?;
         let own = if first.context == 0 { &first } else { &last };
         // Code that starts or ends inside an expansion starts or ends with the call in the source.
         let call = |context: usize| {
@@ -118,8 +120,8 @@ impl<'a> Source<'a> {
         let Some(tokens) = self.tokens[file as usize] else {
             return at;
         };
-        let token = tokens.at(at as usize).filter(|(_, span)| span.context == 0);
-        token.map_or(NO, |(_, span)| row(span.range.start))
+        let token = tokens.at(at as usize, 0).filter(|(.., span)| span.context == 0);
+        token.map_or(NO, |(.., span)| row(span.range.start))
     }
 
     /// The integer type of `#[repr(..)]`.

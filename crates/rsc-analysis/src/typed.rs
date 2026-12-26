@@ -96,21 +96,25 @@ impl<'a> Types<'a> {
         world.enter(NO);
         // The places in expanded code are the ones of the rules when they read that code.
         let expanded = facts.expansion().is_some();
-        let place = |file, lo, hi| {
+        let mut near = 0;
+        let mut place = |file, lo, hi| {
             if expanded {
                 Some((file, lo, hi))
             } else {
-                source.written(file, lo, hi)
+                source.written(file, lo, hi, &mut near)
             }
         };
         let mut nodes = Map::default();
         for (file, ast) in (0..).zip(&source.files) {
             for (id, n) in (0..).zip(&ast.nodes) {
                 let ty = answers.ty[file as usize][id as usize];
+                if ty == NO {
+                    continue;
+                }
                 // The rules also ask for the block in `unsafe { .. }`.
                 let inner = n.kind == A::Block && n.a > n.lo && n.flags & (ASYNC | TRY) == 0;
                 for lo in [Some(n.lo), inner.then_some(n.a)].into_iter().flatten() {
-                    let Some(place) = place(file, lo, n.hi).filter(|_| ty != NO) else {
+                    let Some(place) = place(file, lo, n.hi) else {
                         continue;
                     };
                     let node = nodes.entry(place).or_insert((file, id));

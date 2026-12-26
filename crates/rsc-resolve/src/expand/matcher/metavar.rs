@@ -230,7 +230,7 @@ impl Template<'_, '_, '_> {
                     let token = &self.args[input];
                     self.combinations.push(Combination {
                         input,
-                        previous: token.combined(self.call.0),
+                        previous: token.combined(self.call.unit),
                         result: None,
                     });
                     atom(token, literal)?
