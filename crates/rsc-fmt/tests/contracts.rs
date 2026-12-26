@@ -14558,3 +14558,15 @@ fn an_associated_constant_gets_the_layout_of_its_value() {
         b"fn f(a: A<B = -1>, b: A<C, B = const { 1 }, D = 2>) {}\n",
     );
 }
+
+/// `$Trait` outside a macro is a bound without a path segment. rustc rejects it, but an editor formats it before. The
+/// formatter read the first segment of a bound that does not fit, and stopped with a panic. Rustfmt gives the expected
+/// text for a trait of the same width.
+#[test]
+fn a_macro_variable_can_be_a_bound_that_does_not_fit() {
+    check_options(
+        b"fn f() where TheFirstType: $TheTrait {}\n",
+        b"fn f()\nwhere\n    TheFirstType:\n        $TheTrait,\n{\n}\n",
+        width(24, Heuristics::Default),
+    );
+}

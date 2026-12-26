@@ -618,13 +618,12 @@ impl<'a> Engine<'a> {
     /// `is_item_with_multi_items_array`.
     fn has_parts(&self, id: Id) -> bool {
         match self.kind(id) {
-            K::Bound => {
-                let segs = self.ast.kids(self.ast.kid(id, 0));
-                segs.len() > 1 || {
-                    let seg = self.ast.get(segs[0]);
-                    seg.flags & ANGLE != 0 && seg.kids.len > 1
-                }
-            }
+            K::Bound => match self.ast.kids(self.ast.kid(id, 0)) {
+                // The variable of a macro is a path without a segment.
+                [] => false,
+                [seg] => self.ast.get(*seg).flags & ANGLE != 0 && self.ast.get(*seg).kids.len > 1,
+                _ => true,
+            },
             K::BoundUse => self.ast.get(id).kids.len > 1,
             _ => false,
         }
