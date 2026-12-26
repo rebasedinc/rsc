@@ -152,6 +152,10 @@ fn names() {
         // A `match` without its braces, and an arm without its body.
         ("let s = S::new(1); match s.«»", Some("a is_ok ok")),
         ("match S::new(1) { s if s.«» }", Some("a is_ok= ok=")),
+        (
+            "let s = S::new(1); let t = S { a: s.«»\n let b = 1;",
+            Some("a=! is_ok ok"),
+        ),
         // The place has the name of a member.
         ("let s = S::new(1); let ok = s.«»;", Some("a is_ok ok!")),
         ("let s = S::new(1); takes(s.«», s);", Some("a= is_ok ok")),

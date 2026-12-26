@@ -1293,6 +1293,8 @@ impl<'a> Ast<'a> {
                 while let Some(e) = els.get(i) {
                     match e {
                         El::T(Kind::Punct(b'}'), ..) => break,
+                        // The text has no `}` yet.
+                        El::N(e) if e.kind() == NodeKind::Error => break,
                         El::T(Kind::Punct(b','), ..) => i += 1,
                         El::T(Kind::Punct(b'.'), dots, _) => {
                             let dots = *dots;
