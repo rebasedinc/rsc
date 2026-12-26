@@ -1,7 +1,7 @@
 //! Code that a rule leaves alone, beside the nearest code that it reports. Subrosa has each quiet form.
 #![warn(clippy::borrow_deref_ref, clippy::deref_addrof, clippy::explicit_auto_deref, clippy::if_same_then_else)]
 #![warn(clippy::manual_slice_fill, clippy::map_identity, clippy::map_or_identity, clippy::option_map_or_none)]
-#![warn(clippy::needless_borrows_for_generic_args)]
+#![warn(clippy::needless_borrow, clippy::needless_borrows_for_generic_args)]
 #![warn(clippy::or_fun_call, clippy::type_complexity, clippy::unit_arg, clippy::unit_cmp)]
 #![warn(clippy::unnecessary_lazy_evaluations)]
 #![allow(unused)]
@@ -96,3 +96,11 @@ fn k07(s: &str, p: &std::path::Path, c: &mut std::process::Command) { std::fs::r
 fn k08(c: &mut std::process::Command) { c.args(&["a", "b"]); }
 fn k09(s: &str, mut f: &File) { takes::reads(&mut s.as_bytes()); takes::reads(&mut f); takes::reads(&mut &b"a"[..]); takes::reads(&File::open("a").unwrap()); }
 fn k10<T: std::fmt::Display + Copy, U: AsRef<str>>(t: T, u: &T, w: U) { takes::shown(&t); takes::shown(&u); takes::text(&w); println!("{:?}", std::fs::read(&"a")); }
+// The compiler borrows a receiver by itself, but not for a trait that the reference implements.
+trait Paints { fn tone(&self) -> u8 { 1 } fn paint(&mut self) {} fn done(self) where Self: Sized {} }
+impl Paints for Table {}
+impl<T: Paints + ?Sized> Paints for &T { fn tone(&self) -> u8 { (&**self).tone() } }
+impl<T: Paints + ?Sized> Paints for Box<T> { fn tone(&self) -> u8 { (&**self).tone() } fn paint(&mut self) { (&mut **self).paint() } }
+fn l01(mut t: Table, b: Box<dyn Paints>) { (&t).tone(); (&&t).tone(); (&mut t).paint(); (&t).done(); (&b).tone(); (&*b).tone(); }
+fn l02(v: Vec<u8>, mut i: std::vec::IntoIter<u8>, s: &String) { (&v).into_iter().count(); (&mut i).next(); (&mut i).take(1).count(); (&s).to_string(); (&v).clone(); (&**s).to_owned(); }
+fn l03<T: Paints>(t: T, u: &T) { (&t).tone(); (&u).tone(); (&*u).tone(); (&t).done(); (&t.tone()).to_string(); }

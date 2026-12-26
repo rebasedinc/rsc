@@ -727,6 +727,19 @@ impl<'a> Typed<'a> {
         self.method(receiver, name).filter(|m| m.inherent).map(|m| m.kind)
     }
 
+    /// Whether the compiler borrows the receiver of a method call by itself. It does not for a trait that the reference
+    /// implements, because the type behind the reference can have the method too.
+    #[must_use]
+    pub fn borrows_receiver(&self, call: SyntaxNode<'_>) -> Option<bool> {
+        let (method, args) = self.callee(call)?;
+        let s = self.types.store();
+        if s.kind(s.def(method).parent) != Kind::Trait {
+            return Some(true);
+        }
+        let own = s.t.kind(*s.t.args(args).first()?);
+        (own != K::Error).then_some(own != K::Ref)
+    }
+
     /// How a method takes its receiver, also a method of a trait.
     #[must_use]
     pub fn receives(&self, receiver: &Ty, name: &str) -> Option<SelfKind> {

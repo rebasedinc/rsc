@@ -120,15 +120,10 @@ fn check<'a>(body: &Body<'a>, n: Node<'a>, auto: bool, out: &mut Output) {
     let call = body.parents(outer).nth(1);
     let receiver = call.filter(|c| c.method_receiver().is_some_and(|r| r.range() == outer.range()));
     // The compiler borrows a receiver by itself. Another place needs one reference, or two where a new `&mut` of the
-    // same value can move it. A method of a trait can select another method without the borrow.
+    // same value can move it.
     let needed = match receiver {
-        Some(call) => {
-            let Some(ty) = typed.ty(outer) else { return };
-            if method_name(call).and_then(|name| typed.inherent(&ty, name)).is_none() {
-                return;
-            }
-            1
-        }
+        Some(call) if typed.borrows_receiver(call) != Some(true) => return,
+        Some(_) => 1,
         None if mutable && !stated.is_some_and(|e| e.ty.is_ref()) => 3,
         None => 2,
     };
