@@ -446,7 +446,7 @@ fn bounds(w: &mut World<'_>, (clauses, dynamic): (&[T], bool), by: Print<'_>) ->
 }
 
 /// The arguments of a struct, an enum or a union without the last ones that have their default value.
-pub(super) fn given(w: &mut World<'_>, t: T) -> Vec<T> {
+pub(crate) fn given(w: &mut World<'_>, t: T) -> Vec<T> {
     let mut args = w.cx.s.t.args(t).to_vec();
     let generics = w.cx.s.def(w.cx.s.t.def(t)).generics;
     while let Some(i) = args.len().checked_sub(1) {

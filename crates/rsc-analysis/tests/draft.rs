@@ -3,7 +3,7 @@
 
 use rsc_analysis::{
     Source,
-    draft::{Draft, Drafts, code},
+    draft::{Defined, Draft, Drafts, code},
     outline,
     store::Store,
 };
@@ -258,10 +258,10 @@ fn calls() {
         let draft = [ITEMS, "fn f() { ", body, " }"].concat();
         let saved = draft.replace(['«', '»'], "");
         let found = ask(&saved, &draft, |drafts, draft| drafts.call(draft));
-        let shown = found.as_ref().map(|c| (c.path.as_str(), c.method, c.active));
+        let shown = found.as_ref().map(|c| (c.callee.path.as_str(), c.method, c.active));
         assert_eq!(shown, expected, "{body}");
         let outline = outline(saved.as_bytes(), &code(&parse(saved.as_bytes(), EDITION)));
-        if let Some((file, at)) = found.and_then(|c| c.place) {
+        if let Some((file, at)) = found.and_then(|c| c.callee.place) {
             let name = expected.and_then(|(path, ..)| path.rsplit("::").next());
             assert_eq!(
                 (file.as_str(), outline[at..].starts_with(name.unwrap_or("?").as_bytes())),
@@ -309,5 +309,61 @@ fn locals() {
             .map(|(name, ty)| format!("{}: {ty}", saved.get(name.clone()).unwrap_or("?")))
             .collect();
         assert_eq!(shown.join(", "), expected, "{body}");
+    }
+}
+
+/// Contract: the type of a name holds each definition that its text names, the outer one first, and a function has the
+/// type that it returns. A type that is not known has no answer. Defect: "go to type definition" shows the allocator of a
+/// `Vec`, or it loses an argument of `Option`.
+#[test]
+fn types() {
+    let cases = [
+        ("let a«» = S::new(1);", Some("S")),
+        ("let a = &[Of(S::new(1))]; a«»;", Some("Of S")),
+        ("let a = vec![E::One]; a«»;", Some("Vec E")),
+        ("let a = 1; a«»;", Some("")),
+        ("S«»::new(1);", Some("S")),
+        ("S::new«»(1);", Some("S")),
+        ("S::new«»;", Some("S")),
+        ("S::new(1).is_ok«»();", Some("")),
+        ("S::ONE«»;", Some("S")),
+        ("E::Two«»(1);", Some("E")),
+        ("E::first«»();", Some("Option E")),
+        ("if let E::Two«»(1) = E::One {}", Some("E")),
+        ("let Of(a«») = Of(S::new(1));", Some("S")),
+        ("struct P { p: Option<S> } let a = P { p«»: None };", Some("Option S")),
+        (
+            "struct P { p: Option<S> } fn g(p: Option<S>) { P { p«» }; }",
+            Some("Option S"),
+        ),
+        ("struct P { p: Option<S> } fn g(a: &P) { a.p«»; }", Some("Option S")),
+        ("struct P { p«»: Option<S> }", Some("Option S")),
+        ("let a: Option«»<S>;", Some("Option S")),
+        ("type A = Vec<S>; A«»::new();", Some("Vec S")),
+        ("type A«» = Vec<S>;", Some("Vec S")),
+        ("const A«»: Option<S> = None;", Some("Option S")),
+        ("fn g«»(a: E) -> Option<S> { None }", Some("Option S")),
+        ("fn g<T: m::Far + Clone>(a: &T) { a«»; }", Some("Far Clone")),
+        ("fn g<T: m::Far>(a: Of<T>) { a«»; }", Some("Of")),
+        ("fn g(a: impl m::Far) { a«»; }", Some("Far")),
+        ("let a: Box<dyn Fn(u8) -> S>; a«»;", Some("Box Fn S")),
+        (
+            "fn g<T: Iterator>(mut a: T) { let b«» = a.next(); }",
+            Some("Option Item"),
+        ),
+        ("fn g<T: Iterator>(a: T::Item) { a«»; }", Some("Item")),
+        ("let a = unknown(); a«»;", None),
+        ("unknown().get«»();", None),
+        ("m«»::other();", None),
+    ];
+    for (body, expected) in cases {
+        let draft = [ITEMS, "fn f() { ", body, " }"].concat();
+        let saved = draft.replace(['«', '»'], "");
+        let found = ask(&saved, &draft, |drafts, draft| drafts.types(draft));
+        let names = found.map(|found| {
+            let last = |of: &Defined| of.path.rsplit("::").next().unwrap_or_default().to_owned();
+            found.iter().map(last).collect::<Vec<_>>().join(" ")
+        });
+        assert_eq!(names.as_deref(), expected, "{body}");
     }
 }

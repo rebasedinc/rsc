@@ -19,7 +19,7 @@ use crate::{
     store::*,
     typed::{
         syntax::{child, has},
-        ty::{Print, text},
+        ty::{Print, given, text},
     },
 };
 
@@ -158,13 +158,20 @@ pub struct Offer {
     pub named: bool,
 }
 
-/// The function, the struct or the variant that a call names.
+/// A definition that an answer names.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Called {
+pub struct Defined {
     /// Its path from the root of its crate.
     pub path: String,
     /// Its file and the first byte of its name in the outline of that file, for one of the crate itself.
     pub place: Option<(String, usize)>,
+}
+
+/// The function, the struct or the variant that a call names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Called {
+    /// The callee.
+    pub callee: Defined,
     /// Whether the call gives the receiver before a `.`.
     pub method: bool,
     /// The number of arguments before the one at the cursor.
@@ -270,14 +277,7 @@ impl<'a> Drafts<'a> {
             } else {
                 id
             };
-            // The innermost block with items gives the traits in scope.
-            let around = std::iter::successors(Some(up), |id| parent(ast, *id));
-            let mut blocks = around.filter(|id| ast.get(*id).kind == A::Block);
-            let start = blocks.find_map(|block| w.src.scope(at, ast.kids(block)));
-            let at = At {
-                start: start.unwrap_or(at.start),
-                ..at
-            };
+            let at = w.within(at, up);
             let list = |id| Listing {
                 wanted,
                 far,
@@ -325,10 +325,8 @@ impl<'a> Drafts<'a> {
             }
             let callee = if method { id } else { ast.kid(id, 0) };
             let d = answers.callee.get(&pair(at.file, callee))?.0;
-            let place = (w.site(d)).and_then(|site| w.src.krate.files().nth(site.file as usize));
             Some(Called {
-                path: w.cx.s.names_to(d),
-                place: place.map(|(path, _)| (path.to_owned(), w.cx.s.def(d).place as usize)),
+                callee: w.defined(d),
                 method,
                 active: before.saturating_sub(1),
             })
@@ -347,6 +345,20 @@ impl<'a> Drafts<'a> {
             typed.collect()
         })
     }
+
+    /// Each definition in the type of the name before the cursor, the outer one first. A function has the type that it
+    /// returns. No answer when the type is not known.
+    pub fn types(&mut self, draft: &Draft) -> Option<Vec<Defined>> {
+        let types = self.read(draft, |w, answers, at| {
+            let t = w.type_before(at, draft.cursor, answers).filter(|t| *t != NO)?;
+            let t = w.cx.normal(t);
+            let t = w.cx.settle(t);
+            let mut found = Vec::new();
+            w.names_in(at.d, t, false, &mut found);
+            (t != Terms::ERROR).then(|| found.into_iter().map(|d| w.defined(d)).collect())
+        });
+        types.flatten()
+    }
 }
 
 /// The node that holds a node. It comes later in the tree.
@@ -364,6 +376,100 @@ pub(crate) struct Listing<'l> {
 }
 
 impl<'a> World<'a> {
+    fn defined(&self, d: D) -> Defined {
+        let file = self
+            .site(d)
+            .and_then(|site| self.src.krate.files().nth(site.file as usize));
+        Defined {
+            path: self.cx.s.names_to(d),
+            place: file.map(|(path, _)| (path.to_owned(), self.cx.s.def(d).place as usize)),
+        }
+    }
+
+    /// The scope of a node: that of the innermost block with items around it.
+    fn within(&self, at: At, id: Id) -> At {
+        let ast = self.src.ast(at.file);
+        let around = std::iter::successors(Some(id), |id| parent(ast, *id));
+        let mut blocks = around.filter(|id| ast.get(*id).kind == A::Block);
+        let start = blocks.find_map(|block| self.src.scope(at, ast.kids(block)));
+        At {
+            start: start.unwrap_or(at.start),
+            ..at
+        }
+    }
+
+    /// The type of the name that ends at `end`.
+    fn type_before(&mut self, at: At, end: u32, answers: &Answers) -> Option<T> {
+        let (src, ty) = (self.src, &answers.ty[at.file as usize]);
+        let ast = src.ast(at.file);
+        // A pattern comes after the path that it was before the parser knew more.
+        let id = (0..pos(ast.nodes.len())).rfind(|id| match ast.get(*id).kind {
+            A::PatIdent | A::PatField | A::Field | A::FieldInit | A::FieldDef | A::Seg => ast.get(*id).b == end,
+            A::StItem => ast.item_of(*id).name.1 == end,
+            _ => false,
+        })?;
+        let (n, at) = (ast.get(id), self.within(at, id));
+        let t = match n.kind {
+            A::PatIdent | A::PatField => *answers.names.get(&(at.file, n.a))?,
+            A::Field => ty[id as usize],
+            // `S { x }` has no other expression.
+            A::FieldInit => ty[if ast.kid(id, 0) == NONE { id } else { ast.kid(id, 0) } as usize],
+            A::FieldDef => self.ty(at, ast.kid(id, 1)),
+            A::StItem => self.cx.s.def(at.d).ty,
+            _ => {
+                let up = parent(ast, id)?;
+                let call = parent(ast, up).filter(|call| ast.get(*call).kind == A::Call && ast.kid(*call, 0) == up);
+                let count = ast.kids(up).iter().position(|seg| *seg == id)? + 1;
+                match (ast.get(up).kind, ty[call.unwrap_or(up) as usize]) {
+                    (A::MethodCall, t) => t,
+                    (A::Path, t) if t != NO && count == ast.kids(up).len() => t,
+                    (A::Path, _) => self.prefix_ty(at, up, count),
+                    _ => return None,
+                }
+            }
+        };
+        let signature = match self.cx.s.t.kind(t) {
+            K::FnDef => self.cx.signature(t)?,
+            K::FnPtr if n.kind == A::StItem => t,
+            _ => return Some(t),
+        };
+        Some(self.cx.s.t.arg(signature, 0))
+    }
+
+    /// Add each definition in a type of the item `d`, but no argument with its default value. The bounds of a generic
+    /// parameter are not a part of the type that has it as an `argument`.
+    fn names_in(&mut self, d: D, t: T, argument: bool, out: &mut Vec<D>) {
+        let (kind, of) = (self.cx.s.t.kind(t), self.cx.s.t.def(t));
+        let mut parts = self.cx.s.t.args(t).to_vec();
+        match kind {
+            K::Adt => parts = given(self, t),
+            K::Alias if self.cx.s.kind(of) == Kind::Opaque => {
+                let bounds = self.cx.s.list(self.cx.s.def(of).bounds).to_vec();
+                parts = bounds.into_iter().map(|c| self.cx.s.t.subst(c, t)).collect();
+            }
+            K::Alias => parts.clear(),
+            K::Gives => parts.truncate(1),
+            K::Is => _ = parts.remove(0),
+            K::Param if !argument => {
+                let mut up = d;
+                while up != NO {
+                    let clauses = self.cx.s.list(self.cx.s.def(up).clauses);
+                    parts.extend(clauses.iter().filter(|c| self.cx.s.t.arg(**c, 0) == t));
+                    up = self.cx.holder(up);
+                }
+            }
+            K::FnDef | K::Closure => return,
+            _ => {}
+        }
+        let named = matches!(kind, K::Adt | K::Is) || kind == K::Alias && self.cx.s.kind(of) != Kind::Opaque;
+        if named && of != self.cx.k.sized && !out.contains(&of) {
+            out.push(of);
+        }
+        for part in parts {
+            self.names_in(d, part, argument || kind == K::Adt, out);
+        }
+    }
+
     /// The type that the context of an expression states, or an unknown one.
     fn wanted(&self, file: u32, id: Id, answers: &Answers) -> T {
         if let Some(t) = answers.adjusted.get(&pair(file, id)) {
