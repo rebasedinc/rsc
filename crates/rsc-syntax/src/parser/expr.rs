@@ -15,19 +15,21 @@ enum Boundary {
 const CAST_POWER: u8 = 12;
 
 impl Parser<'_> {
-    pub(super) fn expr(&mut self) {
+    /// The result tells if the expression ends a statement without a semicolon.
+    pub(super) fn expr(&mut self) -> bool {
         let outer = core::mem::replace(&mut self.in_condition, false);
         let previous = self.tree.errors.len();
         let grouped_let = outer && self.at(b"let");
-        if self.depth >= super::FLATTEN_DEPTH && self.at(b"|") {
+        let blocklike = if self.depth >= super::FLATTEN_DEPTH && self.at(b"|") {
             // Closure parameters and the body already guard their own recursion.
             let m = self.mark();
             self.closure(true, Boundary::Expression);
             self.finish(m, N::Expression);
             self.expression_tail(m, true, false);
+            false
         } else {
-            self.binary(1, true, Boundary::Expression);
-        }
+            self.binary(1, true, Boundary::Expression)
+        };
         if grouped_let && self.at(b")") && self.tree.errors.len() == previous + 1 {
             let end = self.tree.offset(self.end);
             let error = &mut self.tree.errors[previous];
@@ -36,6 +38,7 @@ impl Parser<'_> {
             }
         }
         self.in_condition = outer;
+        blocklike
     }
 
     // Finish the operand after its body has returned. A postfix can introduce another argument list.
@@ -342,9 +345,11 @@ impl Parser<'_> {
             } else if boundary != Boundary::Expression && blocklike {
                 break;
             } else if self.eat(b"(") {
+                blocklike = false;
                 self.call_arguments(m);
                 self.finish(m, N::Postfix);
             } else if self.eat(b"[") {
+                blocklike = false;
                 let open = self.end - 1;
                 self.expr();
                 if self.at(b",")
@@ -1151,9 +1156,12 @@ impl Parser<'_> {
         } else if self.literal() {
             self.bump();
             N::Literal
-        } else if self.eat(b"(") {
+        } else if self.at(b"(") {
+            let captured = self.captured();
+            self.bump();
             let before = self.tree.errors.len();
-            self.list(")", Self::expr);
+            // A captured block ends a statement or a match arm like a written one.
+            self.list(")", |p| blocklike = p.expr() && captured);
             if self.at(b"::")
                 && !self.rejected_since(before)
                 && self.tree.nodes[m.node as usize..].iter().all(|n| match n.kind {

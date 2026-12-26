@@ -476,7 +476,7 @@ impl TokenBuffer {
                         Fragment::Item => p.items(true),
                         Fragment::Ty => p.ty(),
                         Fragment::Pat => p.pattern(true),
-                        _ => p.expr(),
+                        _ => _ = p.expr(),
                     }
                     p.expect("}");
                 }

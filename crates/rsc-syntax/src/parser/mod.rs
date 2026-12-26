@@ -173,7 +173,7 @@ fn parse_tree(
             p.scope = Scope::Block;
             p.statements();
         }
-        Grammar::Expression | Grammar::Group => p.expr(),
+        Grammar::Expression | Grammar::Group => _ = p.expr(),
         Grammar::Type => p.ty(),
         Grammar::Pattern => p.pattern(true),
     }
@@ -894,15 +894,18 @@ impl<'s> Parser<'s> {
     // Expression captures preserve precedence elsewhere. A field path reads the original names
     // and dots through those boundaries. A written parenthesis still ends the path.
     fn field_boundaries(&mut self) {
-        use stream::{Fragment, Invisible};
-        while !self.eof()
-            && matches!(
-                self.token_origin().and_then(|o| o.invisible),
-                Some((Invisible::MetaVar(Fragment::Expr | Fragment::Expr2021), _))
-            )
-        {
+        while !self.eof() && self.captured() {
             self.bump();
         }
+    }
+
+    // A side of the invisible group of a captured expression.
+    fn captured(&self) -> bool {
+        use stream::{Fragment, Invisible};
+        matches!(
+            self.token_origin().and_then(|o| o.invisible),
+            Some((Invisible::MetaVar(Fragment::Expr | Fragment::Expr2021), _))
+        )
     }
 
     fn abi_literal(&mut self) {
@@ -1231,7 +1234,7 @@ impl<'s> Parser<'s> {
             self.expect(")");
         }
     }
-    fn list(&mut self, end: &'static str, mut element: impl FnMut(&mut Self)) {
+    fn list<T>(&mut self, end: &'static str, mut element: impl FnMut(&mut Self) -> T) {
         while !self.eof() && !self.closing() && !self.at(end.as_bytes()) {
             let before = self.pos;
             element(self);

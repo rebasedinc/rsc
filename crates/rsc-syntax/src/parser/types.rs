@@ -242,9 +242,7 @@ impl Parser<'_> {
                     }
                 } else if p.lifetime() {
                     p.bump();
-                } else if matches!(p.word(), b"{" | b"-" | b"true" | b"false" | b"const")
-                    || matches!(p.current(), Some(Kind::Literal(_)))
-                {
+                } else if p.const_arg_ahead() {
                     let start = p.mark();
                     p.const_arg();
                     if !matches!(p.word(), b">" | b"," | b"") && p.infix().is_some() {
@@ -279,9 +277,7 @@ impl Parser<'_> {
                     if p.eat(b"=") {
                         if matches!(p.word(), b">" | b"type") {
                             p.diagnostic_span(p.end, p.pos, E::Expected("associated type"));
-                        } else if matches!(p.word(), b"{" | b"const" | b"true" | b"false" | b"-")
-                            || matches!(p.current(), Some(Kind::Literal(_)))
-                        {
+                        } else if p.const_arg_ahead() {
                             p.const_arg();
                         } else {
                             p.ty();
@@ -307,6 +303,12 @@ impl Parser<'_> {
         ) || self.word_at(self.significant(first + 1)) == b"{"
     }
 
+    fn const_arg_ahead(&self) -> bool {
+        matches!(self.word(), b"{" | b"-" | b"true" | b"false" | b"const")
+            || matches!(self.current(), Some(Kind::Literal(_)))
+            || self.at(b"(") && self.captured()
+    }
+
     fn const_arg(&mut self) {
         if self.at(b"const") {
             self.unstable("min_generic_const_args");
@@ -328,6 +330,12 @@ impl Parser<'_> {
             return;
         }
         let start = self.mark();
+        if self.captured() && self.eat(b"(") {
+            self.expr();
+            self.expect(")");
+            self.finish(start, N::Aggregate);
+            return;
+        }
         let negative = self.eat(b"-");
         if self.literal() {
             self.bump();

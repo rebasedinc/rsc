@@ -428,6 +428,28 @@ fn captured_negative_impl() {
     ));
 }
 
+/// The pin takes a captured block as a complete statement and arm, and a captured value as a constant argument.
+/// A captured call still needs its semicolon.
+#[test]
+fn captured_expression_places() {
+    for (body, len, complete) in [
+        ("{ g() }", "16", true),
+        ("if v > 0 { g() }", "{ 8 + 8 }", true),
+        ("g()", "16", false),
+        ("{ g }()", "16", false),
+    ] {
+        let source = format!(
+            "macro_rules! m {{ ($body:expr, $len:expr) => {{ fn f(v: u8) -> A<$len> {{
+                $body match v {{ 0 => $body _ => {{}} }} A::<$len>
+            }} }} }} m!({body}, {len});"
+        );
+        let view = expand(&source, Edition::E2024);
+        let error = Error::Syntax(rsc_syntax::ParseError::Expected("semicolon"));
+        let want = (!complete).then_some(&error);
+        assert_eq!(view.gaps().first().map(|g| &g.reason), want, "{body}");
+    }
+}
+
 /// A forwarded expression is opaque. Old fragment rules must not accept newer syntax.
 #[test]
 fn forwarding_and_editions() {
