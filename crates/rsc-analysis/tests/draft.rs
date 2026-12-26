@@ -3,7 +3,7 @@
 
 use rsc_analysis::{
     Source,
-    draft::{Defined, Draft, Drafts, code},
+    draft::{Called, Defined, Draft, Drafts, code},
     outline,
     store::Store,
 };
@@ -117,11 +117,27 @@ fn code_of_functions() {
         let found = outline(text.as_bytes(), &parts);
         assert_eq!(String::from_utf8_lossy(&found), expected, "{text}");
     }
+    let drafts = [
+        ("fn f(s: S) { s.«» } struct S;", Some("fn f(s: S) {} struct S;")),
+        ("fn f() { «ab» }", Some("fn f() {}")),
+        ("fn f(s: S) { let x = s.«» } struct S;", Some("fn f(s: S) {} struct S;")),
+        ("fn f(s: S) { g(s.«» } struct S;", Some("fn f(s: S) {} struct S;")),
+        // The body can hold the next item, or end before its own bracket.
+        ("fn f(s: S) { if s.«» { } struct S;\n", None),
+        ("fn f(s: S) { \"s.«» } struct S;", None),
+        ("impl S { fn f(s: S) { S { a: s.«» b: 1 }; } fn g() {} }", None),
+    ];
+    for (marked, expected) in drafts {
+        let (before, typed, after) = split(marked);
+        let cursor = before.len()..before.len() + typed.len();
+        let draft = Draft::new("lib.rs", &[before, typed, after].concat(), cursor, EDITION).expect("an item");
+        assert_eq!(draft.outline(), expected.map(str::as_bytes), "{marked}");
+    }
 }
 
-/// Contract: the list after a `.` or a `Type::` holds the names that the compiler accepts there, also in a statement that
-/// is not complete. A type that is not known gives no list. Defect: the editor offers a name that does not compile, or it
-/// offers none while a person writes.
+/// Contract: the list after a `.`, a `Type::` or a `Trait::` holds the names that the compiler accepts there, also in a
+/// statement that is not complete. A type that is not known gives no list. Defect: the editor offers a name that does
+/// not compile, or it offers none while a person writes.
 #[test]
 fn names() {
     let cases = [
@@ -132,6 +148,7 @@ fn names() {
         // A condition takes a `bool`.
         ("let s = S::new(1); if s.«» {}", Some("a is_ok= ok=")),
         ("let s = S::new(1); if s.«»", Some("a is_ok= ok=")),
+        ("let s = S::new(1); let t = s.ok || s.«»", Some("a is_ok= ok=")),
         // A `match` without its braces, and an arm without its body.
         ("let s = S::new(1); match s.«»", Some("a is_ok ok")),
         ("match S::new(1) { s if s.«» }", Some("a is_ok= ok=")),
@@ -153,6 +170,9 @@ fn names() {
         // `One` is a value of the type, and `first` gives another type.
         ("let e: E = E::«»;", Some("One= Two= first")),
         ("let s: S = S::«»;", Some("ONE= is_ok new=")),
+        // The items that a trait declares.
+        ("m::Far::«»;", Some("far")),
+        ("<S as m::Far>::«»;", Some("far")),
         // An item in the body stands before the statement.
         ("use m::Far as _; let s = S::new(1); s.«»;", Some("a far is_ok ok")),
         ("use m::Far; let s = S::new(1); s.«»;", Some("a far is_ok ok")),
@@ -222,9 +242,40 @@ fn moved_items() {
     }
 }
 
-/// Contract: the call at the cursor is the innermost one whose parentheses hold it, with the item that its callee names
-/// and the index of the argument at the cursor. Defect: the editor shows the signature of another function, or it marks
-/// another parameter.
+/// Contract: an answer comes from the crate and its own draft alone, also when the code names a constant of the head of
+/// its item. Defect: the types of the saved head, or of the draft before this one, go to other code, or the editor stops.
+#[test]
+fn own_types() {
+    let saved = [ITEMS, "fn f<const N: usize>(s: S) {} fn g(s: S) {}"].concat();
+    let long = "1; ".repeat(99);
+    let before = [
+        ITEMS,
+        "fn f<const N: usize>(s: S) { ",
+        &long,
+        "Of::<Of<Of<u8>>>::«» } fn g(s: S) {}",
+    ]
+    .concat();
+    let cases = [
+        "fn f<const N: usize>(s: S) { N; s.«» } fn g(s: S) {}",
+        "fn f<const N: usize>(s: S) {} fn g(s: S) { s.«» }",
+    ];
+    for case in cases {
+        let (start, _, end) = split(case);
+        let start = [ITEMS, start].concat();
+        let names = ask(&saved, &before, |drafts, draft| {
+            drafts.members(draft, &|_| true, false).expect("the type is known");
+            let cursor = start.len()..start.len();
+            let next = Draft::new("lib.rs", &[&start, end].concat(), cursor, EDITION).expect("an item");
+            drafts.members(&next, &|name| name.contains("ok"), false)
+        });
+        let names: Vec<String> = names.into_iter().flatten().map(|offer| offer.name).collect();
+        assert_eq!(names, ["ok", "is_ok"], "{case}");
+    }
+}
+
+/// Contract: the call at the cursor is the innermost one whose parentheses hold it, with the item that its callee names,
+/// the place of that name, and the index of the argument at the cursor. Defect: the editor shows the signature of another
+/// function, or it marks another parameter.
 #[test]
 fn calls() {
     let cases = [
@@ -249,25 +300,35 @@ fn calls() {
         ),
         ("\"\".rfind(«»)", Some(("core::str::<impl str>::rfind", true, 0))),
         ("own!(takes(1, «»))", Some(("crate::takes", false, 1))),
-        // An argument of several lines hides its call. A closure is no item.
+        // A closure is no item.
+        ("let unknown = |x: u8| x; unknown(«»)", Some(("unknown", false, 0))),
+        ("S::unknown(1, «»)", Some(("unknown", false, 1))),
+        // An argument of several lines hides its call.
         ("Some(|| {\n «»;\n })", None),
-        ("let c = |x: u8| x; c(«»)", None),
+        ("(|x: u8| x)(«»)", None),
         ("«»", None),
     ];
     for (body, expected) in cases {
         let draft = [ITEMS, "fn f() { ", body, " }"].concat();
         let saved = draft.replace(['«', '»'], "");
         let found = ask(&saved, &draft, |drafts, draft| drafts.call(draft));
-        let shown = found.as_ref().map(|c| (c.callee.path.as_str(), c.method, c.active));
+        let path = |c: &Called| {
+            c.callee
+                .as_ref()
+                .map_or_else(|| "unknown".to_owned(), |callee| callee.path.clone())
+        };
+        let shown = found.as_ref().map(|c| (path(c), c.method, c.active));
+        let expected = expected.map(|(path, method, active)| (path.to_owned(), method, active));
         assert_eq!(shown, expected, "{body}");
         let outline = outline(saved.as_bytes(), &code(&parse(saved.as_bytes(), EDITION)));
-        if let Some((file, at)) = found.and_then(|c| c.callee.place) {
-            let name = expected.and_then(|(path, ..)| path.rsplit("::").next());
-            assert_eq!(
-                (file.as_str(), outline[at..].starts_with(name.unwrap_or("?").as_bytes())),
-                ("lib.rs", true),
-                "{body}"
-            );
+        let Some((called, (path, ..))) = found.zip(expected) else {
+            continue;
+        };
+        let name = path.rsplit("::").next();
+        assert_eq!(saved.get(called.name), name, "{body}");
+        if let Some((file, at)) = called.callee.and_then(|callee| callee.place) {
+            assert_eq!(file, "lib.rs", "{body}");
+            assert!(outline[at..].starts_with(name.unwrap_or("?").as_bytes()), "{body}");
         }
     }
 }
@@ -341,6 +402,8 @@ fn types() {
         ("let a: Option«»<S>;", Some("Option S")),
         ("type A = Vec<S>; A«»::new();", Some("Vec S")),
         ("type A«» = Vec<S>;", Some("Vec S")),
+        ("struct P«»<T> { p: Option<T> }", Some("P")),
+        ("enum P«» { One(S) }", Some("P")),
         ("const A«»: Option<S> = None;", Some("Option S")),
         ("fn g«»(a: E) -> Option<S> { None }", Some("Option S")),
         ("fn g<T: m::Far + Clone>(a: &T) { a«»; }", Some("Far Clone")),
@@ -355,6 +418,7 @@ fn types() {
         ("let a = unknown(); a«»;", None),
         ("unknown().get«»();", None),
         ("m«»::other();", None),
+        ("trait P«» {}", None),
     ];
     for (body, expected) in cases {
         let draft = [ITEMS, "fn f() { ", body, " }"].concat();

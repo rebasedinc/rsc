@@ -389,8 +389,9 @@ impl<'a> Body<'_, 'a> {
         self.w.cx.fallback();
         self.w.cx.run(0);
         let file = self.at.file;
-        let types = mem::take(&mut self.w.types).into_iter().map(|(_, id, t)| (id, t));
-        for (id, t) in types.chain(mem::take(&mut self.tys)) {
+        // The head of a changed item is in the file before the change.
+        let types = mem::take(&mut self.w.types).into_iter().filter(|(of, ..)| *of == file);
+        for (id, t) in types.map(|(_, id, t)| (id, t)).chain(mem::take(&mut self.tys)) {
             self.out.ty[file as usize][id as usize] = self.w.cx.settle(t);
         }
         for i in self.closures..self.w.cx.closures.len() {

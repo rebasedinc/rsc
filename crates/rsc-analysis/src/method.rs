@@ -378,8 +378,13 @@ impl World<'_> {
         if holder == s.known("drop") {
             return Vec::new();
         }
-        let usual = |d: &&D| !s.flag(**d, UNSTABLE) && (!method || s.flag(**d, METHOD)) && (list.wanted)(s.text(**d));
-        s.items(holder).iter().filter(usual).map(|d| s.def(*d).name).collect()
+        let offered = s.items(holder).iter().filter(|d| self.offered(**d, list, method));
+        offered.map(|d| s.def(*d).name).collect()
+    }
+
+    fn offered(&self, d: D, list: &Listing<'_>, method: bool) -> bool {
+        let s = &self.cx.s;
+        !s.flag(d, UNSTABLE) && (!method || s.flag(d, METHOD)) && (list.wanted)(s.text(d))
     }
 
     /// The fields and the methods that a name after the `.` of a value can select, when the type of the value is known.
@@ -471,6 +476,20 @@ impl World<'_> {
         Some(out)
     }
 
+    /// The functions and the constants of a trait.
+    pub(crate) fn after_trait(&mut self, of: D, list: &Listing<'_>) -> Vec<Offer> {
+        let mut items = self.cx.s.items(of).to_vec();
+        items.retain(|d| self.offered(*d, list, false));
+        let offers = items.into_iter().map(|d| {
+            let m = self.cx.mark();
+            let (name, ty) = (self.cx.s.text(d).to_owned(), self.gives(d, Vec::new(), None));
+            let offer = self.offer(name, d, ty, 0, None, list);
+            self.cx.undo(m);
+            offer
+        });
+        offers.collect()
+    }
+
     /// The type of the value of an item, or of the value that a call of it returns.
     fn gives(&mut self, item: D, mut args: Vec<T>, this: Option<T>) -> T {
         let def = *self.cx.s.def(item);
@@ -502,6 +521,8 @@ impl World<'_> {
             named: list.name == Some(&name),
             name,
             kind: if d == NO { Kind::Field } else { self.cx.s.kind(d) },
+            method: d != NO && self.cx.s.flag(d, METHOD),
+            of_trait: d != NO && self.cx.s.kind(self.cx.s.def(d).parent) == Kind::Trait,
             path: if d == NO { String::new() } else { self.cx.s.names_to(d) },
             steps,
             import: import.map(|of| self.cx.s.names_to(of)),

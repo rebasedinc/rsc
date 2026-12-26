@@ -49,6 +49,20 @@ pub fn code(tree: &SyntaxTree<'_>) -> Vec<Range<usize>> {
     out
 }
 
+/// Whether each syntax error of a file is in the body of a function. Else the items can have other places, such as behind
+/// a function whose bracket is still open.
+#[must_use]
+pub fn whole(tree: &SyntaxTree<'_>) -> bool {
+    let functions = || {
+        tree.root()
+            .descendants()
+            .filter(|n| n.kind() == N::Item && has(*n, "fn"))
+    };
+    let bodies = || functions().filter_map(|item| Some(child(item, N::Block)?.range()));
+    let mut errors = tree.diagnostics().iter().map(|e| e.range.start);
+    errors.all(|at| bodies().any(|body| body.start < at && at < body.end))
+}
+
 /// One item of a draft, with the place of the cursor.
 #[derive(Clone, Debug)]
 pub struct Draft {
@@ -63,6 +77,8 @@ pub struct Draft {
     places: Vec<(u32, Range<usize>)>,
     /// The outline of the file.
     outline: Vec<u8>,
+    /// [`whole`].
+    whole: bool,
 }
 
 impl Draft {
@@ -122,6 +138,7 @@ impl Draft {
             cursor: row(cursor.start - start),
             places: item.descendants().filter(|n| n.kind() == N::Item).map(head).collect(),
             outline: outline(source.as_bytes(), &code),
+            whole: whole(&tree),
             text: text.get(start..end)?.to_owned(),
         })
     }
@@ -132,10 +149,11 @@ impl Draft {
         self.start + at as usize + moved.0 - moved.1
     }
 
-    /// The file without the code in its functions. The answers are complete when [`Drafts`] has the same one.
+    /// The file without the code in its functions, when it is [`whole`]. The answers are complete when [`Drafts`] has the
+    /// same one.
     #[must_use]
-    pub fn outline(&self) -> &[u8] {
-        &self.outline
+    pub fn outline(&self) -> Option<&[u8]> {
+        self.whole.then_some(&self.outline)
     }
 }
 
@@ -146,6 +164,10 @@ pub struct Offer {
     pub name: String,
     /// The kind of its definition.
     pub kind: Kind,
+    /// Whether it is a function with a `self` parameter.
+    pub method: bool,
+    /// Whether a trait declares it.
+    pub of_trait: bool,
     /// The path of its definition from the root of its crate. A field of a tuple has none.
     pub path: String,
     /// The number of `Deref` steps from the receiver to the type that has it.
@@ -163,15 +185,18 @@ pub struct Offer {
 pub struct Defined {
     /// Its path from the root of its crate.
     pub path: String,
-    /// Its file and the first byte of its name in the outline of that file, for one of the crate itself.
+    /// Its file and the first byte of its name in the outline of that file. A definition of another crate or of a macro
+    /// has none.
     pub place: Option<(String, usize)>,
 }
 
 /// The function, the struct or the variant that a call names.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Called {
-    /// The callee.
-    pub callee: Defined,
+    /// The callee, when its type is known.
+    pub callee: Option<Defined>,
+    /// The bytes of its name in the file.
+    pub name: Range<usize>,
     /// Whether the call gives the receiver before a `.`.
     pub method: bool,
     /// The number of arguments before the one at the cursor.
@@ -260,6 +285,7 @@ impl<'a> Drafts<'a> {
             ask(&mut world, &answers, at)
         });
         world.cx.clear();
+        world.types.clear();
         self.world = Some(world.over(self.source));
         answer
     }
@@ -296,6 +322,9 @@ impl<'a> Drafts<'a> {
                     let call = parent(ast, up).filter(|call| ast.get(*call).kind == A::Call && ast.kid(*call, 0) == up);
                     let before = ast.kids(up).iter().position(|seg| *seg == id)?;
                     let list = list(call.unwrap_or(up));
+                    if let Some(of) = w.prefix_trait(at, up, before) {
+                        return Some(w.after_trait(of, &list));
+                    }
                     let ty = w.prefix_ty(at, up, before);
                     w.after_type(at, ty, &list)
                 }
@@ -306,8 +335,8 @@ impl<'a> Drafts<'a> {
         offers.flatten()
     }
 
-    /// The innermost call whose parentheses hold the cursor. An argument of several lines hides its call. No answer when
-    /// the type of the callee is not known.
+    /// The innermost call whose parentheses hold the cursor. An argument of several lines hides its call. No answer for a
+    /// callee without a name.
     pub fn call(&mut self, draft: &Draft) -> Option<Called> {
         let called = self.read(draft, |w, answers, at| {
             let (ast, cursor) = (w.src.ast(at.file), draft.cursor);
@@ -324,9 +353,14 @@ impl<'a> Drafts<'a> {
                 return None;
             }
             let callee = if method { id } else { ast.kid(id, 0) };
-            let d = answers.callee.get(&pair(at.file, callee))?.0;
+            let name = ast.get(match ast.get(callee).kind {
+                A::MethodCall => ast.kid(id, 1),
+                A::Path => *ast.kids(callee).last()?,
+                _ => return None,
+            });
             Some(Called {
-                callee: w.defined(d),
+                callee: answers.callee.get(&pair(at.file, callee)).map(|c| w.defined(c.0)),
+                name: draft.place(name.a)..draft.place(name.b),
                 method,
                 active: before.saturating_sub(1),
             })
@@ -347,10 +381,10 @@ impl<'a> Drafts<'a> {
     }
 
     /// Each definition in the type of the name before the cursor, the outer one first. A function has the type that it
-    /// returns. No answer when the type is not known.
+    /// returns, and a struct has its own. No answer when the type is not known.
     pub fn types(&mut self, draft: &Draft) -> Option<Vec<Defined>> {
         let types = self.read(draft, |w, answers, at| {
-            let t = w.type_before(at, draft.cursor, answers).filter(|t| *t != NO)?;
+            let t = w.type_before(at, draft.cursor, answers)?;
             let t = w.cx.normal(t);
             let t = w.cx.settle(t);
             let mut found = Vec::new();
@@ -377,12 +411,13 @@ pub(crate) struct Listing<'l> {
 
 impl<'a> World<'a> {
     fn defined(&self, d: D) -> Defined {
-        let file = self
-            .site(d)
+        let (site, at) = (self.site(d), self.cx.s.def(d).place);
+        let file = site
+            .filter(|_| at != NO)
             .and_then(|site| self.src.krate.files().nth(site.file as usize));
         Defined {
             path: self.cx.s.names_to(d),
-            place: file.map(|(path, _)| (path.to_owned(), self.cx.s.def(d).place as usize)),
+            place: file.map(|(path, _)| (path.to_owned(), at as usize)),
         }
     }
 
@@ -415,6 +450,9 @@ impl<'a> World<'a> {
             // `S { x }` has no other expression.
             A::FieldInit => ty[if ast.kid(id, 0) == NONE { id } else { ast.kid(id, 0) } as usize],
             A::FieldDef => self.ty(at, ast.kid(id, 1)),
+            A::StItem if matches!(self.cx.s.kind(at.d), Kind::Struct | Kind::Union | Kind::Enum) => {
+                self.cx.adt_of(at.d)
+            }
             A::StItem => self.cx.s.def(at.d).ty,
             _ => {
                 let up = parent(ast, id)?;
@@ -428,7 +466,7 @@ impl<'a> World<'a> {
                 }
             }
         };
-        let signature = match self.cx.s.t.kind(t) {
+        let signature = match (t != NO).then(|| self.cx.s.t.kind(t))? {
             K::FnDef => self.cx.signature(t)?,
             K::FnPtr if n.kind == A::StItem => t,
             _ => return Some(t),
@@ -480,7 +518,7 @@ impl<'a> World<'a> {
         let n = ast.get(up);
         match n.kind {
             A::Paren => self.wanted(file, up, answers),
-            A::Unary if ast.text(n.a, n.b) == b"!" => Terms::prim(BOOL),
+            A::Unary | A::Binary if matches!(ast.text(n.a, n.b), b"!" | b"&&" | b"||") => Terms::prim(BOOL),
             A::Let | A::StLet => {
                 // The pattern of `let Some(x) = ..` names the type.
                 let pattern = ast.kid(up, 0);

@@ -1359,6 +1359,16 @@ impl<'a> World<'a> {
         if self.infer { self.cx.normal(t) } else { t }
     }
 
+    /// The trait that the first `count` names of a path name, also in `<T as Trait>::name`.
+    pub(crate) fn prefix_trait(&mut self, at: At, id: Id, count: usize) -> Option<D> {
+        let (n, names) = (self.src.ast(at.file).get(id), self.names(at.file, id));
+        let whole = count > 0 && (n.a == NONE || n.b as usize == count);
+        match self.resolve(at, names.get(..count).filter(|_| whole)?, false) {
+            (Res::Def(d), used) if used == count && self.cx.s.kind(d) == Kind::Trait => Some(d),
+            _ => None,
+        }
+    }
+
     /// `t::Item` in a body.
     pub(crate) fn member(&mut self, at: At, t: T, seg: Id, own: bool) -> T {
         let t = self.assoc_ty(at, t, seg, own);
