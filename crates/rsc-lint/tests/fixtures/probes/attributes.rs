@@ -101,7 +101,7 @@ pub fn owners() -> Pair {
     }
 }
 #[cfg_attr(miri, allow(deprecated))]
-#[cfg_attr(windows, allow(deprecated))]
+#[cfg_attr(target_os = "none", allow(deprecated))]
 pub fn conditions() {}
 
 // The version of an item decides which attributes it can use.

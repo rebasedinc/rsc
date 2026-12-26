@@ -95,6 +95,7 @@ An explicit selection fails on missing driver inputs.
 A probe is a small library crate `NAME.rs`. Its record `NAME.EDITION.txt` holds the findings of the driver and of the native check.
 
 1. Add functions to the probe of the topic. For a new probe, add `#![warn(clippy::RULE)]` and an empty record.
+   Use no `cfg` that differs between hosts, such as `windows`. One record serves each host. `target_os = "none"` is false on all of them.
 2. Run `cargo xtask compare-lint --record`. It writes both sides of each record.
 3. Review the changed lines. A space marks a finding of both sides. `-` marks the driver only, and `+` marks a different native edit.
 

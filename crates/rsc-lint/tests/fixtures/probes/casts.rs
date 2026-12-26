@@ -4,9 +4,9 @@
 #![allow(unused, unused_unsafe)]
 use std::ffi::c_int;
 type Small = u8;
-#[cfg(not(windows))]
+#[cfg(not(target_os = "none"))]
 type Gated = u8;
-#[cfg(windows)]
+#[cfg(target_os = "none")]
 type Gated = u16;
 const LIMIT: u64 = 15;
 trait Held<T> { type Out; }
@@ -126,6 +126,6 @@ fn h05() -> usize { i32::max_value() as usize }
 fn h06(x: &i64) -> [usize; 2] { [(-*x) as usize, (*x) as usize] }
 macro_rules! low { ($e:expr) => { $e & 3 } }
 fn h07(x: u64) -> u8 { low!(x) as u8 }
-macro_rules! word { ($($i:item)*) => { $(#[cfg(not(windows))] $i)* } }
+macro_rules! word { ($($i:item)*) => { $(#[cfg(not(target_os = "none"))] $i)* } }
 word! { type Word = u64; }
 fn h08(x: u8) -> Word { x as Word }
