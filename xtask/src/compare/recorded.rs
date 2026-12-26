@@ -44,11 +44,11 @@ pub(super) fn compare(channel: &str, probes: &[Probe], write: bool) -> Result<()
     Ok(())
 }
 
-/// The rules in the `#![warn(..)]` attributes of a probe.
+/// The rules in the `#![warn(..)]` attributes of a probe crate. An attribute of an inner module starts no line.
 pub(super) fn selected(probe: &Probe) -> impl Iterator<Item = &str> {
     probe
         .source
-        .split("#![warn(")
+        .split("\n#![warn(")
         .skip(1)
         .filter_map(|rest| rest.split(")]").next())
         .flat_map(|list| list.split(','))
