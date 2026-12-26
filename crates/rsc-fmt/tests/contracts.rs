@@ -482,6 +482,38 @@ fn empty_impl_measures_the_printed_where_clause() {
     }
 }
 
+/// A body with only an inner attribute is not empty. Its item kept the source, because the layout lost the attribute.
+/// Rustfmt still deletes it.
+#[test]
+fn an_inner_attribute_is_a_body() {
+    let source = b"impl  A { #![allow(a)] }
+impl<T> B for C<T> where T: Copy { #![allow(a)] #![allow(b)] }
+unsafe trait D: Send { #![allow(a)] }
+trait E { //! Text.
+}
+";
+    let expected = b"impl A {
+    #![allow(a)]
+}
+impl<T> B for C<T>
+where
+    T: Copy,
+{
+    #![allow(a)]
+    #![allow(b)]
+}
+unsafe trait D: Send {
+    #![allow(a)]
+}
+trait E {
+    //! Text.
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}
+
 /// The header includes the associated type. A second width check split its arguments after the predicate fit.
 #[test]
 fn empty_impl_keeps_the_fitted_type_arguments() {
@@ -4847,8 +4879,8 @@ pub first: usize}
 "##;
     let expected = br##"struct Fields(
     #[cfg(unix)] // first
-    pub  u32,
-    #[cfg(not(unix))] /* second */ pub(crate)  u64,
+    pub u32,
+    #[cfg(not(unix))] /* second */ pub(crate) u64,
 );
 struct Separate(
     #[cfg(test)]

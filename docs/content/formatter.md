@@ -243,6 +243,7 @@ A comma at the end of a row does not count.
 - A [block receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/wide-block-receiver-default.rs) such as `async { .. }.fuse()` is formatted even when one long line inside it stops rustfmt.
 - A [comment before the semicolon](../../crates/rsc-fmt/tests/fixtures/statement-layout/semicolon-comments-default.rs) stays. Rustfmt deletes it from a type alias, a module declaration and a tuple struct.
 - No row ends with a space. Rustfmt leaves one between `pub(in crate::m)` and a type that moves to the next row, and reports `left behind trailing whitespace`.
+- One space follows the visibility of a tuple field behind an [attribute](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/struct_field_doc_comment.rs). Rustfmt writes `pub  u64`.
 
 Rows that keep their source move as one block with their first row and lose the spaces at their ends.
 Rustfmt moves only the first row.
@@ -393,6 +394,7 @@ The formatter keeps each token of these forms.
 | `async use { x }` | `async { x }` |
 | `b { .. ..c }` | `b { ....c }` |
 | `use um::{::a};` | `use um::::a;` |
+| `impl A { #![allow(a)] }`, also a `trait` | `impl A {}` |
 
 #### A new block that splits an expression
 

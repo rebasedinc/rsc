@@ -941,12 +941,10 @@ impl<'a> Engine<'a> {
         let t = if prefix.is_empty() {
             let s = self.buf.get(t);
             t.skip(s.len() - s.trim_ascii_start().len())
-        } else if self.buf.get(t).starts_with(b"\n") {
-            // rustfmt leaves the space behind a visibility at the row end and reports an internal error.
+        } else {
+            // The type starts with a space or a line end. rustfmt also keeps the space behind a visibility.
             let front = prefix.prefix(self.buf.get(prefix).trim_ascii_end().len());
             self.buf.cat(&[P::T(front), P::T(t)])
-        } else {
-            self.buf.cat(&[P::T(prefix), P::T(t)])
         };
         if rows.is_empty() {
             Some(t)
@@ -1084,7 +1082,7 @@ impl<'a> Engine<'a> {
         };
         let mut rule = self.snuggled(r);
         let comment = self.ast.has_comment(it.open + 1, n.hi);
-        let empty = n.kids.len == 0;
+        let empty = n.kids.len == 0 && !self.ast.has_inner_attr(id);
         let one = it.preds != NONE && self.ast.get(it.preds).kids.len == 1;
         if !comment && empty && one && !multi {
             rule = WhereRule {
@@ -1187,7 +1185,7 @@ impl<'a> Engine<'a> {
         }
         r = self.held_header(id, it.open, indent, r);
         let comment = self.ast.has_comment(it.open + 1, n.hi);
-        let empty = n.kids.len == 0;
+        let empty = n.kids.len == 0 && !self.ast.has_inner_attr(id);
         let multi = self.buf.is_multi(r);
         let sep = if line_comment_last(self.buf.get(r)) || self.buf.last_width(r) + 2 > self.budget(at) {
             P::N(indent)

@@ -20,6 +20,9 @@ The target restores that literal and keeps every other reference byte. [Pinned t
 Both profiles of issue 5738 use a native target. The pinned formatter leaves the bound without its layout and keeps the rows of two enums.
 The target gives both enums the ordinary layout. [Pinned target](expected/crash-on-enum-generics/issue_5738.rs) · [Native target](preserved/crash-on-enum-generics/issue_5738.rs)
 
+Both profiles of `struct_field_doc_comment` use a native target. The pinned formatter writes two spaces behind the visibility of a tuple field with an attribute.
+The target writes one. [Pinned target](expected/struct_field_doc_comment.rs) · [Native target](preserved/struct_field_doc_comment.rs)
+
 ## Comment preservation
 
 Both default styles use the following targets. Each target starts with the original reference.
