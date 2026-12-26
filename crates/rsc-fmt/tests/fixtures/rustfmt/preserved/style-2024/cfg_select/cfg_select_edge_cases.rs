@@ -315,15 +315,19 @@ fn other_cfg_select_cases() {
         inner_block_with_label => { 'a: { .. } }
     }
     cfg_select! {
-        inner_block_with_outer_attr => { #[foo]
-        {
-            ..
-        } },
+        inner_block_with_outer_attr => {
+            #[foo]
+            {
+                ..
+            }
+        },
         // No trailing comma in source
-        inner_block_with_outer_attr => { #[foo]
-        {
-            ..
-        } }
+        inner_block_with_outer_attr => {
+            #[foo]
+            {
+                ..
+            }
+        }
     }
     cfg_select! {
         inner_block_with_inner_attr => {{

@@ -283,6 +283,7 @@ Rustfmt changes `p!(((x)))` to `p!((x))`. A gap that only `stringify!` shows cou
 - A multiline string keeps its indentation. In [issue 2973](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2973.rs), `stringify!` returns 30 bytes before rustfmt and 37 after.
 - A `macro_rules!` body is ordinary Rust, except inside a call of another macro. `{ $name }` keeps its braces unless the matcher declares `$name` as an expression, literal, name, path or block.
 - Code in a branch of the standard `cfg_select!` is ordinary Rust. The braces and commas of the branches stay.
+- An attribute in front of the block of such a branch has its own row, as in a `match`. Rustfmt writes `_ => {#[a]`.
 
 An item with an attribute macro or a derive gets the layout of rustfmt. Such a macro receives the tokens of the item.
 It can therefore see each change in the [tree comparison](#tree-comparison), such as a new last comma. Rustfmt makes the same changes.

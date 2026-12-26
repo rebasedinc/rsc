@@ -561,7 +561,7 @@ impl<'a> Engine<'a> {
         }
         let inner = self.ast.kid(self.ast.kid(id, 0), 0);
         let i = self.ast.get(inner);
-        let block = i.kind == K::Block && i.flags & !UNSAFE == 0;
+        let block = i.kind == K::Block && i.flags & !UNSAFE == 0 && !self.ast.has_outer_attr(inner);
         (block && !self.ast.has_comment(n.lo, i.lo) && !self.ast.has_comment(i.hi, n.hi)).then_some(inner)
     }
 }

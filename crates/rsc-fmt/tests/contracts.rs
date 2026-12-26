@@ -13832,6 +13832,45 @@ fn a_cfg_select_branch_keeps_its_braces_around_one_expression() {
     check_launch_pairs(source, expected);
 }
 
+/// An attribute in front of the only block of a branch has its own row, as in an arm of a `match`. The formatter put it
+/// beside the brace of the branch, and `} }` at the end. An attribute inside the block changes nothing.
+#[test]
+fn an_attribute_in_a_cfg_select_branch_has_its_own_row() {
+    let source = b"fn f() {
+    cfg_select! {
+        unix => {#[expect(a)]
+        {
+            x()
+        }}
+        windows => { #[expect(a)] unsafe { x() } },
+        _ => { { #![expect(a)] x() } }
+    }
+}
+";
+    let expected = b"fn f() {
+    cfg_select! {
+        unix => {
+            #[expect(a)]
+            {
+                x()
+            }
+        }
+        windows => {
+            #[expect(a)]
+            unsafe {
+                x()
+            }
+        },
+        _ => {{
+            #![expect(a)]
+            x()
+        }}
+    }
+}
+";
+    check_launch_pairs(source, expected);
+}
+
 /// Rows that keep their source move with their item. Rustfmt moves them again on each pass over a definition.
 #[test]
 fn kept_rows_in_a_definition_move_once() {
