@@ -640,6 +640,8 @@ impl<'a> Engine<'a> {
                 let s = self.ast.text(self.ast.get(it.ty).hi, hi);
                 let text = s.trim_ascii();
                 if !text.is_empty() {
+                    // An empty where clause stays on the row. rustfmt moves it from its own row to column 0.
+                    let s = if text == b"where" { text } else { s };
                     let first = s.iter().find(|b| **b != b' ');
                     let last = s.iter().rev().find(|b| **b != b' ');
                     let sep = if matches!(first, Some(b'\n' | b'\r')) {

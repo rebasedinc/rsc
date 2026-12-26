@@ -156,10 +156,12 @@ impl<'a> Engine<'a> {
 
     /// `format_function_type`. `lo` is the end of the open parenthesis, `hi` the end of the type.
     fn fn_type(&mut self, ret: Id, params: &[Id], lo: u32, hi: u32, shape: Shape) -> R {
+        // As in rustfmt, the columns of ` -> ` stay free, also when no type follows.
+        let room = shape.offset_left(4)?;
         let out = if ret == NONE {
             Text::EMPTY
         } else {
-            let t = self.ty(ret, shape.offset_left(4)?)?;
+            let t = self.ty(ret, room)?;
             self.buf.cat(&[P::S(" -> "), P::T(t)])
         };
         let indent = Indent::new(shape.indent.block).deeper(self.cfg.tab);

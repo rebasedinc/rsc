@@ -16,6 +16,12 @@ trait Api {
 }
 type FnType =
     Box<dyn Fn(Range<Anchor>, bool, Pixels, &Entity<Editor>, &mut Window, &mut App) -> AnyElement>;
+pub type PFN_vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR =
+    unsafe extern "system" fn(
+        physical_device: PhysicalDevice,
+        p_performance_query_create_info: *const QueryPoolPerformanceCreateInfoKHR<'_>,
+        p_num_passes: *mut u32,
+    );
 type LoadStoreAllSizes = wasmtime::component::__internal::Vec<(
     wasmtime::component::__internal::String,
     u8,

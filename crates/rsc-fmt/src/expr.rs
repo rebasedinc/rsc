@@ -101,8 +101,8 @@ impl<'a> Engine<'a> {
     pub(crate) fn expr_stmt(&mut self, id: Id, shape: Shape) -> R {
         match self.kind(id) {
             K::Ret | K::Break | K::Continue => {
-                // The column of a semicolon stays free, also when there is none.
-                let semi = usize::from(self.cfg.options.trailing_semicolon);
+                // The column of a semicolon stays free, also when there is none. A macro definition gets no semicolon.
+                let semi = usize::from(self.cfg.options.trailing_semicolon && !self.definition);
                 let shape = shape.sub_width(semi)?;
                 let slack = core::mem::replace(&mut self.slack, 0);
                 let t = self.expr(id, shape);

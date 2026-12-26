@@ -4,6 +4,7 @@ trait Api {
  fn nested(&mut self)->impl ::core::future::Future<Output=Result<Option<wasmtime::component::__internal::String>,Error>>+Send;
 }
 type FnType=Box<dyn Fn(Range<Anchor>,bool,Pixels,&Entity<Editor>,&mut Window,&mut App)->AnyElement>;
+pub type PFN_vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR=unsafe extern "system" fn(physical_device:PhysicalDevice,p_performance_query_create_info:*const QueryPoolPerformanceCreateInfoKHR<'_>,p_num_passes:*mut u32);
 type LoadStoreAllSizes=wasmtime::component::__internal::Vec<(wasmtime::component::__internal::String,u8,i8,u16,i16,u32,i32,u64,i64,bool,char)>;
 type MyVersionOfTheCustomMap=std::collections::HashMap<String, custom::SpecializedName, std::hash::BuildHasherDefault<u16>>;
 fn typed(v: Outer<First,Second<Left,Right>, long_namespaced_type::LongIdentifierHere>){}

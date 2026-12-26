@@ -244,6 +244,7 @@ A comma at the end of a row does not count.
 - A [comment before the semicolon](../../crates/rsc-fmt/tests/fixtures/statement-layout/semicolon-comments-default.rs) stays. Rustfmt deletes it from a type alias, a module declaration and a tuple struct.
 - No row ends with a space. Rustfmt leaves one between `pub(in crate::m)` and a type that moves to the next row, and reports `left behind trailing whitespace`.
 - One space follows the visibility of a tuple field behind an [attribute](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/struct_field_doc_comment.rs). Rustfmt writes `pub  u64`.
+- The `{` of a function stays at its indent. Rustfmt writes it at column 0 behind a where clause with a long row, and moves an empty `where` from its own row to column 0.
 
 Rows that keep their source move as one block with their first row and lose the spaces at their ends.
 Rustfmt moves only the first row.

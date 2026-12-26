@@ -28,8 +28,10 @@ pub(crate) fn rows(orig: &[u8], ends_row: bool, shape: Shape, cfg: Cfg) -> Vec<u
         let filled = fill(group, 0, ends_row, shape, cfg, &mut out);
         if let Some(filled) = filled {
             end = filled;
-        } else if let Some(t) = (block && bare).then(|| keep_layout(group, indent, cfg)).flatten() {
-            out.extend_from_slice(&t);
+        } else if block && bare {
+            // Documentation has no row to measure. A macro can read each byte of it.
+            let kept = keep_layout(group, indent, cfg);
+            out.extend_from_slice(kept.as_deref().unwrap_or_else(|| group.trim_ascii_end()));
         } else {
             light_rows(group, indent, !block, cfg, &mut out);
         }

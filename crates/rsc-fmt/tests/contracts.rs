@@ -12668,6 +12668,63 @@ macro_rules! uuid_handle {
     check(matcher, matcher, Edition::E2024, StyleEdition::E2024);
 }
 
+/// A `return` in a macro definition gets no semicolon, so it can fill the row of 100 columns, as in rustfmt.
+/// Before, the formatter kept one column free and split this body.
+#[test]
+fn a_return_in_a_definition_fills_the_row() {
+    let source = b"macro_rules! bail {
+    ($context:expr, $kind:expr, source: $source:expr $(,)?) => {
+        return ::core::result::Result::Err($crate::Error::new($context, $kind).with_source($source))
+    };
+}
+";
+    check_launch_pairs(source, source);
+}
+
+/// Block documentation in a trait keeps its rows, as in rustfmt. Before, the formatter wrote spaces on the blank row
+/// and moved the end of the comment, so it changed the text of the documentation.
+#[test]
+fn block_documentation_in_a_trait_keeps_its_rows() {
+    let source = b"pub trait OpenOptionsExt {
+    /*!
+    Set mode bits for new inode creation.
+
+    This is masked out by umask as well.
+    */
+    fn mode(&mut self, mode: mode_t) -> &mut Self;
+}
+";
+    check_launch_pairs(source, source);
+}
+
+/// An empty where clause behind a return type stays on the row, as in the pinned target of rustfmt. Rustfmt moves it
+/// from its own row to column 0. Before, the formatter did the same and gave the brace one more row.
+#[test]
+fn an_empty_where_clause_stays_on_the_row() {
+    let source = b"impl K {
+    fn a() -> u8
+    where
+    {
+        1
+    }
+}
+trait T {
+    fn a() -> u8
+    where;
+}
+";
+    let expected = b"impl K {
+    fn a() -> u8 where {
+        1
+    }
+}
+trait T {
+    fn a() -> u8 where;
+}
+";
+    check_launch_pairs(source, expected);
+}
+
 /// A trailing comma in an attribute list stays, but it does not count toward the 70-column width of the list
 /// (`attr_fn_like_width`; `definitive_tactic` measures the horizontal list without its trailing separator). Before,
 /// `all(..,)` with 70 columns of arguments took a row for each argument. The list of 71 columns is the control. The
