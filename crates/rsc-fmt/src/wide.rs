@@ -83,9 +83,8 @@ pub(crate) fn shift(out: &mut Vec<u8>, row: &[u8], own: &[u8], to: Indent, cfg: 
 fn ends(real: &[u8]) -> (u8, [u8; 2], usize) {
     let plain = |b: u8| if matches!(b, b'"' | b'\'') { b'_' } else { b };
     let (first, last) = (plain(real[0]), real[real.len() - 1]);
-    let quotes = (0..real.len())
-        .filter(|i| real[*i] == b'"' && (*i == 0 || real[i - 1] != b'\\'))
-        .count();
+    let is_escaped = |i: usize| real[..i].iter().rev().take_while(|b| **b == b'\\').count() % 2 == 1;
+    let quotes = (0..real.len()).filter(|i| real[*i] == b'"' && !is_escaped(*i)).count();
     match (quotes % 2 == 1, real.ends_with(b"\"#")) {
         (odd, true) => (if odd { first } else { b'"' }, *b"\"#", 2),
         (true, false) if last != b'"' => (first, [b'"', last], 2),

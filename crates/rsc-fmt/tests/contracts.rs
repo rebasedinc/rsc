@@ -9391,6 +9391,23 @@ fn row_widths_follow_max_width_and_heuristics() {
     check_options(flat, vertical, width(80, Heuristics::Default));
 }
 
+/// An array without room behind its name goes to the next row if it fits there: with `Max` up to the last column, and also
+/// with comments between its items. Catches an array that always stays behind the name when it needs several rows there.
+/// The expected text is that of rustfmt.
+#[test]
+fn an_array_that_fits_on_the_next_row_goes_there() {
+    check_options(
+        b"fn f() {\n    let times = [\n        Timespec64::new(5_000_000_000, 100_000_000),\n        Timespec64::new(30_000_000_001, 200_000_000),\n    ];\n}\n",
+        b"fn f() {\n    let times =\n        [Timespec64::new(5_000_000_000, 100_000_000), Timespec64::new(30_000_000_001, 200_000_000)];\n}\n",
+        width(100, Heuristics::Max),
+    );
+    check_options(
+        b"fn f() {\n    let the_modes_of_a_terminal_that_a_program_can_change: [Mode; 2] = [0x2f0 /* old */,\n        0x3f0 /* new */];\n}\n",
+        b"fn f() {\n    let the_modes_of_a_terminal_that_a_program_can_change: [Mode; 2] =\n        [0x2f0 /* old */, 0x3f0 /* new */];\n}\n",
+        width(100, Heuristics::Default),
+    );
+}
+
 /// At 120 columns the record width is 22: the fields of a rest pattern share one row inside the braces.
 /// The targets come from pinned rustfmt. A record width fixed at 18 columns writes one field per row.
 #[test]

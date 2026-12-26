@@ -381,13 +381,14 @@ impl<'a> Engine<'a> {
     fn has_comments(&self, lo: u32, hi: u32, text: &[u8]) -> bool {
         let first = self.ast.comments.partition_point(|c| c.0 < lo);
         let comments = self.ast.comments[first..].iter().take_while(|c| c.0 < hi);
-        let mut source = comments.map(|c| letters(self.ast.text(c.0, c.1)));
-        let mut found = comments_in(text, self.ast.quoted_marks).map(|new| letters(&text[new]));
+        let mut source = comments.map(|c| self.ast.text(c.0, c.1));
+        let mut found = comments_in(text, self.ast.quoted_marks).map(|new| &text[new]);
         // A comment with new rows can be more than one comment.
         if self.cfg.options.wrap_comments || self.cfg.options.normalize_comments {
-            return source.flatten().eq(found.flatten());
+            return source.flat_map(letters).eq(found.flat_map(letters));
         }
-        source.all(|old| found.next().is_some_and(|new| old.eq(new))) && found.next().is_none()
+        let is_same = |old: &[u8], new: &[u8]| old == new || letters(old).eq(letters(new));
+        source.all(|old| found.next().is_some_and(|new| is_same(old, new))) && found.next().is_none()
     }
 }
 
