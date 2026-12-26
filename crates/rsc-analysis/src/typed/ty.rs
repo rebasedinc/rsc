@@ -322,6 +322,8 @@ pub(crate) enum Print<'p> {
     Names,
     /// Each type by its path, with the names of the types of the standard library.
     Paths(&'p Map<D, &'static str>),
+    /// Each type by its name, for an editor. A function pointer has no ABI.
+    Editor,
 }
 
 /// The text of a type as rustc prints it in a diagnostic, or none for a part that has no known text here.
@@ -365,12 +367,32 @@ pub(crate) fn text(w: &mut World<'_>, t: T, by: Print<'_>) -> Option<String> {
             let args = texts(w, &args, by)?;
             name + &listed(w, d, args)?
         }
+        K::FnPtr if matches!(by, Print::Editor) => {
+            let parts = texts(w, &args, by)?;
+            one_of("fn", "unsafe fn") + &called(&parts[1..], &parts[0])
+        }
+        K::Dyn if matches!(by, Print::Editor) => "dyn ".to_owned() + &bounds(w, (&args, true), by)?,
+        K::Alias if matches!(by, Print::Editor) && w.cx.s.kind(d) == Kind::Opaque => {
+            let list = w.cx.s.list(w.cx.s.def(d).bounds).to_vec();
+            let list: Vec<T> = list.into_iter().map(|c| w.cx.s.t.subst(c, t)).collect();
+            "impl ".to_owned() + &bounds(w, (&list, false), by)?
+        }
         _ => return None,
     })
 }
 
 fn texts(w: &mut World<'_>, all: &[T], by: Print<'_>) -> Option<Vec<String>> {
     all.iter().map(|t| text(w, *t, by)).collect()
+}
+
+/// The inputs and the output of a function.
+fn called(inputs: &[String], output: &str) -> String {
+    let output = if output == "()" {
+        String::new()
+    } else {
+        format!(" -> {output}")
+    };
+    format!("({}){output}", inputs.join(", "))
 }
 
 /// The arguments of a path. rustc prints each lifetime, so more than two of them are not known.
@@ -385,6 +407,42 @@ fn listed(w: &World<'_>, d: D, args: Vec<String>) -> Option<String> {
             format!("<{}>", parts.join(", "))
         }
     })
+}
+
+/// The bounds of a type. A trait has the values of its own associated types. The auto traits of a `dyn` come last, in the
+/// order of their names.
+fn bounds(w: &mut World<'_>, (clauses, dynamic): (&[T], bool), by: Print<'_>) -> Option<String> {
+    let (k, mut out) = (w.cx.k, Vec::new());
+    let values: Vec<(D, T)> = (clauses.iter())
+        .filter(|c| w.cx.s.t.kind(**c) == K::Gives)
+        .map(|c| (w.cx.s.t.def(*c), w.cx.s.t.arg(*c, 0)))
+        .collect();
+    for &c in clauses {
+        let (of, args) = (w.cx.s.t.def(c), w.cx.s.t.args(c).to_vec());
+        if w.cx.s.t.kind(c) != K::Is || of == k.sized {
+            continue;
+        }
+        let name = w.cx.s.text(of).to_owned();
+        if [k.fn_, k.fn_mut, k.fn_once].contains(&of) {
+            let output = values.iter().find(|(d, _)| *d == k.fn_output)?.1;
+            let inputs = w.cx.s.t.args(*args.get(1)?).to_vec();
+            out.push((false, name + &called(&texts(w, &inputs, by)?, &text(w, output, by)?)));
+            continue;
+        }
+        let mut parts = texts(w, &args[1..], by)?;
+        for &(d, value) in &values {
+            if w.cx.s.def(d).parent == of {
+                let value = text(w, value, by)?;
+                parts.push(format!("{} = {value}", w.cx.s.text(d)));
+            }
+        }
+        out.push((w.cx.s.flag(of, AUTO), name + &listed(w, of, parts)?));
+    }
+    if dynamic {
+        out.sort();
+    }
+    let out: Vec<String> = out.into_iter().map(|(_, text)| text).collect();
+    (!out.is_empty()).then(|| out.join(" + "))
 }
 
 /// The arguments of a struct, an enum or a union without the last ones that have their default value.

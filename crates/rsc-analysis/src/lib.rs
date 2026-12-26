@@ -4,6 +4,7 @@
 
 mod body;
 mod coerce;
+pub mod draft;
 mod locals;
 mod lower;
 mod method;

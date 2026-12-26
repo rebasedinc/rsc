@@ -18,6 +18,8 @@ enum Input {
     Format(usize),
     /// An expression, then a pattern with an optional guard.
     Matches,
+    /// Expressions between other tokens.
+    Any,
 }
 
 impl Input {
@@ -47,6 +49,14 @@ impl Input {
             p.eat(",");
             return Some(());
         }
+        if let Self::Any = self {
+            while !p.at_end() {
+                if !p.read(Fragment::Expr) {
+                    p.bump();
+                }
+            }
+            return Some(());
+        }
         for index in 0.. {
             match (self, p.peek()) {
                 (_, None) => break,
@@ -73,10 +83,17 @@ impl SyntaxTree<'_> {
     /// A group with other input stays opaque, and so does each group where `standard` denies the name of the macro.
     /// A result of this function stays the same.
     #[must_use]
-    pub fn open(mut self, standard: impl Fn(&[u8]) -> bool) -> Self {
+    pub fn open(self, standard: impl Fn(&[u8]) -> bool) -> Self {
+        self.open_at(usize::MAX, standard)
+    }
+
+    /// The same, where the group of any macro at `cursor` also holds each expression in it. A person still writes this
+    /// group, so its other tokens can be anything.
+    #[must_use]
+    pub fn open_at(mut self, cursor: usize, standard: impl Fn(&[u8]) -> bool) -> Self {
         if !self.opened {
             let mut nodes = Vec::with_capacity(self.tables.nodes.len());
-            graft(self.root(), 0, &standard, DEPTH, &mut nodes);
+            graft(self.root(), 0, (cursor, &standard), DEPTH, &mut nodes);
             nodes.shrink_to_fit();
             self.tables.nodes = Table::new(nodes, false);
             self.opened = true;
@@ -85,8 +102,11 @@ impl SyntaxTree<'_> {
     }
 }
 
-/// The group of a call of a standard macro, with its input.
-fn group<'a>(call: SyntaxNode<'a>, standard: &dyn Fn(&[u8]) -> bool) -> Option<(SyntaxNode<'a>, Input)> {
+/// Whether a name is that of a standard macro.
+type Standard<'s> = &'s dyn Fn(&[u8]) -> bool;
+
+/// The group of a call of a macro, with the input of a standard one.
+fn group<'a>(call: SyntaxNode<'a>, standard: Standard<'_>) -> Option<(SyntaxNode<'a>, Option<Input>)> {
     if call.kind() != N::Expression {
         return None;
     }
@@ -96,7 +116,7 @@ fn group<'a>(call: SyntaxNode<'a>, standard: &dyn Fn(&[u8]) -> bool) -> Option<(
     let path = path.strip_prefix(b"::").unwrap_or(path);
     let name = crates.iter().find_map(|c| path.strip_prefix(*c)).unwrap_or(path);
     let group = parts.next().filter(|g| g.kind() == N::TokenTree)?;
-    Some((group, Input::of(name).filter(|_| standard(name))?))
+    Some((group, Input::of(name).filter(|_| standard(name))))
 }
 
 /// The parts of a group in a tree with the offsets of the file. `None` when the group has other input.
@@ -116,7 +136,7 @@ fn parts(group: SyntaxNode<'_>, input: Input) -> Option<SyntaxTree<'_>> {
 }
 
 /// Copy the nodes from `root` on. Its tree starts at token `base` of the file.
-fn graft(root: SyntaxNode<'_>, base: u32, standard: &dyn Fn(&[u8]) -> bool, depth: usize, nodes: &mut Vec<Record>) {
+fn graft(root: SyntaxNode<'_>, base: u32, by: (usize, Standard<'_>), depth: usize, nodes: &mut Vec<Record>) {
     let end = root.record().edge;
     // Each copy whose last descendant did not come yet, with the end of its original.
     let mut waiting: Vec<(usize, u32)> = Vec::new();
@@ -141,14 +161,15 @@ fn graft(root: SyntaxNode<'_>, base: u32, standard: &dyn Fn(&[u8]) -> bool, dept
         if depth == 0 {
             continue;
         }
-        if let Some((group, input)) = next.take_if(|(g, _): &mut (SyntaxNode<'_>, Input)| g.id == node.id)
-            && let Some(tree) = parts(group, input)
-        {
-            for part in tree.root().child_nodes() {
-                graft(part, base + record.first + 1, standard, depth - 1, nodes);
+        if let Some((group, input)) = next.take_if(|(g, _): &mut (SyntaxNode<'_>, Option<Input>)| g.id == node.id) {
+            let any = group.range().contains(&by.0).then_some(Input::Any);
+            if let Some(tree) = [input, any].into_iter().flatten().find_map(|input| parts(group, input)) {
+                for part in tree.root().child_nodes() {
+                    graft(part, base + record.first + 1, by, depth - 1, nodes);
+                }
+                id = record.edge;
             }
-            id = record.edge;
         }
-        next = group(node, standard).or(next);
+        next = group(node, by.1).or(next);
     }
 }

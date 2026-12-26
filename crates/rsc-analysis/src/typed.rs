@@ -20,7 +20,7 @@ mod consts;
 mod drops;
 mod places;
 pub(crate) mod syntax;
-mod ty;
+pub(crate) mod ty;
 
 pub use consts::{Value, unescape};
 pub use drops::Size;
@@ -105,7 +105,7 @@ impl<'a> Types<'a> {
             }
         };
         let mut nodes = Map::default();
-        for (file, ast) in (0..).zip(&source.files) {
+        for (file, ast) in (0..).zip(&*source.files) {
             for (id, n) in (0..).zip(&ast.nodes) {
                 let ty = answers.ty[file as usize][id as usize];
                 if ty == NO {

@@ -756,6 +756,11 @@ impl<'a> Body<'_, 'a> {
                 frame.and_then(|f| f.merge).map_or(Terms::UNIT, Merge::done)
             }
             N::Match => self.matching(kids, want),
+            // An arm of this `match` has no body.
+            N::Raw if !kids.is_empty() => {
+                self.matching(kids, Want::Any);
+                Terms::ERROR
+            }
             N::Block => self.block(id, want),
             N::TryAs => {
                 let to = self.w.ty(self.at, kids[0]);
@@ -2142,7 +2147,10 @@ impl<'a> Body<'_, 'a> {
         };
         let args: &[Id] = if n.flags & a::PARSED != 0 { ast.kids(id) } else { &[] };
         match (name, args) {
-            _ if self.macros.contains(&name) => self.unknown_macro(id),
+            _ if self.macros.contains(&name) => {
+                self.given(args);
+                self.unknown_macro(id)
+            }
             ("println" | "print" | "eprintln" | "eprint", _) => self.format(args, Terms::UNIT),
             ("panic" | "unreachable" | "todo" | "unimplemented", _) => self.format(args, Terms::prim(NEVER)),
             ("format" | "format_args", _) => {
@@ -2194,7 +2202,10 @@ impl<'a> Body<'_, 'a> {
                 self.locals.truncate(base);
                 Terms::prim(BOOL)
             }
-            ("cfg" | "matches", _) => Terms::prim(BOOL),
+            ("cfg" | "matches", _) => {
+                self.given(args);
+                Terms::prim(BOOL)
+            }
             ("concat" | "stringify" | "env" | "include_str" | "file" | "module_path", _) => {
                 self.reference(false, Terms::prim(STR))
             }
@@ -2214,7 +2225,19 @@ impl<'a> Body<'_, 'a> {
                 }
                 self.make(K::Ptr, &[mutable.into()], &[t])
             }
-            _ => self.unknown_macro(id),
+            _ => {
+                self.given(args);
+                self.unknown_macro(id)
+            }
+        }
+    }
+
+    /// Check the arguments of a macro with an unknown input. Only a draft needs their types.
+    fn given(&mut self, args: &[Id]) {
+        if self.at.file as usize == self.w.src.files.len() {
+            for x in args {
+                self.check(*x, Want::Any);
+            }
         }
     }
 

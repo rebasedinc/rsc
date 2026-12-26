@@ -4,7 +4,12 @@ use std::rc::Rc;
 
 use rsc_syntax::Edition;
 
-use crate::{lower::*, solve::*, store::*};
+use crate::{
+    draft::{Listing, Offer},
+    lower::*,
+    solve::*,
+    store::*,
+};
 
 /// What gives the arguments of the holder of an item.
 #[derive(Clone, Copy, Debug)]
@@ -311,4 +316,204 @@ impl World<'_> {
             .iter()
             .any(|(item, _)| self.cx.s.flag(self.cx.s.krate(*item).0, OPEN))
     }
+
+    // The names of an editor.
+
+    /// The definitions that hold methods and other items.
+    pub(crate) fn holders(&self) -> Holders {
+        let (s, mut out) = (&self.cx.s, Holders::default());
+        for d in 0..s.count() {
+            let def = s.def(d);
+            match def.kind {
+                Kind::Impl if def.of == NO && def.ty != NO => out.inherent.entry(s.key(def.ty)).or_default().push(d),
+                Kind::Trait => out.traits.push(d),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Whether a trait can have an impl for one of these types.
+    fn applies(&mut self, of: D, types: &[T]) -> bool {
+        types.iter().any(|&this| {
+            let ans = self.cx.probe(|cx| {
+                let args = cx.fresh(of);
+                let own = cx.s.t.arg(args, 0);
+                let list = cx.s.t.args(args).to_vec();
+                let goal = cx.is(of, &list);
+                cx.goal(goal);
+                cx.unify(own, this)
+            });
+            ans != Ans::No
+        })
+    }
+
+    /// The names of the items that these types can have: those of the inherent impls, the bounds and `traits`.
+    fn names_of(&mut self, types: &[T], traits: &[D], list: &Listing<'_>, method: bool) -> Vec<S> {
+        let mut holders: Vec<D> = Vec::new();
+        for &t in types {
+            holders.extend(list.names.inherent.get(&self.cx.s.key(t)).into_iter().flatten());
+            match self.cx.s.t.kind(t) {
+                K::Param | K::Dyn => {
+                    let bounds = self.cx.bounds_of(t);
+                    let traits = bounds.iter().filter(|c| self.cx.s.t.kind(**c) == K::Is);
+                    holders.extend(traits.map(|c| self.cx.s.t.def(*c)));
+                }
+                K::Adt if !method && self.cx.s.kind(self.cx.s.t.def(t)) == Kind::Enum => {
+                    holders.push(self.cx.s.t.def(t));
+                }
+                _ => {}
+            }
+        }
+        holders.extend(traits.iter().copied().filter(|of| self.applies(*of, types)));
+        let mut out: Vec<S> = holders.iter().flat_map(|d| self.items_of(*d, list, method)).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The names of the items of a definition that the list takes. No code can call `Drop::drop`.
+    fn items_of(&self, holder: D, list: &Listing<'_>, method: bool) -> Vec<S> {
+        let s = &self.cx.s;
+        if holder == s.known("drop") {
+            return Vec::new();
+        }
+        let usual = |d: &&D| !s.flag(**d, UNSTABLE) && (!method || s.flag(**d, METHOD)) && (list.wanted)(s.text(**d));
+        s.items(holder).iter().filter(usual).map(|d| s.def(*d).name).collect()
+    }
+
+    /// The fields and the methods that a name after the `.` of a value can select, when the type of the value is known.
+    pub(crate) fn after_dot(&mut self, at: At, recv: T, list: &Listing<'_>) -> Option<Vec<Offer>> {
+        if recv == NO || self.is_unknown(recv) {
+            return None;
+        }
+        let mut out: Vec<Offer> = Vec::new();
+        let (mut step, mut count) = (Some(recv), 0);
+        while let Some(t) = step.filter(|_| count < 32) {
+            let t = self.cx.resolved(t);
+            let fields: Vec<(String, D, T)> = match self.cx.s.t.kind(t) {
+                K::Tuple => {
+                    let parts = self.cx.s.t.args(t).iter().enumerate();
+                    parts.map(|(i, t)| (i.to_string(), NO, *t)).collect()
+                }
+                K::Adt if self.cx.s.kind(self.cx.s.t.def(t)) != Kind::Enum => {
+                    let mut fields = self.cx.s.items(self.cx.s.t.def(t)).to_vec();
+                    fields.retain(|f| self.sees(at, *f));
+                    let typed = |f: D| (self.cx.s.text(f).to_owned(), f, self.field_ty(t, f));
+                    fields.into_iter().map(typed).collect()
+                }
+                _ => Vec::new(),
+            };
+            for (name, d, ty) in fields {
+                if (list.wanted)(&name) && !out.iter().any(|o| o.name == name) {
+                    out.push(self.offer(name, d, ty, count, None, list));
+                }
+            }
+            (step, count) = (self.cx.deref(t, false), count + 1);
+        }
+        let (steps, traits) = (self.steps(recv), self.in_scope(at).0);
+        let borrowed = |w: &mut Self, t| [t, w.cx.s.t.reference(false, t), w.cx.s.t.reference(true, t)];
+        let types: Vec<T> = steps.iter().flat_map(|(t, _)| borrowed(self, *t)).collect();
+        let near = self.names_of(&types, &traits, list, true);
+        for &name in &near {
+            out.extend(self.offer_method(at, &steps, name, &traits, None, list));
+        }
+        for &of in list.names.traits.iter().filter(|_| list.far) {
+            let mut far = self.items_of(of, list, true);
+            far.retain(|name| near.binary_search(name).is_err());
+            if !far.is_empty() && traits.binary_search(&of).is_err() && self.sees(at, of) && self.applies(of, &types) {
+                for name in far {
+                    out.extend(self.offer_method(at, &steps, name, &[of], Some(of), list));
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn offer_method(
+        &mut self,
+        at: At,
+        steps: &[(T, bool)],
+        name: S,
+        traits: &[D],
+        import: Option<D>,
+        list: &Listing<'_>,
+    ) -> Option<Offer> {
+        let m = self.cx.mark();
+        let offer = self.method_of(at, steps, name, traits).map(|pick| {
+            let ty = self.gives(pick.item, pick.args, Some(pick.this));
+            let name = self.cx.s.names.text(name).to_owned();
+            self.offer(name, pick.item, ty, pick.steps.len() - 1, import, list)
+        });
+        self.cx.undo(m);
+        offer
+    }
+
+    /// The items that a name after the `::` of a type can select.
+    pub(crate) fn after_type(&mut self, at: At, t: T, list: &Listing<'_>) -> Option<Vec<Offer>> {
+        let t = self.cx.normal(t);
+        if self.is_unknown(t) {
+            return None;
+        }
+        let (mut out, traits) = (Vec::new(), self.in_scope(at).0);
+        for name in self.names_of(&[t], &traits, list, false) {
+            let m = self.cx.mark();
+            if let Some((item, args)) = self.associated(at, t, name, &traits) {
+                let ty = match self.cx.s.kind(item) {
+                    Kind::Variant => t,
+                    _ => self.gives(item, args, None),
+                };
+                let name = self.cx.s.names.text(name).to_owned();
+                out.push(self.offer(name, item, ty, 0, None, list));
+            }
+            self.cx.undo(m);
+        }
+        Some(out)
+    }
+
+    /// The type of the value of an item, or of the value that a call of it returns.
+    fn gives(&mut self, item: D, mut args: Vec<T>, this: Option<T>) -> T {
+        let def = *self.cx.s.def(item);
+        if def.ty == NO {
+            return Terms::ERROR;
+        }
+        while args.len() < self.cx.s.arity(item) {
+            args.push(self.cx.var());
+        }
+        let args = self.tuple(&args);
+        let ty = self.cx.s.t.subst(def.ty, args);
+        let ty = self.cx.normal(ty);
+        if def.kind != Kind::Fn {
+            return ty;
+        }
+        if let Some(this) = this {
+            self.cx.unify(self.cx.s.t.arg(ty, 1), this);
+        }
+        self.cx.s.t.arg(ty, 0)
+    }
+
+    /// A name with the type of its value or of the value that it returns.
+    fn offer(&mut self, name: String, d: D, ty: T, steps: usize, import: Option<D>, list: &Listing<'_>) -> Offer {
+        let m = self.cx.mark();
+        let known = !self.is_unknown(list.want) && !self.is_unknown(ty);
+        let fits = known && self.cx.attempt(|cx| cx.fits(ty, list.want));
+        self.cx.undo(m);
+        Offer {
+            named: list.name == Some(&name),
+            name,
+            kind: if d == NO { Kind::Field } else { self.cx.s.kind(d) },
+            path: if d == NO { String::new() } else { self.cx.s.names_to(d) },
+            steps,
+            import: import.map(|of| self.cx.s.names_to(of)),
+            fits,
+        }
+    }
+}
+
+/// The definitions of a store that hold items by name.
+#[derive(Debug, Default)]
+pub(crate) struct Holders {
+    /// The inherent impls by the key of the self type.
+    inherent: Map<u32, Vec<D>>,
+    traits: Vec<D>,
 }

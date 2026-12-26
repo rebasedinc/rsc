@@ -262,7 +262,8 @@ pub enum K {
     /// `[expression]`.
     ConstArg,
 
-    /// A construct without a rule. It keeps its source.
+    /// A construct without a rule. It keeps its source. A `match` up to an arm without a body also keeps the children of a
+    /// [`K::Match`].
     Raw,
     /// An expression or a type inside 256 others. Only the tree of [`Ast::partial`] has one.
     Deep,
@@ -1560,11 +1561,13 @@ impl<'a> Ast<'a> {
         self.match_arms(n, els, i, subject, 0)
     }
 
-    /// The braces of a `match` at `i`.
+    /// The braces of a `match` at `i`. A person can write its head first.
     fn match_arms(&mut self, n: N<'_>, els: &[El<'_>], mut i: usize, subject: Id, flags: u16) -> Id {
         let (lo, hi) = n.span();
-        let Some(El::T(Kind::Punct(b'{'), brace, _)) = els.get(i) else {
-            return self.raw(n);
+        let brace = match els.get(i) {
+            Some(El::T(Kind::Punct(b'{'), brace, _)) => *brace,
+            Some(El::N(e)) if e.kind() == NodeKind::Error => hi,
+            _ => return self.raw(n),
         };
         i += 1;
         let mut inner = Vec::new();
@@ -1593,7 +1596,8 @@ impl<'a> Ast<'a> {
                 guard = self.unit(els, &mut i);
             }
             let Some(El::T(Kind::Punct(b'='), arrow, _)) = els.get(i) else {
-                return self.raw(n);
+                kids.push(self.push(K::Arm, (start, hi), &[pat, guard, NONE], hi, 0, 0));
+                return self.push(K::Raw, (lo, hi), &kids, 0, 0, 0);
             };
             i += 2;
             let body = self.unit(els, &mut i);
@@ -1613,7 +1617,7 @@ impl<'a> Ast<'a> {
             self.set_attrs(id, &found, false);
             kids.push(id);
         }
-        let id = self.push(K::Match, (lo, hi), &kids, *brace, 0, flags);
+        let id = self.push(K::Match, (lo, hi), &kids, brace, 0, flags);
         self.set_attrs(id, &inner, true);
         id
     }

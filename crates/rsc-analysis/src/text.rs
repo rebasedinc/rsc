@@ -19,6 +19,26 @@ impl Store {
         }
     }
 
+    /// The names from the root of a crate to a definition, as rustc prints its path without generic arguments. An impl
+    /// has the names of its type, when both stand in one module.
+    #[must_use]
+    pub fn names_to(&self, d: D) -> String {
+        let def = self.def(d);
+        match def.kind {
+            Kind::Impl if def.ty == NO => "?".into(),
+            Kind::Impl if self.t.kind(def.ty) == K::Adt && self.def(self.t.def(def.ty)).parent == def.parent => {
+                self.names_to(self.t.def(def.ty))
+            }
+            Kind::Impl => format!(
+                "{}::<impl {}>",
+                self.names_to(def.parent),
+                self.show(def.ty, &|d| self.names_to(d))
+            ),
+            _ if def.parent == NO => self.text(d).into(),
+            _ => format!("{}::{}", self.names_to(def.parent), self.text(d)),
+        }
+    }
+
     /// The start of the text of a term, without its terms. `name` gives the name of a definition.
     pub fn head(&self, t: T, name: &dyn Fn(D) -> String) -> String {
         let first = || self.t.def(t);

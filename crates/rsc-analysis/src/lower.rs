@@ -1,6 +1,6 @@
 //! The definitions of the crate, from its typed trees and the names of `rsc-resolve`.
 
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use rsc_resolve::{
     Crate, Named, Visibility,
@@ -14,18 +14,30 @@ use rsc_syntax::{
 use crate::{solve::*, store::*};
 
 /// The source of one crate as the type engine reads it. The answers have their places in the source before expansion.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Source<'a> {
     pub(crate) krate: &'a Crate<'a>,
     /// The tree of each file. It is empty when more than 256 expressions and types nest.
-    pub(crate) files: Vec<Ast<'a>>,
+    pub(crate) files: Rc<[Ast<'a>]>,
     pub(crate) edition: Edition,
     /// The number of the source of each file. Files with one path have one number.
-    numbers: Vec<u32>,
+    numbers: Rc<[u32]>,
     /// The tokens of each expanded file.
-    pub(crate) tokens: Vec<Option<Tokens<'a>>>,
+    pub(crate) tokens: Rc<[Option<Tokens<'a>>]>,
     /// The macro calls that the source writes: the file, the first and the last byte.
-    calls: Vec<[usize; 3]>,
+    calls: Rc<[[usize; 3]]>,
+    /// The file after these files.
+    pub(crate) draft: Slot<'a>,
+}
+
+/// An item with another body than in its crate, as a file of its own.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Slot<'a> {
+    pub(crate) ast: Rc<Ast<'a>>,
+    /// The code whose `cfg` is not true.
+    pub(crate) conditions: Rc<[(Range<usize>, Option<bool>)]>,
+    /// The first byte of each item here, with its file and its first byte in the crate.
+    pub(crate) places: Rc<[(u32, (usize, usize))]>,
 }
 
 /// The macro calls of the expansion of a crate.
@@ -38,18 +50,20 @@ impl<'a> Source<'a> {
     #[must_use]
     pub fn new(krate: &'a Crate<'a>) -> Self {
         let written = calls(krate).iter().filter(|c| c.site.context == 0);
+        let mut calls: Vec<_> = written
+            .map(|c| [c.site.file, c.site.range.start, c.site.range.end])
+            .collect();
+        calls.sort_unstable();
         let tokens = |path| krate.expansion()?.tokens(path);
         let mut source = Self {
             krate,
             files: krate.files().map(|(_, t)| Ast::new(t).unwrap_or_default()).collect(),
             edition: krate.files().next().map_or(Edition::E2024, |(_, t)| t.edition()),
-            numbers: Vec::new(),
+            numbers: Rc::new([]),
             tokens: krate.files().map(|(path, _)| tokens(path)).collect(),
-            calls: written
-                .map(|c| [c.site.file, c.site.range.start, c.site.range.end])
-                .collect(),
+            calls: calls.into(),
+            draft: Slot::default(),
         };
-        source.calls.sort_unstable();
         source.numbers = krate
             .files()
             .map(|(path, _)| source.number(path).unwrap_or(NO))
@@ -108,7 +122,7 @@ impl<'a> Source<'a> {
 
     /// The names of the macros that the crate defines.
     pub(crate) fn macros(&self) -> Vec<&'a str> {
-        let all = (0..).zip(&self.files);
+        let all = (0..).zip(&*self.files);
         let defs = |(file, ast): (u32, &Ast<'a>)| {
             let defs = ast.items.iter().filter(|i| i.form == Form::MacroDef);
             defs.map(|i| self.text(file, i.name)).collect::<Vec<_>>()
@@ -117,17 +131,21 @@ impl<'a> Source<'a> {
     }
 
     pub(crate) fn ast(&self, file: u32) -> &Ast<'a> {
-        &self.files[file as usize]
+        self.files.get(file as usize).unwrap_or(&self.draft.ast)
     }
 
     /// The tokens of an expanded file.
     fn tokens(&self, file: u32) -> Option<Tokens<'a>> {
-        self.tokens[file as usize]
+        self.tokens.get(file as usize).copied().flatten()
     }
 
     /// The definition that has the names of a place: its file and its first byte in the crate.
     pub(crate) fn definition(&self, at: At) -> (usize, usize) {
-        (at.file as usize, at.start as usize)
+        if (at.file as usize) < self.files.len() {
+            return (at.file as usize, at.start as usize);
+        }
+        let place = self.draft.places.iter().find(|(start, _)| *start == at.start);
+        place.map_or((usize::MAX, 0), |(_, place)| *place)
     }
 
     /// A name without the `r#` of a raw one.
@@ -208,8 +226,13 @@ impl<'a> Source<'a> {
 
     /// Whether the code of a node is active.
     pub(crate) fn on(&self, file: u32, id: Id) -> bool {
-        let n = self.ast(file).get(id);
-        self.krate.active(file as usize, &(n.lo as usize..n.hi as usize)) != Some(false)
+        let (n, file) = (self.ast(file).get(id), file as usize);
+        let conditions = if file < self.files.len() {
+            self.krate.conditional(file)
+        } else {
+            &self.draft.conditions
+        };
+        rsc_resolve::active(conditions, &(n.lo as usize..n.hi as usize)) != Some(false)
     }
 }
 
@@ -292,6 +315,26 @@ impl<'a> World<'a> {
         w
     }
 
+    /// The same definitions over another source with the same files.
+    pub(crate) fn over<'b>(self, src: &'b Source<'b>) -> World<'b> {
+        World {
+            cx: self.cx,
+            src,
+            sites: self.sites,
+            first: self.first,
+            modules: self.modules,
+            at: self.at,
+            hidden: self.hidden,
+            prelude: self.prelude,
+            infer: self.infer,
+            types: self.types,
+            owner: self.owner,
+            around: self.around,
+            scope: self.scope,
+            scopes: self.scopes,
+        }
+    }
+
     pub(crate) fn site(&self, d: D) -> Option<Site> {
         self.sites
             .get(d.checked_sub(self.first)? as usize)
@@ -322,7 +365,7 @@ impl<'a> World<'a> {
             let d = self.define(def, 0, NONE, 0);
             self.modules.insert(module, d);
         }
-        for (file, ast) in (0..).zip(&src.files) {
+        for (file, ast) in (0..).zip(&*src.files) {
             let blocks = (0..a::pos(ast.nodes.len())).filter(|id| matches!(ast.get(*id).kind, N::Block | N::File));
             blocks
                 .flat_map(|id| ast.kids(id))
