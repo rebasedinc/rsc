@@ -14528,3 +14528,23 @@ fn an_item_whose_layout_never_settles_keeps_its_source() {
         assert_eq!(result.kept, [FormatError::Unqualified(start..start + call.len())]);
     }
 }
+
+/// A function with a cast splits at its `as` only when no other layout fits, as in rustfmt. The formatter kept the
+/// arguments behind the split function. That layout has as few rows as the chain, so the function split in its middle.
+#[test]
+fn a_cast_function_in_a_method_argument_keeps_its_row() {
+    let source = b"fn f() {
+    let p = *self.head.as_mut_ptr().offset_offset_offset((Self::make_key as unsafe fn(_: *const u8) -> u32)(b.offset(pos as isize)) as isize);
+}
+";
+    let expected = b"fn f() {
+    let p = *self
+        .head
+        .as_mut_ptr()
+        .offset_offset_offset((Self::make_key as unsafe fn(_: *const u8) -> u32)(
+            b.offset(pos as isize),
+        ) as isize);
+}
+";
+    check_launch_pairs(source, expected);
+}

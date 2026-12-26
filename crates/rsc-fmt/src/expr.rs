@@ -202,7 +202,9 @@ impl<'a> Engine<'a> {
             K::Paren => self.paren(id, shape),
             K::Call => {
                 let from = self.ast.kid(id, 0);
-                let returned = self.receiver != id && self.kind(from) != K::Path;
+                // `(f as T)(x)` calls no returned function.
+                let is_cast = self.kind(from) == K::Paren && self.kind(self.ast.kid(from, 0)) == K::Cast;
+                let returned = self.receiver != id && self.kind(from) != K::Path && !is_cast;
                 let callee = self.callee(shape, |e, at| e.expr(from, at))?;
                 if returned
                     && self.buf.is_multi(callee)
