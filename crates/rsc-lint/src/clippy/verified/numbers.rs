@@ -1,6 +1,5 @@
 use super::*;
 use rsc_analysis::{INTEGERS, Ty};
-use rsc_resolve::Named;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
@@ -644,14 +643,8 @@ fn recast<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
 fn pointer_cast<'a>(body: &Body<'a>, n: Node<'a>, [a, b]: [Node<'a>; 2], out: &mut Output) {
     let typed = body.typed;
     let Some(to) = child(b, N::Type) else { return };
-    let gated = |path: Node<'a>| {
-        let Some(Named::Local(file, start)) = typed.named(path.range().start, &defaults::words(path), false) else {
-            return false;
-        };
-        let mut parts = body.definition(file, start).into_iter().flat_map(|d| d.child_nodes());
-        parts.any(|a| a.kind() == N::Attribute && src(a).starts_with("#[cfg"))
-    };
-    let intent = || src(to).starts_with(['_', '<']) || typed.is_alias(to) || child(to, N::Path).is_some_and(gated);
+    let gated = || child(to, N::Path).and_then(|p| body.gated(p)) == Some(true);
+    let intent = || src(to).starts_with(['_', '<']) || typed.is_alias(to) || gated();
     if let Some(ty) = typed.ty(b).filter(|ty| typed.ty(a).as_ref() == Some(ty) && !intent())
         && let Some(shown) = typed.display_paths(&ty)
     {
@@ -665,7 +658,7 @@ fn pointer_cast<'a>(body: &Body<'a>, n: Node<'a>, [a, b]: [Node<'a>; 2], out: &m
 }
 
 // The value of an integer literal, also negated or in parentheses.
-fn value(n: Node<'_>) -> Option<i128> {
+pub(super) fn value(n: Node<'_>) -> Option<i128> {
     let n = bare(n);
     if n.kind() == N::Prefix && src(n).starts_with('-') {
         return value(arg(n)?).map(|v| -v);

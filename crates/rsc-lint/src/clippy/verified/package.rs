@@ -129,6 +129,7 @@ const ROWS: &[&[Row]] = &[
     booleans::ROWS,
     borrows::ROWS,
     branches::ROWS,
+    casts::ROWS,
     collections::ROWS,
     comparisons::ROWS,
     definitions::ROWS,

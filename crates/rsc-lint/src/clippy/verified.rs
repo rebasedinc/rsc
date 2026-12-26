@@ -9,6 +9,7 @@ mod body;
 mod booleans;
 mod borrows;
 mod branches;
+mod casts;
 mod collections;
 mod comparisons;
 mod copies;

@@ -107,6 +107,21 @@ impl<'a> Body<'a> {
             }
     }
 
+    /// Whether the definition of the type that a path names stands below a `cfg`. An item of a macro and one of another
+    /// crate do not show their attributes.
+    pub(super) fn gated(&self, path: Node<'a>) -> Option<bool> {
+        if rsc_analysis::INTEGERS.contains(&src(path)) || matches!(src(path), "f32" | "f64" | "Self") {
+            return Some(false);
+        }
+        let gate = |a: Node<'_>| a.kind() == N::Attribute && src(a).starts_with("#[cfg");
+        let library = |name: String| ["std::", "core::", "alloc::"].iter().any(|c| name.starts_with(c));
+        match self.typed.named(path.range().start, &defaults::words(path), false)? {
+            Named::Local(file, start) => self.definition(file, start).map(|d| d.child_nodes().any(gate)),
+            Named::Foreign(name) => library(name).then_some(false),
+            Named::Free | Named::Glob(_) => None,
+        }
+    }
+
     /// The type of the elements of a slice, an array or a `Vec`, also behind references.
     pub(super) fn sliced(&self, n: Node<'a>) -> Option<Ty> {
         match self.typed.ty(n)?.peeled() {

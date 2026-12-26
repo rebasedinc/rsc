@@ -116,6 +116,18 @@ impl<'a> Typed<'a> {
         paths.all(|p| self.types.primitive(self.file, p).is_some_and(|c| !sized(c)))
     }
 
+    /// Whether an expression names a constant whose value only the compiler knows.
+    #[must_use]
+    pub fn opaque(&self, expr: SyntaxNode<'_>) -> bool {
+        let mut paths = expr.descendants().filter(|p| p.kind() == N::Path);
+        paths.any(|p| {
+            let named = self
+                .callee(p)
+                .is_some_and(|(d, _)| self.types.store().kind(d) == Kind::Const);
+            named && self.evaluated(p).is_none()
+        })
+    }
+
     /// The least and the greatest value of an integer type. The target gives the size of `isize` and `usize`.
     #[must_use]
     pub fn limits(&self, ty: &Ty) -> Option<(i128, u128)> {
