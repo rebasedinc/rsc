@@ -14548,3 +14548,13 @@ fn a_cast_function_in_a_method_argument_keeps_its_row() {
 ";
     check_launch_pairs(source, expected);
 }
+
+/// The value of an associated constant can be `-1` or a block. The formatter read only the first token of the value, so
+/// the comparison refused the layout, and the item kept its source.
+#[test]
+fn an_associated_constant_gets_the_layout_of_its_value() {
+    check_launch_pairs(
+        b"fn  f(a: A<B=-1>, b: A<C, B= const{1}, D=2>) {}\n",
+        b"fn f(a: A<B = -1>, b: A<C, B = const { 1 }, D = 2>) {}\n",
+    );
+}

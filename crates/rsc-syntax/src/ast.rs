@@ -1005,6 +1005,28 @@ impl<'a> Ast<'a> {
         }
     }
 
+    /// The constant argument at `i`, which starts at `lo`, and its end.
+    fn const_arg(&mut self, els: &[El<'_>], i: &mut usize, lo: u32) -> (Id, u32) {
+        let (value, hi) = if let Some(El::N(b)) = els.get(*i + 1)
+            && b.kind() == NodeKind::Block
+        {
+            // `const { .. }`
+            *i += 2;
+            (self.block(*b, lo, 0, CONST), b.hi())
+        } else {
+            // A literal, `-` and a literal, or a token of a construct without a rule.
+            let mut hi = lo;
+            while let Some(El::T(k, _, end)) = els.get(*i)
+                && !matches!(k, Kind::Punct(b',' | b'>'))
+            {
+                hi = *end;
+                *i += 1;
+            }
+            (self.push(K::Lit, (lo, hi), &[], 0, 0, 0), hi)
+        };
+        (self.push(K::ConstArg, (lo, hi), &[value], 0, 0, 0), hi)
+    }
+
     fn generic_args(&mut self, g: N<'_>) -> Kids {
         let els = self.els(g);
         let mut kids = Kids::new();
@@ -1018,29 +1040,7 @@ impl<'a> Ast<'a> {
                     i += 1;
                 }
                 El::T(_, lo, _) => {
-                    let lo = *lo;
-                    if let Some(El::N(b)) = els.get(i + 1)
-                        && b.kind() == NodeKind::Block
-                    {
-                        // `const { .. }`
-                        let hi = b.hi();
-                        let id = self.block(*b, lo, 0, CONST);
-                        let id = self.push(K::ConstArg, (lo, hi), &[id], 0, 0, 0);
-                        kids.push(id);
-                        i += 2;
-                        continue;
-                    }
-                    // A literal, `-` and a literal, or a token of a construct without a rule.
-                    let mut hi = lo;
-                    while let Some(El::T(k, _, end)) = els.get(i) {
-                        if matches!(k, Kind::Punct(b',' | b'>')) {
-                            break;
-                        }
-                        hi = *end;
-                        i += 1;
-                    }
-                    let id = self.push(K::Lit, (lo, hi), &[], 0, 0, 0);
-                    let id = self.push(K::ConstArg, (lo, hi), &[id], 0, 0, 0);
+                    let (id, _) = self.const_arg(&els, &mut i, *lo);
                     kids.push(id);
                 }
                 El::N(n) if n.kind() == NodeKind::Type => {
@@ -1051,19 +1051,19 @@ impl<'a> Ast<'a> {
                         Some(El::T(Kind::Punct(b'='), ..)) => {
                             i += 1;
                             let (value, hi) = match els.get(i) {
-                                Some(El::N(t)) if t.kind() == NodeKind::Type => (self.ty(*t), t.hi()),
                                 Some(El::N(t)) => {
-                                    let x = self.expr(*t);
-                                    let (lo, hi) = t.span();
-                                    (self.push(K::ConstArg, (lo, hi), &[x], 0, 0, 0), hi)
+                                    i += 1;
+                                    let value = if t.kind() == NodeKind::Type {
+                                        self.ty(*t)
+                                    } else {
+                                        let x = self.expr(*t);
+                                        self.push(K::ConstArg, t.span(), &[x], 0, 0, 0)
+                                    };
+                                    (value, t.hi())
                                 }
-                                Some(El::T(_, lo, hi)) => {
-                                    let x = self.push(K::Lit, (*lo, *hi), &[], 0, 0, 0);
-                                    (self.push(K::ConstArg, (*lo, *hi), &[x], 0, 0, 0), *hi)
-                                }
+                                Some(El::T(_, lo, _)) => self.const_arg(&els, &mut i, *lo),
                                 None => (NONE, lo),
                             };
-                            i += 1;
                             let id = self.push(K::BindEq, (lo, hi), &[first, value], 0, 0, 0);
                             kids.push(id);
                         }
