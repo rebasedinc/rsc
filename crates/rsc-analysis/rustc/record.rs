@@ -460,39 +460,43 @@ impl<'tcx> Writer<'tcx> {
             }
             tcx.trait_impls_in_crate(krate).iter().for_each(|i| _ = self.def(*i));
         }
-        let ints = [
-            ty::IntTy::Isize,
-            ty::IntTy::I8,
-            ty::IntTy::I16,
-            ty::IntTy::I32,
-            ty::IntTy::I64,
-            ty::IntTy::I128,
-        ];
-        let uints = ints.map(ty::IntTy::to_unsigned);
-        let floats = [ty::FloatTy::F16, ty::FloatTy::F32, ty::FloatTy::F64, ty::FloatTy::F128];
-        let both = [ty::Mutability::Not, ty::Mutability::Mut];
-        let primitives = [
-            SimplifiedType::Bool,
-            SimplifiedType::Char,
-            SimplifiedType::Str,
-            SimplifiedType::Slice,
-            SimplifiedType::Array,
-            SimplifiedType::Never,
-        ];
-        let primitives = primitives
-            .into_iter()
-            .chain(ints.map(SimplifiedType::Int))
-            .chain(uints.map(SimplifiedType::Uint))
-            .chain(floats.map(SimplifiedType::Float))
-            .chain(both.map(SimplifiedType::Ptr))
-            .chain(both.map(SimplifiedType::Ref));
-        for key in primitives {
+        for key in primitives() {
             tcx.incoherent_impls(key).iter().for_each(|i| _ = self.def(*i));
         }
         while let Some(id) = self.queue.pop() {
             self.fill(id);
         }
     }
+}
+
+/// The types with inherent impls that no definition holds.
+pub(crate) fn primitives() -> impl Iterator<Item = SimplifiedType> {
+    let ints = [
+        ty::IntTy::Isize,
+        ty::IntTy::I8,
+        ty::IntTy::I16,
+        ty::IntTy::I32,
+        ty::IntTy::I64,
+        ty::IntTy::I128,
+    ];
+    let uints = ints.map(ty::IntTy::to_unsigned);
+    let floats = [ty::FloatTy::F16, ty::FloatTy::F32, ty::FloatTy::F64, ty::FloatTy::F128];
+    let both = [ty::Mutability::Not, ty::Mutability::Mut];
+    let others = [
+        SimplifiedType::Bool,
+        SimplifiedType::Char,
+        SimplifiedType::Str,
+        SimplifiedType::Slice,
+        SimplifiedType::Array,
+        SimplifiedType::Never,
+    ];
+    others
+        .into_iter()
+        .chain(ints.map(SimplifiedType::Int))
+        .chain(uints.map(SimplifiedType::Uint))
+        .chain(floats.map(SimplifiedType::Float))
+        .chain(both.map(SimplifiedType::Ptr))
+        .chain(both.map(SimplifiedType::Ref))
 }
 
 /// How the constructor of a struct or a variant is written.
