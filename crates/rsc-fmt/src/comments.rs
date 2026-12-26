@@ -394,7 +394,8 @@ impl<'a> Engine<'a> {
 fn comments_in(text: &[u8], quoted_marks: bool) -> impl Iterator<Item = Range<usize>> {
     let is_comment = |t: &Token| matches!(t.kind, Kind::LineComment(_) | Kind::BlockComment(_));
     // The search for one byte is much faster than the rest.
-    let text = if text.contains(&b'/') { text } else { &[] };
+    let has_mark = text.contains(&b'/') && text.windows(2).any(|w| matches!(w, b"//" | b"/*"));
+    let text = if has_mark { text } else { &[] };
     let mut tokens = quoted_marks.then(|| lex(text, LEXED_AS).filter(is_comment));
     let mut at = 0;
     from_fn(move || {

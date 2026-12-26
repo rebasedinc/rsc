@@ -21,8 +21,16 @@ pub(crate) fn plain(source: &[u8], edition: Edition) -> Cow<'_, [u8]> {
     } else {
         Cow::Borrowed(source)
     };
-    // The first bytes of the characters U+0085, U+200E, U+200F, U+2028 and U+2029.
-    if !any_byte(&text, |b| matches!(b, 0x0b | 0x0c | b'\r' | 0xc2 | 0xe2)) {
+    // The characters with more than one byte are U+0085, U+200E, U+200F, U+2028 and U+2029.
+    let is_rare = |at: usize| match text[at..] {
+        [0x0b | 0x0c | b'\r', ..] | [0xc2, 0x85, ..] => true,
+        [0xe2, 0x80, last, ..] => matches!(last, 0x8e | 0x8f | 0xa8 | 0xa9),
+        _ => false,
+    };
+    // The search for a first byte is much faster than the rest.
+    let first = |b| matches!(b, 0x0b | 0x0c | b'\r' | 0xc2 | 0xe2);
+    let mut blocks = (0..text.len()).step_by(256).map(|at| at..text.len().min(at + 256));
+    if !blocks.any(|mut block| any_byte(&text[block.clone()], first) && block.any(is_rare)) {
         return text;
     }
     let mut out = Vec::with_capacity(text.len());

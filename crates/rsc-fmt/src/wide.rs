@@ -216,28 +216,34 @@ impl<'a> Engine<'a> {
         t.map(|(_, t)| self.clip_rows(t))
     }
 
+    /// The rows past their limits: the start, the bytes and the limit of each. With them comes the largest number of
+    /// columns past a limit.
+    fn wide_rows(&self, t: Text, first: usize, last: usize) -> (Vec<(usize, usize, usize)>, usize) {
+        let s = self.buf.get(t);
+        let rows: Vec<_> = code_rows(s, self.ast.quoted_marks).collect();
+        let (mut wide, mut most) = (Vec::new(), 0);
+        for (i, row) in rows.iter().enumerate() {
+            let limit = match i {
+                0 => first,
+                _ if i + 1 == rows.len() => last,
+                _ => self.cfg.max,
+            };
+            let over = self.buf.row_columns(row).saturating_sub(limit);
+            if over > 0 {
+                most = most.max(over);
+                wide.push((row.as_ptr() as usize - s.as_ptr() as usize, row.len(), limit));
+            }
+        }
+        (wide, most)
+    }
+
     /// The text with a stand-in for each row that is too wide. Nothing when a row is too wide by more columns than the
     /// caller allows.
     pub(crate) fn clip(&mut self, t: Text, shape: Shape) -> R {
         if self.fits(t, shape) {
             return Some(t);
         }
-        let s = self.buf.get(t);
-        let count = code_rows(s, self.ast.quoted_marks).count();
-        let mut wide = Vec::new();
-        let mut over = 0;
-        for (i, row) in code_rows(s, self.ast.quoted_marks).enumerate() {
-            let limit = match i {
-                0 => shape.width,
-                _ if i + 1 == count => self.cfg.max.min(shape.used_width() + shape.width),
-                _ => self.cfg.max,
-            };
-            let w = self.buf.row_columns(row);
-            if w > limit {
-                over = over.max(w - limit);
-                wide.push((row.as_ptr() as usize - s.as_ptr() as usize, row.len(), limit));
-            }
-        }
+        let (wide, over) = self.wide_rows(t, shape.width, self.cfg.max.min(shape.used_width() + shape.width));
         if over > self.allow {
             self.need = self.need.min(over);
             return None;
@@ -257,15 +263,7 @@ impl<'a> Engine<'a> {
 
     /// The same with another limit for the last row.
     pub(crate) fn clip_rows_to(&mut self, t: Text, last: usize) -> Text {
-        let s = self.buf.get(t);
-        let mut wide = Vec::new();
-        let count = code_rows(s, self.ast.quoted_marks).count();
-        for (i, row) in code_rows(s, self.ast.quoted_marks).enumerate().skip(1) {
-            let limit = if i + 1 == count { last } else { self.cfg.max };
-            if self.buf.row_columns(row) > limit {
-                wide.push((row.as_ptr() as usize - s.as_ptr() as usize, row.len(), limit));
-            }
-        }
+        let (wide, _) = self.wide_rows(t, usize::MAX, last);
         if wide.is_empty() {
             t
         } else {
