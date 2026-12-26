@@ -12,9 +12,9 @@ pub(crate) use project::{Address, Links};
 pub use project::{Binding, Failure, Host, Link, Project, Read, Role, Unit};
 
 use crate::{Crate, Input, Loaded, collect};
-pub use origins::{Anchor, Call, Capture, Contribution, Definition, Observation, Occurrence, Step};
+pub use origins::{Anchor, Call, Capture, Contribution, Definition, Observation, Occurrence, Span, Step, Tokens};
 use origins::{Arena, File, OUTPUT, Output, Piece, Stream, word};
-use rsc_syntax::stream::{Fragment, Invisible, Spacing, Span};
+use rsc_syntax::stream::{Fragment, Invisible, Spacing};
 use rsc_syntax::{Kind, Literal, NodeKind as N, ParseError, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -353,9 +353,9 @@ impl<'s> Expanded<'s> {
                     }
                 }
                 let tree = file
-                    .revision
-                    .get_or_insert_with(|| rsc_syntax::ParseRevision::new(source, input.edition))
-                    .snapshot();
+                    .tree
+                    .get_or_insert_with(|| rsc_syntax::parse(source, input.edition).shared())
+                    .clone();
                 if !file.counted {
                     source_tokens += tree.root().tokens().count();
                     file.counted = true;
@@ -374,6 +374,7 @@ impl<'s> Expanded<'s> {
                 drop(loaded);
                 self.gaps = round.gaps;
                 self.invalidate_duplicates();
+                self.open();
                 if cancel() {
                     return Err(Error::Cancelled);
                 }
@@ -415,6 +416,16 @@ impl<'s> Expanded<'s> {
         Err(Error::RoundLimit)
     }
 
+    /// Give the tree of each source file the arguments of the standard macros. The two views of the crate share it.
+    fn open(&mut self) {
+        let trees = || self.files.values().filter_map(|file| file.tree.as_ref());
+        let own: BTreeSet<_> = trees().flat_map(collect::macros).collect();
+        for file in self.files.values_mut() {
+            let open = |tree: rsc_syntax::SyntaxTree<'s>| tree.open(|name| !own.contains(name)).shared();
+            file.tree = file.tree.take().map(open);
+        }
+    }
+
     /// The number of a tree in a model as the number of its tokens. The output of a call has the same number in both.
     pub(crate) fn id(&self, files: &[(String, rsc_syntax::SyntaxTree<'_>)], file: usize) -> usize {
         files.get(file).map_or(file, |(path, _)| self.files[path].id)
@@ -441,7 +452,7 @@ impl<'s> Expanded<'s> {
 
     /// The mark of the name at a byte of a tree. Only an opaque template gives one.
     pub(crate) fn mark(&self, id: usize, at: usize) -> Option<usize> {
-        self.opaque(self.token(id, at)?.span.context)
+        self.opaque(self.token(id, at)?.context as usize)
     }
 
     fn opaque(&self, mut context: usize) -> Option<usize> {
@@ -484,13 +495,13 @@ impl<'s> Expanded<'s> {
             return Ok((caller, origin));
         };
         origin.root = first.crate_root().filter(|&s| s != self.slot());
-        let Some(mark) = self.opaque(first.span.context) else {
+        let Some(mark) = self.opaque(first.context as usize) else {
             return Ok((caller, origin));
         };
         origin.marked = Some((caller, mark));
         let same = words
             .next_back()
-            .is_none_or(|p| self.opaque(p.span.context) == Some(mark));
+            .is_none_or(|p| self.opaque(p.context as usize) == Some(mark));
         let call = self.call(mark - 1).ok_or(Error::Definition)?;
         if let Some(address) = call.imported {
             let module = self.links.parent(address).ok_or(Error::Definition)?;
@@ -882,7 +893,7 @@ impl<'s> Expanded<'s> {
             form: site.form,
             arm,
             captures: matched.captures,
-            inputs: args.iter().map(|p| p.span.clone()).collect(),
+            inputs: args.iter().map(Piece::span).collect(),
         };
         Ok(Output { call, stream, group })
     }
@@ -924,7 +935,7 @@ impl<'s> Expanded<'s> {
             }
             Ok(match self.streams.get(&file.id).filter(|_| !written) {
                 Some(stream) => stream.buffer.tree(),
-                None => file.revision.as_ref().map(rsc_syntax::ParseRevision::snapshot),
+                None => file.tree.clone(),
             })
         })
     }
@@ -1014,12 +1025,11 @@ impl<'s> Expanded<'s> {
 
 /// The structural loader can add only a written item group. Keep its original file coordinates.
 pub(crate) fn selected_item<'t>(group: SyntaxNode<'t>, cfg: collect::Cfg<'_>) -> Option<SyntaxNode<'t>> {
-    let mut pieces = origins::physical(0, 0, group).ok()?;
-    pieces.retain(|p| !p.trivia());
+    let pieces = origins::physical(0, 0, group).ok()?;
     let args = interior(&pieces).ok()?;
     let selected = select_branch(args, Form::Item, group.edition(), cfg).ok()?;
     let open = args.get(selected.start.checked_sub(1)?)?;
-    group.child_nodes().find(|n| n.range().start == open.span.range.start)
+    group.child_nodes().find(|n| n.range().start == open.start as usize)
 }
 
 fn select_branch(

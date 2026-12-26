@@ -2,7 +2,10 @@
 
 use std::rc::Rc;
 
-use rsc_resolve::{Crate, Named, Visibility};
+use rsc_resolve::{
+    Crate, Named, Visibility,
+    expand::{Call, Tokens},
+};
 use rsc_syntax::{
     Edition,
     ast::{self as a, Ast, Form, Id, K as N, NONE, word},
@@ -19,46 +22,34 @@ pub struct Source<'a> {
     pub(crate) edition: Edition,
     /// The number of the source of each file. Files with one path have one number.
     numbers: Vec<u32>,
-    /// The tokens of each expanded file: a range, then the file, the range and the context of the source.
-    origins: Vec<Vec<[usize; 6]>>,
-    /// The macro calls that the source writes: the file, the first and the last byte, and the last byte of each call
-    /// of the file up to this one.
-    calls: Vec<[usize; 4]>,
+    /// The tokens of each expanded file.
+    tokens: Vec<Option<Tokens<'a>>>,
+    /// The macro calls that the source writes: the file, the first and the last byte.
+    calls: Vec<[usize; 3]>,
+}
+
+/// The macro calls of the expansion of a crate.
+fn calls<'a>(krate: &'a Crate<'_>) -> &'a [Call] {
+    krate.expansion().map_or(&[], |e| e.calls())
 }
 
 impl<'a> Source<'a> {
     /// The typed trees of a crate, before or after the expansion of its macros.
     #[must_use]
     pub fn new(krate: &'a Crate<'a>) -> Self {
-        let tokens = |path| krate.expansion().and_then(|e| e.tokens(path)).unwrap_or_default();
-        let written = krate
-            .expansion()
-            .map_or(&[][..], |e| e.calls())
-            .iter()
-            .filter(|c| c.site.context == 0);
+        let written = calls(krate).iter().filter(|c| c.site.context == 0);
+        let tokens = |path| krate.expansion()?.tokens(path);
         let mut source = Self {
             krate,
             files: krate.files().map(|(_, t)| Ast::new(t).unwrap_or_default()).collect(),
             edition: krate.files().next().map_or(Edition::E2024, |(_, t)| t.edition()),
             numbers: Vec::new(),
-            origins: krate.files().map(|(path, _)| tokens(path)).collect(),
+            tokens: krate.files().map(|(path, _)| tokens(path)).collect(),
             calls: written
-                .map(|c| [c.site.file, c.site.range.start, c.site.range.end, 0])
+                .map(|c| [c.site.file, c.site.range.start, c.site.range.end])
                 .collect(),
         };
         source.calls.sort_unstable();
-        let mut last = [NO as usize, 0];
-        for call in &mut source.calls {
-            last = [
-                call[0],
-                if last[0] == call[0] {
-                    last[1].max(call[2])
-                } else {
-                    call[2]
-                },
-            ];
-            call[3] = last[1];
-        }
         source.numbers = krate
             .files()
             .map(|(path, _)| source.number(path).unwrap_or(NO))
@@ -75,35 +66,35 @@ impl<'a> Source<'a> {
     /// Where the source writes the code at a range of a file: the number of the source file and the range. Code of a
     /// macro has no place.
     pub(crate) fn written(&self, file: u32, lo: u32, hi: u32) -> Option<(u32, u32, u32)> {
-        let list = &self.origins[file as usize];
-        if list.is_empty() {
+        let Some(tokens) = self.tokens[file as usize] else {
             return Some((self.numbers[file as usize], lo, hi));
-        }
-        let (lo, hi) = (lo as usize, hi as usize);
-        let tokens = list.get(list.partition_point(|t| t[1] <= lo)..list.partition_point(|t| t[0] < hi))?;
-        let (first, last) = (tokens.first()?, tokens.last()?);
-        // A name in a format string is a part of one token.
-        let (mut start, mut end) = (first[3] + lo.saturating_sub(first[0]), last[4]);
-        let own = if first[5] == 0 { first } else { last };
-        // The delimiters around an expansion have the place of the path of the call.
-        if last[5] == 0
-            && let Ok(i) = self.calls.binary_search_by_key(&[last[2], last[3]], |c| [c[0], c[1]])
-        {
-            end = self.calls[i][2];
-        }
-        // The code can start or end inside an expansion, so the place starts or ends with that call.
-        let call = |i: usize| self.calls.get(i).filter(|c| c[0] == own[2]);
-        if first[5] != 0 {
-            let next = [own[2], tokens.iter().find(|t| t[5] == 0)?[3]];
-            let after = self.calls.partition_point(|c| [c[0], c[1]] <= next);
-            start = call(after.checked_sub(1)?)?[1];
-        }
-        if last[5] != 0 {
-            let before = [own[2], tokens.iter().rfind(|t| t[5] == 0)?[4]];
-            end = call(self.calls.partition_point(|c| [c[0], c[3]] < before))?[2];
-        }
-        let one = first[2] == last[2] || first[5] != last[5];
-        (own[5] == 0 && one && start < end).then(|| (row(own[2]), row(start), row(end)))
+        };
+        let ((at, first), (_, last)) = (tokens.at(lo as usize)?, tokens.at((hi as usize).checked_sub(1)?)?);
+        let own = if first.context == 0 { &first } else { &last };
+        // Code that starts or ends inside an expansion starts or ends with the call in the source.
+        let call = |context: usize| {
+            let mut site = &calls(self.krate).get(context.checked_sub(1)?)?.site;
+            while site.context != 0 {
+                site = &calls(self.krate).get(site.context - 1)?.site;
+            }
+            (site.file == own.file).then_some(&site.range)
+        };
+        let start = match first.context {
+            // A name in a format string is a part of one token.
+            0 => first.range.start + (lo as usize).saturating_sub(at),
+            context => call(context)?.start,
+        };
+        let end = match last.context {
+            // The delimiters around an expansion have the place of the path of the call.
+            0 => {
+                let path = [last.file, last.range.start];
+                let call = self.calls.binary_search_by_key(&path, |c| [c[0], c[1]]);
+                call.map_or(last.range.end, |i| self.calls[i][2])
+            }
+            context => call(context)?.end,
+        };
+        let one = first.file == last.file || first.context != last.context;
+        (own.context == 0 && one && start < end).then(|| (row(own.file), row(start), row(end)))
     }
 
     pub(crate) fn ast(&self, file: u32) -> &Ast<'a> {
@@ -124,12 +115,11 @@ impl<'a> Source<'a> {
 
     /// The first byte in the source of the token at a place. A token of a macro has none.
     pub(crate) fn place(&self, file: u32, at: u32) -> u32 {
-        let list = &self.origins[file as usize];
-        if list.is_empty() {
+        let Some(tokens) = self.tokens[file as usize] else {
             return at;
-        }
-        let i = list.partition_point(|t| t[1] <= at as usize);
-        list.get(i).filter(|t| t[5] == 0).map_or(NO, |t| row(t[3]))
+        };
+        let token = tokens.at(at as usize).filter(|(_, span)| span.context == 0);
+        token.map_or(NO, |(_, span)| row(span.range.start))
     }
 
     /// The integer type of `#[repr(..)]`.

@@ -1,6 +1,6 @@
 //! Eager built-ins consume classified arguments after their nested calls resolve.
 //! Only the request host can supply files and environment variables.
-use super::{Budget, Contribution, Error, Expanded, Form, Piece, Round, matcher, origins};
+use super::{Budget, Contribution, Error, Expanded, Form, Piece, Round, Span, matcher, origins};
 use crate::{directory, join};
 use rsc_syntax::stream::Spacing;
 use rsc_syntax::{Kind, Literal, parse, parse_expression};
@@ -132,7 +132,7 @@ impl Expanded<'_> {
                     output = origins::physical(self.slot(), file, tree.root())?;
                     for (slot, p) in output.iter_mut().enumerate() {
                         p.derive(call, slot, &[], None);
-                        p.span.context = head.span.context;
+                        p.context = head.context;
                         let step = p.step.as_mut().ok_or(Error::Definition)?;
                         Arc::make_mut(step).contribution = Contribution::Included;
                         budget.emit(p)?;
@@ -164,10 +164,11 @@ impl Expanded<'_> {
     }
 
     fn source_path(&self, head: &Piece) -> Option<&str> {
-        if head.span.unit == self.slot() {
-            return self.path(head.span.file);
+        let Span { unit, file, .. } = head.span();
+        if unit == self.slot() {
+            return self.path(file);
         }
-        self.links.path(head.span.unit, head.span.file)
+        self.links.path(unit, file)
     }
 }
 

@@ -104,8 +104,9 @@ impl Expanded<'_> {
     fn panic_2021(&self, head: &Piece, unit: Edition) -> bool {
         let call = |context: usize| self.call(context.checked_sub(1)?);
         // Each step moves to an earlier call.
-        std::iter::successors(call(head.span.context), |c| call(c.site.context))
-            .take(head.span.context)
+        let context = head.context as usize;
+        std::iter::successors(call(context), |c| call(c.site.context))
+            .take(context)
             .find_map(|c| c.edition)
             .unwrap_or(unit)
             >= Edition::E2021

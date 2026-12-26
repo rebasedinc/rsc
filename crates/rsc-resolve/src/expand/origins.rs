@@ -1,11 +1,26 @@
 //! Token contributions and logical anchors. Offsets and file indices are local to one immutable view.
 
 use super::{Error, Expanded, Form, Site};
-use rsc_syntax::stream::{Fragment, InputToken, Invisible, Spacing, Span, TokenBuffer};
-use rsc_syntax::{Doc, Edition, Kind, SyntaxNode};
-use std::collections::{BTreeMap, BTreeSet};
+use rsc_syntax::stream::{Fragment, InputToken, Invisible, Spacing, TokenBuffer};
+use rsc_syntax::{Doc, Edition, Kind, SyntaxNode, SyntaxTree, ast::pos};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
+
+/// The location and hygiene of one leaf, including each opening and closing delimiter.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Span {
+    /// Source unit in this revision. File numbers are local to this unit.
+    pub unit: usize,
+    /// Source index in this request.
+    pub file: usize,
+    /// Byte range in that source.
+    pub range: Range<usize>,
+    /// Expansion context. Zero denotes the root context.
+    pub context: usize,
+    /// Edition of the token.
+    pub edition: Edition,
+}
 
 /// The structural key of an unambiguous call. A change to the selected definition invalidates the result independently.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -123,7 +138,7 @@ pub struct Occurrence<'a> {
     /// Range in the final syntax tree.
     pub range: Range<usize>,
     /// Authored token and its current context.
-    pub span: &'a Span,
+    pub span: Span,
     /// Most recent contribution.
     pub step: &'a Step,
 }
@@ -133,7 +148,8 @@ pub(super) struct File<'s> {
     pub id: usize,
     pub source: Option<&'s [u8]>,
     pub counted: bool,
-    pub revision: Option<rsc_syntax::ParseRevision<'s>>,
+    /// The tree of a module file. Each round shares it.
+    pub tree: Option<SyntaxTree<'s>>,
     pub failure: Option<super::Failure>,
 }
 
@@ -144,22 +160,41 @@ impl<'s> File<'s> {
             source: result.ok().flatten(),
             failure: result.err(),
             counted: false,
-            revision: None,
+            tree: None,
         }
     }
 }
 
+/// One token. The limits of a request keep each number of its span in 32 bits.
 #[derive(Clone, Debug)]
 pub(super) struct Piece {
     pub kind: Kind,
     pub spelling: Arc<str>,
     pub spacing: Spacing,
-    pub span: Span,
     pub invisible: Option<(Invisible, bool)>,
     pub step: Option<Arc<Step>>,
+    pub edition: Edition,
+    pub unit: u16,
+    pub file: u32,
+    pub start: u32,
+    pub end: u32,
+    pub context: u32,
 }
 
+// Each token of a file with changes pays this cost.
+const _: () = assert!(size_of::<Piece>() <= 48);
+
 impl Piece {
+    pub(super) fn span(&self) -> Span {
+        Span {
+            unit: self.unit.into(),
+            file: self.file as usize,
+            range: self.start as usize..self.end as usize,
+            context: self.context as usize,
+            edition: self.edition,
+        }
+    }
+
     pub(super) fn combined(&self, unit: usize) -> Option<Arc<Step>> {
         std::iter::successors(self.step.as_ref(), |step| step.previous.as_ref())
             .find(|step| step.unit == unit && step.contribution == Contribution::Combined)
@@ -175,7 +210,7 @@ impl Piece {
             kind: self.kind,
             text: self.text(),
             spacing: self.spacing,
-            span: &self.span,
+            edition: self.edition,
             invisible: self.invisible,
         }
     }
@@ -205,17 +240,16 @@ impl Piece {
     pub(super) fn marker(source: &Self, origin: Invisible, open: bool) -> Self {
         Self {
             kind: Kind::Whitespace,
-            spelling: Arc::from(""),
+            spelling: Arc::default(),
             spacing: Spacing::Alone,
-            span: source.span.clone(),
             invisible: Some((origin, open)),
-            step: source.step.clone(),
+            ..source.clone()
         }
     }
 
     /// Turn this token into a generated name in its own edition. A keyword becomes a raw identifier where Rust has one.
     pub(super) fn name(&mut self, mut text: String) -> Result<(), Error> {
-        let token = rsc_syntax::lex(text.as_bytes(), self.span.edition)
+        let token = rsc_syntax::lex(text.as_bytes(), self.edition)
             .next()
             .ok_or(Error::Definition)?;
         if token.range.end != text.len() || token.error.is_some() {
@@ -239,7 +273,7 @@ impl Piece {
         } else if let Some(name) = variable {
             Contribution::Capture(name.to_owned())
         } else {
-            self.span.context = call + 1;
+            self.context = pos(call + 1);
             Contribution::Definition
         };
         self.step = Some(Arc::new(Step {
@@ -251,14 +285,6 @@ impl Piece {
             previous: self.step.take(),
         }));
     }
-
-    pub(super) fn trivia(&self) -> bool {
-        self.invisible.is_none()
-            && matches!(
-                self.kind,
-                Kind::Whitespace | Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None)
-            )
-    }
 }
 
 pub(super) fn word(tokens: &[Piece], at: usize) -> &str {
@@ -269,10 +295,20 @@ pub(super) fn buffer(tokens: &[Piece], edition: Edition) -> Result<TokenBuffer, 
     TokenBuffer::new(edition, tokens.iter().map(Piece::input)).map_err(Error::Syntax)
 }
 
+/// The tokens of a node without white space and comments. A buffer writes one space where two tokens have a gap.
 pub(super) fn physical(unit: usize, id: usize, node: SyntaxNode<'_>) -> Result<Vec<Piece>, Error> {
     let mut iter = node.tokens().peekable();
     let mut pieces = Vec::new();
+    let unit = u16::try_from(unit).map_err(|_| Error::Limit)?;
+    // Most spellings of a file occur again.
+    let mut spellings: HashMap<&str, Arc<str>> = HashMap::new();
     while let Some((kind, range)) = iter.next() {
+        if matches!(
+            kind,
+            Kind::Whitespace | Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None)
+        ) {
+            continue;
+        }
         let spacing = match iter.peek() {
             Some((Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _)) | None => Spacing::Alone,
             Some((Kind::Punct(_), _)) if matches!(kind, Kind::Punct(_)) => Spacing::Joint,
@@ -281,17 +317,16 @@ pub(super) fn physical(unit: usize, id: usize, node: SyntaxNode<'_>) -> Result<V
         let text = node.slice(range.clone()).ok_or(Error::Definition)?;
         pieces.push(Piece {
             kind,
-            spelling: Arc::from(text),
+            spelling: spellings.entry(text).or_insert_with(|| Arc::from(text)).clone(),
             spacing,
-            span: Span {
-                unit,
-                file: id,
-                range,
-                context: 0,
-                edition: node.edition(),
-            },
             invisible: None,
             step: None,
+            edition: node.edition(),
+            unit,
+            file: pos(id),
+            start: pos(range.start),
+            end: pos(range.end),
+            context: 0,
         });
     }
     Ok(pieces)
@@ -301,6 +336,19 @@ pub(super) fn physical(unit: usize, id: usize, node: SyntaxNode<'_>) -> Result<V
 pub(super) struct Stream {
     pub buffer: TokenBuffer,
     pub pieces: Vec<Piece>,
+}
+
+/// The tokens of a file after the expansion.
+#[derive(Clone, Copy, Debug)]
+pub struct Tokens<'a>(&'a Stream);
+
+impl Tokens<'_> {
+    /// The start of the token that holds a byte of the final syntax tree, and its source.
+    pub fn at(self, byte: usize) -> Option<(usize, Span)> {
+        let Stream { buffer, pieces } = self.0;
+        let index = buffer.indices(0..byte.checked_add(1)?).end.checked_sub(1)?;
+        Some((buffer.start(index)?, pieces.get(index)?.span()))
+    }
 }
 
 impl Stream {
@@ -382,7 +430,7 @@ impl Frame {
                 // An attribute before a captured call joins its node but not its group.
                 Some(buffer) => buffer.closed(buffer.indices(range.clone())),
                 None => {
-                    let index = |at| tokens.partition_point(|t| t.span.range.start < at);
+                    let index = |at| tokens.partition_point(|t| (t.start as usize) < at);
                     index(range.start)..index(range.end)
                 }
             };
@@ -431,6 +479,7 @@ impl Expanded<'_> {
                 let calls = nested.remove(&(OUTPUT + output)).unwrap_or_default();
                 frames.push(Frame::new(Some(&stream.buffer), stream.pieces, calls, close));
             }
+            pieces.shrink_to_fit();
             self.streams
                 .insert(id, Stream::new(pieces, self.input.edition, Some(Fragment::Item))?);
         }
@@ -452,15 +501,14 @@ impl Expanded<'_> {
     }
 
     pub(super) fn pieces_at(&self, id: usize, node: SyntaxNode<'_>, range: Range<usize>) -> Result<Vec<Piece>, Error> {
-        let mut pieces = match self.stream(id) {
+        let pieces = match self.stream(id) {
             None => {
                 let mut tokens = physical(self.slot(), id, node)?;
-                tokens.retain(|p| range.contains(&p.span.range.start));
+                tokens.retain(|p| range.contains(&(p.start as usize)));
                 tokens
             }
             Some(s) => s.pieces[s.buffer.indices(range)].to_vec(),
         };
-        pieces.retain(|p| !p.trivia());
         let comment = |p: &Piece| matches!(p.kind, Kind::LineComment(_) | Kind::BlockComment(_));
         if !pieces.iter().any(comment) {
             return Ok(pieces);
@@ -499,10 +547,9 @@ impl Expanded<'_> {
         if let Some(stream) = self.stream(id) {
             let tokens = &stream.pieces[stream.buffer.indices(range.clone())];
             if let (Some(first), Some(last)) = (tokens.first(), tokens.last()) {
-                let mut span = first.span.clone();
-                if last.span.unit == span.unit && last.span.file == span.file && last.span.range.end >= span.range.start
-                {
-                    span.range.end = last.span.range.end;
+                let mut span = first.span();
+                if (last.unit, last.file) == (first.unit, first.file) && last.end >= first.start {
+                    span.range.end = last.end as usize;
                 }
                 return span;
             }
@@ -558,7 +605,7 @@ impl Expanded<'_> {
                 s.pieces.iter().enumerate().filter_map(|(i, p)| {
                     Some(Occurrence {
                         range: s.buffer.range(i)?,
-                        span: &p.span,
+                        span: p.span(),
                         step: p.step.as_deref()?,
                     })
                 })
@@ -614,10 +661,10 @@ impl Expanded<'_> {
                 if step.unit == self.slot() && step.contribution == Contribution::Combined {
                     return reads.contains(&step.call)
                         || names.contains(&(step.call, step.slot, step.repetition.as_slice()))
-                        || self.calls[step.call].arm.is_some() && includes(o.span);
+                        || self.calls[step.call].arm.is_some() && includes(&o.span);
                 }
             }
-            includes(o.span)
+            includes(&o.span)
         })
     }
 
@@ -628,11 +675,11 @@ impl Expanded<'_> {
         let (Some(declared), Some(used)) = (self.token(id, declaration), self.token(id, usage)) else {
             return false;
         };
-        let mut context = used.span.context;
+        let (declared, mut context) = (declared.span(), used.context as usize);
         // A captured token keeps its context. A template token can cross a mark only at the
         // definition site. A newer shadow must not capture it.
         for _ in 0..=self.calls.len() {
-            if context == declared.span.context {
+            if context == declared.context {
                 return true;
             }
             let Some(call) = context.checked_sub(1).and_then(|i| self.calls.get(i)) else {
@@ -645,10 +692,7 @@ impl Expanded<'_> {
             let Some(def) = call.definition.as_ref() else {
                 return false;
             };
-            if declared.span.unit != def.unit
-                || declared.span.file != def.file
-                || declared.span.range.start >= def.range.start
-            {
+            if declared.unit != def.unit || declared.file != def.file || declared.range.start >= def.range.start {
                 return false;
             }
             context = def.context;
@@ -656,21 +700,9 @@ impl Expanded<'_> {
         false
     }
 
-    /// Each token of a file with changes, as its range, then the file, the range and the context of its source.
-    pub fn tokens(&self, path: &str) -> Option<Vec<[usize; 6]>> {
-        let stream = self.streams.get(&self.file(path)?)?;
-        let token = |(i, p): (usize, &Piece)| {
-            let r = stream.buffer.range(i)?;
-            Some([
-                r.start,
-                r.end,
-                p.span.file,
-                p.span.range.start,
-                p.span.range.end,
-                p.span.context,
-            ])
-        };
-        Some(stream.pieces.iter().enumerate().filter_map(token).collect())
+    /// The tokens of a file with changes.
+    pub fn tokens(&self, path: &str) -> Option<Tokens<'_>> {
+        self.streams.get(&self.file(path)?).map(Tokens)
     }
 
     /// Generated token at a virtual byte position.
@@ -688,7 +720,7 @@ impl Expanded<'_> {
         }
         Some(Occurrence {
             range,
-            span: &p.span,
+            span: p.span(),
             step: p.step.as_deref()?,
         })
     }
@@ -778,7 +810,8 @@ impl Expanded<'_> {
         for (file, stream) in &self.streams {
             let mut after = candidate.streams[file].pieces.iter();
             for p in &stream.pieces {
-                if p.span.unit == self.links.slot && p.span.file == id && deleted.contains(&p.span.range.start) {
+                let span = p.span();
+                if span.unit == self.links.slot && span.file == id && deleted.contains(&span.range.start) {
                     if !matches!(
                         p.step.as_deref().map(|s| &s.contribution),
                         Some(Contribution::Capture(_))
@@ -796,7 +829,7 @@ impl Expanded<'_> {
                     || p.kind != q.kind
                     || p.step != q.step
                     || p.invisible != q.invisible
-                    || moved(&p.span) != q.span
+                    || moved(&span) != q.span()
                     || p.spacing != q.spacing && matches!(p.kind, Kind::Punct(_))
                 {
                     return false;

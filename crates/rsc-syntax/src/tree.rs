@@ -153,6 +153,8 @@ pub struct SyntaxTree<'s> {
     /// The same bytes as text. Malformed UTF-8 gives none.
     pub(crate) text: Option<&'s str>,
     pub(crate) tables: Tables,
+    /// The tree is a result of [`SyntaxTree::open`].
+    pub(crate) opened: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -177,6 +179,12 @@ impl<T> Table<T> {
             Self::Editable(Shared::new(data))
         } else {
             Self::Inline(data)
+        }
+    }
+
+    fn share(&mut self) {
+        if let Self::Inline(data) = self {
+            *self = Self::new(core::mem::take(data), true);
         }
     }
 }
@@ -206,7 +214,17 @@ impl<'s> SyntaxTree<'s> {
             source,
             text: str::from_utf8(source).ok(),
             tables,
+            opened: false,
         }
+    }
+
+    /// The same tree with tables that its clones share.
+    #[must_use]
+    pub fn shared(mut self) -> Self {
+        self.tables.leaves.share();
+        self.tables.nodes.share();
+        self.tables.errors.share();
+        self
     }
 
     /// The tree of tokens that all stand before the byte `end` of this source.
@@ -216,6 +234,7 @@ impl<'s> SyntaxTree<'s> {
             source,
             text: self.text.and_then(|t| t.get(..end)),
             tables: crate::parser::group(source, self.edition(), leaves, grammar),
+            opened: false,
         }
     }
 

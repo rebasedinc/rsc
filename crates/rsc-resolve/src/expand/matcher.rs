@@ -458,7 +458,7 @@ impl Program {
                             .fragment_with_features(f, at, |name| features.contains(name))
                             .map_err(|e| {
                                 let index = input.indices(e.range.start..usize::MAX).start;
-                                let mut span = args[index.min(args.len() - 1)].span.clone();
+                                let mut span = args[index.min(args.len() - 1)].span();
                                 if index == args.len() {
                                     span.range.start = span.range.end
                                 }
@@ -612,7 +612,7 @@ impl Template<'_, '_, '_> {
                 self.emit(tokens[i + 1].clone(), slot, path, None)?;
                 let last = self.output.last_mut().ok_or(Error::Definition)?;
                 let step = last.step.as_mut().ok_or(Error::Definition)?;
-                Arc::make_mut(step).contribution = super::Contribution::CrateRoot(tokens[i].span.unit);
+                Arc::make_mut(step).contribution = super::Contribution::CrateRoot(tokens[i].unit.into());
                 i += 2;
             } else if matches!(name, "{" | "$") {
                 let expression = self.program.expressions.get(&slot).ok_or(Error::Definition)?;
@@ -623,7 +623,7 @@ impl Template<'_, '_, '_> {
                 // Pass both tokens through with their own definition sites.
                 let Some((spec, levels)) = self.program.variables.get(name) else {
                     let variable = tokens.get(i + 1).ok_or(Error::Definition)?;
-                    if !Spec::Ident.starts(&tokens[i + 1..], tokens[i].span.edition) {
+                    if !Spec::Ident.starts(&tokens[i + 1..], tokens[i].edition) {
                         return Err(Error::Definition);
                     }
                     self.emit(tokens[i].clone(), slot, path, None)?;
@@ -729,7 +729,7 @@ impl Rules {
                     .map(|((name, path), range)| Capture {
                         name: (*name).to_owned(),
                         repetition: path.clone(),
-                        inputs: args[range.clone()].iter().map(|p| p.span.clone()).collect(),
+                        inputs: args[range.clone()].iter().map(Piece::span).collect(),
                     })
                     .collect();
                 let mut template = Template {

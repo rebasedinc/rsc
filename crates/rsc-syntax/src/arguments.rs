@@ -71,11 +71,16 @@ impl SyntaxTree<'_> {
     /// The same tree, where the group of a call of `println!`, `assert!`, `vec!`, `matches!` or another macro of the
     /// standard prelude holds the nodes of its arguments. A format string and the name of a named argument stay tokens.
     /// A group with other input stays opaque, and so does each group where `standard` denies the name of the macro.
+    /// A result of this function stays the same.
     #[must_use]
     pub fn open(mut self, standard: impl Fn(&[u8]) -> bool) -> Self {
-        let mut nodes = Vec::with_capacity(self.tables.nodes.len());
-        graft(self.root(), 0, &standard, DEPTH, &mut nodes);
-        self.tables.nodes = Table::new(nodes, false);
+        if !self.opened {
+            let mut nodes = Vec::with_capacity(self.tables.nodes.len());
+            graft(self.root(), 0, &standard, DEPTH, &mut nodes);
+            nodes.shrink_to_fit();
+            self.tables.nodes = Table::new(nodes, false);
+            self.opened = true;
+        }
         self
     }
 }

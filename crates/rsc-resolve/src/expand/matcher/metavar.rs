@@ -172,11 +172,9 @@ impl Template<'_, '_, '_> {
         path: &[usize],
     ) -> Result<(), Error> {
         let mut p = tokens[0].clone();
-        let end = &tokens[expr.width - 1].span;
-        if (p.span.unit, p.span.file, p.span.context) == (end.unit, end.file, end.context)
-            && p.span.range.start < end.range.end
-        {
-            p.span.range.end = end.range.end;
+        let end = &tokens[expr.width - 1];
+        if (p.unit, p.file, p.context) == (end.unit, end.file, end.context) && p.start < end.end {
+            p.end = end.end;
         }
         p.spacing = Spacing::Alone;
         let variable = |name: &str| self.program.variables.get(name).ok_or(Error::Definition);

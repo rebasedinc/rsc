@@ -2,7 +2,7 @@
 
 use rsc_syntax::{
     Base, Edition, Kind, Literal, NodeKind as N, ParseError, SyntaxNode,
-    stream::{Fragment, InputToken, Invisible, Spacing, Span, TokenBuffer},
+    stream::{Fragment, InputToken, Invisible, Spacing, TokenBuffer},
 };
 
 fn value(n: SyntaxNode<'_>) -> u32 {
@@ -20,20 +20,13 @@ fn value(n: SyntaxNode<'_>) -> u32 {
 #[test]
 fn invisible_precedence() {
     let number = Kind::Literal(Literal::Integer(Base::Decimal));
-    let span = Span {
-        unit: 0,
-        file: 4,
-        range: 11..12,
-        edition: Edition::E2021,
-        context: 5,
-    };
     for (origin, want) in [(Invisible::MetaVar(Fragment::Expr), 4), (Invisible::Procedural, 3)] {
         let token = |kind, text, invisible| InputToken {
             kind,
             text,
             spacing: Spacing::JointHidden,
             invisible,
-            span: &span,
+            edition: Edition::E2021,
         };
         let stream = TokenBuffer::new(
             Edition::E2024,
@@ -56,26 +49,19 @@ fn invisible_precedence() {
         assert_eq!(tree.diagnostics(), &[]);
         assert_eq!(value(tree.root()), want);
         assert_eq!(stream.origin(4).expect("closer").invisible, Some((origin, false)));
-        assert_eq!(stream.origin(1).expect("operand").span, span);
+        assert_eq!(stream.origin(1).expect("operand").edition, Edition::E2021);
     }
 }
 
 /// A separated operator must not become a shift. A mismatched invisible closer must not escape its capture.
 #[test]
 fn spacing_and_ends() {
-    let span = Span {
-        unit: 0,
-        file: 0,
-        range: 3..4,
-        edition: Edition::E2024,
-        context: 0,
-    };
     let token = |kind, text, spacing| InputToken {
         kind,
         text,
         spacing,
         invisible: None,
-        span: &span,
+        edition: Edition::E2024,
     };
     let name = token(Kind::Ident, "x", Spacing::Alone);
     let mut op = token(Kind::Punct(b'>'), ">", Spacing::Joint);
@@ -148,19 +134,12 @@ fn concat_values() {
 /// A strict capture must consume its own closing delimiters. A following empty visibility belongs to the next capture.
 #[test]
 fn invisible_fragment_extent() {
-    let span = Span {
-        unit: 0,
-        file: 0,
-        range: 8..9,
-        edition: Edition::E2024,
-        context: 1,
-    };
     let marker = |kind, open| InputToken {
         kind: Kind::Whitespace,
         text: "",
         spacing: Spacing::Alone,
         invisible: Some((Invisible::MetaVar(kind), open)),
-        span: &span,
+        edition: Edition::E2024,
     };
     let stream = TokenBuffer::new(
         Edition::E2024,
@@ -172,7 +151,7 @@ fn invisible_fragment_extent() {
                 text: "T",
                 spacing: Spacing::Alone,
                 invisible: None,
-                span: &span,
+                edition: Edition::E2024,
             },
             marker(Fragment::Path, false),
             marker(Fragment::Path, false),
@@ -189,22 +168,15 @@ fn invisible_fragment_extent() {
 /// Only invocation grammars can select code. A bare expression once bypassed the position check.
 #[test]
 fn cfg_select_position() {
-    let span = Span {
-        unit: 0,
-        file: 0,
-        range: 0..1,
-        edition: Edition::E2024,
-        context: 0,
-    };
     let token = |kind, text| InputToken {
         kind,
         text,
         spacing: Spacing::Joint,
-        span: &span,
+        edition: Edition::E2024,
         invisible: None,
     };
     let input = TokenBuffer::new(
-        span.edition,
+        Edition::E2024,
         [
             token(Kind::Punct(b'_'), "_"),
             token(Kind::Punct(b'='), "="),

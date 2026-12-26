@@ -59,21 +59,6 @@ pub enum Spacing {
     JointHidden,
 }
 
-/// The location and hygiene of one leaf, including each opening and closing delimiter.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Span {
-    /// Source unit in this revision. File numbers are local to this unit.
-    pub unit: usize,
-    /// Source index in this request.
-    pub file: usize,
-    /// Byte range in that source.
-    pub range: Range<usize>,
-    /// Expansion context. Zero denotes the root context.
-    pub context: usize,
-    /// Edition of the token.
-    pub edition: Edition,
-}
-
 /// A physical or invisible leaf. Both delimiters of a group have their own spans.
 #[derive(Clone, Debug)]
 pub struct InputToken<'a> {
@@ -85,17 +70,15 @@ pub struct InputToken<'a> {
     pub spacing: Spacing,
     /// Origin and side of an invisible delimiter. True opens a group.
     pub invisible: Option<(Invisible, bool)>,
-    /// Physical source and syntax context.
-    pub span: &'a Span,
+    /// Edition of the token.
+    pub edition: Edition,
 }
 
-/// Metadata of one input leaf. Synthetic separators have no entry.
-#[derive(Debug)]
+/// What the grammar reads of one input leaf beside its text. Synthetic separators have no entry.
+#[derive(Clone, Copy, Debug)]
 pub struct Origin {
-    /// Source position, edition and hygiene.
-    pub span: Span,
-    /// Adjacency before parsing.
-    pub spacing: Spacing,
+    /// Edition of the token.
+    pub edition: Edition,
     /// Invisible group kind and side.
     pub invisible: Option<(Invisible, bool)>,
 }
@@ -135,10 +118,13 @@ pub struct TokenBuffer {
     bytes: Vec<u8>,
     leaves: Vec<Leaf>,
     tables: Option<super::Tables>,
-    starts: Vec<usize>,
+    starts: Vec<u32>,
     origins: Vec<Origin>,
     edition: Edition,
 }
+
+// Each token of an expanded file pays this cost.
+const _: () = assert!(size_of::<Origin>() <= 4);
 
 impl TokenBuffer {
     /// Build the cursor from classified tokens. Keep one byte position for each invisible delimiter.
@@ -146,18 +132,20 @@ impl TokenBuffer {
     /// # Errors
     /// Reject malformed delimiters, empty physical leaves and buffers above 64 MiB.
     pub fn new<'a>(edition: Edition, tokens: impl IntoIterator<Item = InputToken<'a>>) -> Result<Self, ParseError> {
+        let tokens = tokens.into_iter();
+        let least = tokens.size_hint().0;
         let mut input = Self {
             edition,
             bytes: Vec::new(),
-            leaves: Vec::new(),
+            leaves: Vec::with_capacity(least),
             tables: None,
-            starts: Vec::new(),
-            origins: Vec::new(),
+            starts: Vec::with_capacity(least),
+            origins: Vec::with_capacity(least),
         };
         let mut groups = Vec::new();
         let mut separate = false;
         for token in tokens {
-            if input.starts.len() >= 2_097_152 || token.span.range.end < token.span.range.start {
+            if input.starts.len() >= 2_097_152 {
                 return Err(ParseError::SizeLimit);
             }
             let (kind, text) = if let Some((origin, open)) = token.invisible {
@@ -197,13 +185,12 @@ impl TokenBuffer {
             if separate && kind != Kind::Whitespace {
                 input.push(Kind::Whitespace, " ")?;
             }
-            input.starts.push(input.bytes.len());
+            let start = input.push(kind, text)?;
+            input.starts.push(start);
             input.origins.push(Origin {
-                span: token.span.clone(),
-                spacing: token.spacing,
+                edition: token.edition,
                 invisible: token.invisible,
             });
-            input.push(kind, text)?;
             separate = kind != Kind::Whitespace && token.spacing == Spacing::Alone;
         }
         if !groups.is_empty() {
@@ -212,19 +199,21 @@ impl TokenBuffer {
         Ok(input)
     }
 
-    fn push(&mut self, kind: Kind, text: &str) -> Result<(), ParseError> {
+    /// Add a leaf and return its start.
+    fn push(&mut self, kind: Kind, text: &str) -> Result<u32, ParseError> {
         if self.bytes.len().saturating_add(text.len()) > 64 << 20 {
             return Err(ParseError::SizeLimit);
         }
         let start = u32::try_from(self.bytes.len()).map_err(|_| ParseError::SizeLimit)?;
         self.leaves.push(Leaf { start, kind });
         self.bytes.extend_from_slice(text.as_bytes());
-        Ok(())
+        Ok(start)
     }
 
     /// Input token indices whose starts fall in this byte range.
     pub fn indices(&self, bytes: Range<usize>) -> Range<usize> {
-        self.starts.partition_point(|&s| s < bytes.start)..self.starts.partition_point(|&s| s < bytes.end)
+        let index = |at| self.starts.partition_point(|&s| (s as usize) < at);
+        index(bytes.start)..index(bytes.end)
     }
 
     /// Extend a range of tokens over the closing markers that follow it, for each invisible group that opens inside.
@@ -239,16 +228,21 @@ impl TokenBuffer {
         tokens.start..tokens.end + markers
     }
 
+    /// The first byte of an input token.
+    pub fn start(&self, index: usize) -> Option<usize> {
+        self.starts.get(index).map(|&start| start as usize)
+    }
+
     /// The byte range occupied by an input token, without an inserted separator.
     pub fn range(&self, index: usize) -> Option<Range<usize>> {
         let start = *self.starts.get(index)?;
-        let next = self.leaves().partition_point(|l| l.start as usize <= start);
-        Some(start..self.leaves().get(next).map_or(self.bytes.len(), |l| l.start as usize))
+        let next = self.leaves().partition_point(|l| l.start <= start);
+        Some(start as usize..self.leaves().get(next).map_or(self.bytes.len(), |l| l.start as usize))
     }
 
-    /// The original metadata for an input index, independent of the grammar view.
-    pub fn origin(&self, index: usize) -> Option<&Origin> {
-        self.origins.get(index)
+    /// The metadata for an input index, independent of the grammar view.
+    pub fn origin(&self, index: usize) -> Option<Origin> {
+        self.origins.get(index).copied()
     }
 
     fn parser(&self) -> Parser<'_> {
@@ -308,7 +302,7 @@ impl TokenBuffer {
         if let Some(error) = p.tree.errors.into_iter().next() {
             return Err(error);
         }
-        let condition = self.starts.partition_point(|&start| start < comma);
+        let condition = self.indices(0..comma).end;
         // Only the default message contains the condition text.
         let spelling = if condition + 1 < self.starts.len() {
             None
@@ -529,7 +523,7 @@ impl TokenBuffer {
                 range: self.bytes.len()..self.bytes.len(),
             });
         }
-        let offset = self.starts.get(at).copied().unwrap_or(self.bytes.len());
+        let offset = self.starts.get(at).map_or(self.bytes.len(), |&s| s as usize);
         let first = u32::try_from(self.leaves().partition_point(|l| (l.start as usize) < offset))
             .expect("bounded token buffer");
         let mut p = self.parser();
@@ -562,7 +556,7 @@ impl TokenBuffer {
             p.end
         };
         let end = super::offset(self.leaves(), self.bytes.len(), end);
-        let end = self.closed(at..self.starts.partition_point(|&s| s < end)).end;
+        let end = self.closed(at..self.indices(0..end).end).end;
         Ok(end - at)
     }
 }

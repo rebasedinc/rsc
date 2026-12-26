@@ -4,8 +4,8 @@
 use super::assertion::{Part, punct, write};
 use super::{Budget, Contribution::Definition, Error, Expanded, Piece, matcher, origins};
 use crate::Input;
-use rsc_syntax::Kind;
 use rsc_syntax::stream::Spacing::{Alone, JointHidden};
+use rsc_syntax::{Kind, ast::pos};
 
 impl Expanded<'_> {
     /// Write `k#format_args(ARGS, name = name)`. The last arguments are the names that the format string captures.
@@ -25,13 +25,13 @@ impl Expanded<'_> {
             .map_err(|e| Error::Syntax(e.reason))?;
         let literal = args.get(parts.template).ok_or(Error::Definition)?;
         // The value has the hygiene of the literal and the place of its name there.
-        let start = self.verbatim(literal).then_some(literal.span.range.start);
+        let start = self.verbatim(literal).then_some(literal.start as usize);
         let mut values = Vec::with_capacity(parts.captures.len());
         for (name, bytes) in parts.captures {
             let mut value = literal.clone();
             value.name(name)?;
             if let Some(start) = start {
-                value.span.range = start + bytes.start..start + bytes.end;
+                (value.start, value.end) = (pos(start + bytes.start), pos(start + bytes.end));
             }
             values.push(value);
         }
@@ -59,7 +59,7 @@ impl Expanded<'_> {
 
     // A documentation comment becomes a literal with other bytes. The request holds only the sources of this unit.
     fn verbatim(&self, token: &Piece) -> bool {
-        let span = &token.span;
+        let span = token.span();
         let source = self.path(span.file).and_then(|path| self.source(path));
         span.unit != self.slot() || source.and_then(|s| s.get(span.range.clone())) == Some(token.text().as_bytes())
     }

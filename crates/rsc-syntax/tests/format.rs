@@ -5,10 +5,11 @@ use rsc_syntax::{
     Edition, Element, Kind, NodeKind as N, ParseError,
     format::Options,
     lex,
-    stream::{InputToken, Spacing, Span, TokenBuffer},
+    stream::{InputToken, Spacing, TokenBuffer},
 };
+use std::ops::Range;
 
-fn buffer(input: &str) -> (TokenBuffer, Vec<Span>) {
+fn buffer(input: &str) -> (TokenBuffer, Vec<Range<usize>>) {
     let mut tokens = lex(input.as_bytes(), Edition::E2024).peekable();
     let mut leaves = Vec::new();
     while let Some(token) = tokens.next() {
@@ -17,25 +18,18 @@ fn buffer(input: &str) -> (TokenBuffer, Vec<Span>) {
             Some(Kind::Punct(_)) if matches!(token.kind, Kind::Punct(_)) => Spacing::Joint,
             _ => Spacing::Alone,
         };
-        let span = Span {
-            unit: 0,
-            file: 0,
-            range: token.range,
-            context: 0,
-            edition: Edition::E2024,
-        };
         if token.kind != Kind::Whitespace {
-            leaves.push((token.kind, spacing, span));
+            leaves.push((token.kind, spacing, token.range));
         }
     }
     let buffer = TokenBuffer::new(
         Edition::E2024,
-        leaves.iter().map(|(kind, spacing, span)| InputToken {
+        leaves.iter().map(|(kind, spacing, range)| InputToken {
             kind: *kind,
-            text: input.get(span.range.clone()).expect("token"),
+            text: input.get(range.clone()).expect("token"),
             spacing: *spacing,
             invisible: None,
-            span,
+            edition: Edition::E2024,
         }),
     )
     .expect("tokens");
@@ -46,7 +40,7 @@ fn buffer(input: &str) -> (TokenBuffer, Vec<Span>) {
 fn captures(input: &str) -> Result<Vec<(String, &str)>, ParseError> {
     let (buffer, spans) = buffer(input);
     let args = buffer.format_args().map_err(|error| error.reason)?;
-    let start = spans[args.template].range.start;
+    let start = spans[args.template].start;
     Ok(args
         .captures
         .into_iter()
