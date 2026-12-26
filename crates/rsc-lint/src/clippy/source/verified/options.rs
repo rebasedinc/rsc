@@ -3,51 +3,30 @@ use eager::eager;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &["clippy::panicking_unwrap", "clippy::unnecessary_unwrap"],
+        "panicking_unwrap unnecessary_unwrap",
         Check::Body(&[Form::Method], unwraps::run),
     ),
-    Row(&["clippy::unnecessary_wraps"], Check::Node(&[Form::Fn], wraps)),
+    Row("unnecessary_wraps", Check::Node(&[Form::Fn], wraps)),
     Row(
-        &[
-            "clippy::panic_in_result_fn",
-            "clippy::single_option_map",
-            "clippy::unwrap_in_result",
-        ],
+        "panic_in_result_fn single_option_map unwrap_in_result",
         Check::Node(&[Form::Fn], fallible),
     ),
-    Row(&["clippy::question_mark"], Check::Node(&[Form::Match], try_match)),
-    Row(&["clippy::question_mark"], Check::Node(&[Form::If], early_return)),
-    Row(&["clippy::match_result_ok"], Check::Node(&[Form::If], matched)),
+    Row("question_mark", Check::Node(&[Form::Match], try_match)),
+    Row("question_mark", Check::Node(&[Form::If], early_return)),
+    Row("match_result_ok", Check::Node(&[Form::If], matched)),
+    Row("option_if_let_else", Check::Body(&[Form::If, Form::Match], if_let_else)),
+    Row("assertions_on_result_states", Check::Node(&[Form::Macro], asserted)),
     Row(
-        &["clippy::option_if_let_else"],
-        Check::Body(&[Form::If, Form::Match], if_let_else),
-    ),
-    Row(
-        &["clippy::assertions_on_result_states"],
-        Check::Node(&[Form::Macro], asserted),
-    ),
-    Row(
-        &[
-            "clippy::needless_return_with_question_mark",
-            "clippy::option_map_unit_fn",
-            "clippy::result_map_unit_fn",
-            "clippy::unused_result_ok",
-        ],
+        "needless_return_with_question_mark option_map_unit_fn result_map_unit_fn unused_result_ok",
         Check::Node(&[Form::Statement], statement),
     ),
+    Row("needless_question_mark", Check::Body(&[Form::Call], rewrapped)),
     Row(
-        &["clippy::needless_question_mark"],
-        Check::Body(&[Form::Call], rewrapped),
-    ),
-    Row(
-        &[
-            "clippy::manual_option_as_slice",
-            "clippy::unnecessary_map_on_constructor",
-        ],
+        "manual_option_as_slice unnecessary_map_on_constructor",
         Check::Node(&[Form::Method], mapped),
     ),
     Row(
-        &["clippy::question_mark_used"],
+        "question_mark_used",
         Check::Node(&[Form::Try], |cx, n, out| {
             // The rule does not read constants yet.
             if cx.outer.is_some() {

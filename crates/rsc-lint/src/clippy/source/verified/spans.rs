@@ -1,32 +1,18 @@
 use super::*;
 
 pub(super) const ROWS: &[Row] = &[
+    Row("range_minus_one range_plus_one", Check::Node(&[Form::For], counted)),
+    Row("reversed_empty_ranges", Check::Node(&[Form::Range], reversed)),
     Row(
-        &["clippy::range_minus_one", "clippy::range_plus_one"],
-        Check::Node(&[Form::For], counted),
-    ),
-    Row(
-        &["clippy::reversed_empty_ranges"],
-        Check::Node(&[Form::Range], reversed),
-    ),
-    Row(
-        &[
-            "clippy::byte_char_slices",
-            "clippy::deref_by_slicing",
-            "clippy::redundant_slicing",
-        ],
+        "byte_char_slices deref_by_slicing redundant_slicing",
         Check::Node(&[Form::Prefix], borrow),
     ),
     Row(
-        &[
-            "clippy::cmp_null",
-            "clippy::manual_slice_size_calculation",
-            "clippy::ptr_eq",
-        ],
+        "cmp_null manual_slice_size_calculation ptr_eq",
         Check::Node(&[Form::Binary], comparison),
     ),
-    Row(&["clippy::explicit_deref_methods"], Check::Node(&[Form::Method], deref)),
-    Row(&["clippy::unnecessary_mut_passed"], Check::Node(&[Form::Call], passed)),
+    Row("explicit_deref_methods", Check::Node(&[Form::Method], deref)),
+    Row("unnecessary_mut_passed", Check::Node(&[Form::Call], passed)),
 ];
 
 fn counted<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {

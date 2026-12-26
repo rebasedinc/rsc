@@ -10,16 +10,11 @@ const EMPTY: &str = "clippy::comparison_to_empty";
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &[
-            "clippy::bool_comparison",
-            EMPTY,
-            "clippy::len_zero",
-            "clippy::partialeq_to_none",
-        ],
+        "bool_comparison comparison_to_empty len_zero partialeq_to_none",
         Check::Body(&[Form::Binary], operator),
     ),
-    Row(&[EMPTY], Check::Body(&[Form::Let], pattern)),
-    Row(&[EMPTY], Check::Body(&[Form::Method], call)),
+    Row("comparison_to_empty", Check::Body(&[Form::Let], pattern)),
+    Row("comparison_to_empty", Check::Body(&[Form::Method], call)),
 ];
 
 fn operator<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {

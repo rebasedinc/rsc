@@ -9,7 +9,7 @@ const LATE: &str = "clippy::needless_late_init";
 const STEPS: usize = 16;
 
 pub(super) const ROWS: &[Row] = &[Row(
-    &[LATE, "clippy::redundant_locals"],
+    "needless_late_init redundant_locals",
     Check::Body(&[Form::Block], check),
 )];
 

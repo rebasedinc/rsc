@@ -12,15 +12,12 @@ const REMOVALS: [(&str, &str, &str, &str, u32); 4] = [
 ];
 
 pub(super) const ROWS: &[Row] = &[
-    Row(&["clippy::manual_retain"], Check::Body(&[Form::Binary], retained)),
-    Row(&["clippy::manual_pop_if"], Check::Body(&[Form::If], removal)),
+    Row("manual_retain", Check::Body(&[Form::Binary], retained)),
+    Row("manual_pop_if", Check::Body(&[Form::If], removal)),
+    Row("map_entry set_contains_or_insert", Check::Node(&[Form::If], inserted)),
+    Row("assert_is_empty", Check::Node(&[Form::Macro], asserted)),
     Row(
-        &["clippy::map_entry", "clippy::set_contains_or_insert"],
-        Check::Node(&[Form::If], inserted),
-    ),
-    Row(&["clippy::assert_is_empty"], Check::Node(&[Form::Macro], asserted)),
-    Row(
-        &["clippy::collection_is_never_read"],
+        "collection_is_never_read",
         Check::Node(&[Form::Statement], |cx, n, out| {
             if let Some((p, v)) = binding(n)
                 && src(v) == "Vec::new()"
@@ -38,7 +35,7 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &["clippy::zero_sized_map_values"],
+        "zero_sized_map_values",
         Check::Node(&[Form::Path], |_, n, out| {
             if src(n).starts_with("HashMap::<")
                 && let Some(t) = src(n).strip_suffix("::new")
@@ -53,7 +50,7 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &["clippy::same_length_and_capacity"],
+        "same_length_and_capacity",
         Check::Node(&[Form::Call], |_, n, out| {
             if direct_call(n, "Vec::from_raw_parts").is_some()
                 && let [_, _, len, cap] = n.child_nodes().collect::<Vec<_>>().as_slice()
@@ -68,7 +65,7 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &["clippy::tuple_array_conversions"],
+        "tuple_array_conversions",
         Check::Node(&[Form::Aggregate], |cx, n, out| {
             let len = n.child_nodes().count();
             if let Some(key) = first(n).and_then(first).map(src)

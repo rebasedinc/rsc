@@ -13,36 +13,22 @@ fn bytes(s: &str) -> Option<u64> {
 }
 
 pub(super) const ROWS: &[Row] = &[
-    Row(&["clippy::large_const_arrays"], Check::Node(&[Form::Const], constant)),
+    Row("large_const_arrays", Check::Node(&[Form::Const], constant)),
     Row(
-        &["clippy::default_union_representation", "clippy::trailing_empty_array"],
+        "default_union_representation trailing_empty_array",
         Check::Node(&[Form::Struct, Form::Union], represented),
     ),
     Row(
-        &["clippy::enum_clike_unportable_variant", "clippy::large_enum_variant"],
+        "enum_clike_unportable_variant large_enum_variant",
         Check::Node(&[Form::Enum], variants),
     ),
     Row(
-        &[
-            "clippy::boxed_local",
-            "clippy::large_types_passed_by_value",
-            "clippy::trivially_copy_pass_by_ref",
-            "clippy::unnecessary_box_returns",
-        ],
+        "boxed_local large_types_passed_by_value trivially_copy_pass_by_ref unnecessary_box_returns",
         Check::Node(&[Form::Fn], passed),
     ),
-    Row(
-        &["clippy::large_stack_arrays"],
-        Check::Node(&[Form::Aggregate], stacked),
-    ),
-    Row(
-        &["clippy::size_of_in_element_count"],
-        Check::Node(&[Form::Call], counted),
-    ),
-    Row(
-        &["clippy::unnecessary_box_pin"],
-        Check::Node(&[Form::Statement], pinned),
-    ),
+    Row("large_stack_arrays", Check::Node(&[Form::Aggregate], stacked)),
+    Row("size_of_in_element_count", Check::Node(&[Form::Call], counted)),
+    Row("unnecessary_box_pin", Check::Node(&[Form::Statement], pinned)),
 ];
 
 fn constant<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {

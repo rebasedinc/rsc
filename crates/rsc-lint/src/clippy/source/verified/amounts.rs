@@ -17,7 +17,7 @@ const RESULTS: [&str; 9] = [
     "unwrap_or_else",
 ];
 
-pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
 
 fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
     let root = cx.root;

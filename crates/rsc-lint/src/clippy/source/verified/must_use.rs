@@ -199,7 +199,7 @@ pub(super) const REASON: &str = "clippy::must_use_without_reason";
 const CANDIDATE: &str = "clippy::must_use_candidate";
 
 pub(super) const ROWS: &[Row] = &[Row(
-    &["clippy::double_must_use", CANDIDATE, "clippy::must_use_unit", REASON],
+    "double_must_use must_use_candidate must_use_unit must_use_without_reason",
     Check::Node(&[super::Form::Fn], check),
 )];
 

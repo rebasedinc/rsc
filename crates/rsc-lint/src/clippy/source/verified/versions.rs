@@ -11,8 +11,8 @@ use super::*;
 const RULE: &str = "clippy::incompatible_msrv";
 
 pub(super) const ROWS: &[Row] = &[
-    Row(&[RULE], Check::Node(&[Form::Path], path)),
-    Row(&[RULE], Check::Body(&[Form::Method], call)),
+    Row("incompatible_msrv", Check::Node(&[Form::Path], path)),
+    Row("incompatible_msrv", Check::Body(&[Form::Method], call)),
 ];
 
 fn report(cx: &Cx<'_>, span: Span, found: Option<stability::Stable>, constant: bool, out: &mut Output) {

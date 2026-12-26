@@ -22,39 +22,19 @@ const DOCUMENTED: &[Form] = &[
 ];
 
 pub(super) const ROWS: &[Row] = &[
+    Row("doc_include_without_cfg", Check::Node(&[Form::Attribute], include)),
     Row(
-        &["clippy::doc_include_without_cfg"],
-        Check::Node(&[Form::Attribute], include),
-    ),
-    Row(
-        &[
-            "clippy::missing_errors_doc",
-            "clippy::missing_panics_doc",
-            "clippy::missing_safety_doc",
-            "clippy::unnecessary_safety_doc",
-        ],
+        "missing_errors_doc missing_panics_doc missing_safety_doc unnecessary_safety_doc",
         Check::Node(&[Form::Fn, Form::Trait], sections),
     ),
     Row(
-        &["clippy::doc_markdown", "clippy::doc_paragraphs_missing_punctuation"],
+        "doc_markdown doc_paragraphs_missing_punctuation",
         Check::Node(DOCUMENTED, prose),
     ),
     Row(
-        &[
-            "clippy::doc_broken_link",
-            "clippy::doc_comment_double_space_linebreaks",
-            "clippy::doc_lazy_continuation",
-            "clippy::doc_link_code",
-            "clippy::doc_link_with_quotes",
-            "clippy::doc_nested_refdefs",
-            "clippy::doc_overindented_list_items",
-            "clippy::doc_suspicious_footnotes",
-            "clippy::empty_docs",
-            "clippy::needless_doctest_main",
-            "clippy::suspicious_doc_comments",
-            "clippy::test_attr_in_doctest",
-            "clippy::too_long_first_doc_paragraph",
-        ],
+        "doc_broken_link doc_comment_double_space_linebreaks doc_lazy_continuation doc_link_code \
+         doc_link_with_quotes doc_nested_refdefs doc_overindented_list_items doc_suspicious_footnotes empty_docs \
+         needless_doctest_main suspicious_doc_comments test_attr_in_doctest too_long_first_doc_paragraph",
         Check::Node(DOCUMENTED, blocks),
     ),
 ];

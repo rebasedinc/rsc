@@ -2,19 +2,19 @@ use super::*;
 use rsc_analysis::Ty;
 
 pub(super) const ROWS: &[Row] = &[
-    Row(&["clippy::non_std_lazy_statics"], Check::Node(&[Form::Static], lazy)),
-    Row(&["clippy::manual_is_ascii_check"], Check::Node(&[Form::Macro], ascii)),
-    Row(&["clippy::manual_take"], Check::Node(&[Form::If], taken)),
+    Row("non_std_lazy_statics", Check::Node(&[Form::Static], lazy)),
+    Row("manual_is_ascii_check", Check::Node(&[Form::Macro], ascii)),
+    Row("manual_take", Check::Node(&[Form::If], taken)),
     Row(
-        &["clippy::pathbuf_init_then_push", "clippy::read_zero_byte_vec"],
+        "pathbuf_init_then_push read_zero_byte_vec",
         Check::Node(&[Form::Statement], pushed),
     ),
     Row(
-        &["clippy::manual_instant_elapsed", "clippy::unchecked_time_subtraction"],
+        "manual_instant_elapsed unchecked_time_subtraction",
         Check::Node(&[Form::Binary], subtracted),
     ),
     Row(
-        &["clippy::manual_main_separator_str"],
+        "manual_main_separator_str",
         Check::Node(&[Form::Prefix], |_, n, out| {
             if src(n) == "&std::path::MAIN_SEPARATOR.to_string()" {
                 out.add(
@@ -27,22 +27,15 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &[
-            "clippy::non_octal_unix_permissions",
-            "clippy::permissions_set_readonly_false",
-        ],
+        "non_octal_unix_permissions permissions_set_readonly_false",
         Check::Body(&[Form::Call, Form::Method], permissions),
     ),
     Row(
-        &["clippy::bufreader_stdin", "clippy::duration_suboptimal_units"],
+        "bufreader_stdin duration_suboptimal_units",
         Check::Node(&[Form::Call], call),
     ),
     Row(
-        &[
-            "clippy::explicit_write",
-            "clippy::ineffective_open_options",
-            "clippy::zombie_processes",
-        ],
+        "explicit_write ineffective_open_options zombie_processes",
         Check::Node(&[Form::Method], chained),
     ),
 ];

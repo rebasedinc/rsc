@@ -2,11 +2,11 @@ use super::*;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &["clippy::ignored_unit_patterns", "clippy::manual_let_else"],
+        "ignored_unit_patterns manual_let_else",
         Check::Node(&[Form::Statement], statement),
     ),
     Row(
-        &["clippy::pattern_type_mismatch"],
+        "pattern_type_mismatch",
         Check::Node(&[Form::Match], |_, n, out| {
             if src(n).starts_with("match &")
                 && let Some(p) = nodes(n, N::Pattern).next()
@@ -21,37 +21,17 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &[
-            "clippy::block_scrutinee",
-            "clippy::branches_sharing_code",
-            "clippy::equatable_if_let",
-            "clippy::redundant_else",
-            "clippy::same_functions_in_if_condition",
-        ],
+        "block_scrutinee branches_sharing_code equatable_if_let redundant_else same_functions_in_if_condition",
         Check::Node(&[Form::If], condition),
     ),
+    Row("blocks_in_conditions", Check::Body(&[Form::If, Form::Match], braces)),
     Row(
-        &["clippy::blocks_in_conditions"],
-        Check::Body(&[Form::If, Form::Match], braces),
-    ),
-    Row(
-        &[
-            "clippy::manual_range_patterns",
-            "clippy::needless_borrowed_reference",
-            "clippy::ref_patterns",
-            "clippy::rest_pattern_accessible_field",
-            "clippy::unnecessary_rest_pattern",
-        ],
+        "manual_range_patterns needless_borrowed_reference ref_patterns rest_pattern_accessible_field \
+         unnecessary_rest_pattern",
         Check::Node(&[Form::Pattern, Form::PatternField], pattern),
     ),
-    Row(
-        &["clippy::useless_let_if_seq"],
-        Check::Node(&[Form::Block], initialized),
-    ),
-    Row(
-        &["clippy::ref_binding_to_reference"],
-        Check::Node(&[Form::Fn], referenced),
-    ),
+    Row("useless_let_if_seq", Check::Node(&[Form::Block], initialized)),
+    Row("ref_binding_to_reference", Check::Node(&[Form::Fn], referenced)),
 ];
 
 fn statement<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {

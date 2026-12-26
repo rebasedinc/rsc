@@ -2,43 +2,25 @@ use super::*;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &[
-            "clippy::empty_enum_variants_with_brackets",
-            "clippy::empty_enums",
-            "clippy::empty_structs_with_brackets",
-            "clippy::exhaustive_enums",
-            "clippy::exhaustive_structs",
-            "clippy::pub_underscore_fields",
-            "clippy::struct_excessive_bools",
-            "clippy::upper_case_acronyms",
-        ],
+        "empty_enum_variants_with_brackets empty_enums empty_structs_with_brackets exhaustive_enums \
+         exhaustive_structs pub_underscore_fields struct_excessive_bools upper_case_acronyms",
         Check::Node(&[Form::Struct, Form::Enum], declaration),
     ),
     Row(
-        &[
-            "clippy::derivable_impls",
-            "clippy::empty_drop",
-            "clippy::new_without_default",
-        ],
+        "derivable_impls empty_drop new_without_default",
         Check::Node(&[Form::Impl], implementation),
     ),
+    Row("multiple_inherent_impl", Check::Node(&[Form::Impl], repeated)),
     Row(
-        &["clippy::multiple_inherent_impl"],
-        Check::Node(&[Form::Impl], repeated),
-    ),
-    Row(
-        &["clippy::fn_params_excessive_bools", "clippy::inline_fn_without_body"],
+        "fn_params_excessive_bools inline_fn_without_body",
         Check::Node(&[Form::Fn], signature),
     ),
     Row(
-        &[
-            "clippy::inconsistent_struct_constructor",
-            "clippy::init_numbered_fields",
-        ],
+        "inconsistent_struct_constructor init_numbered_fields",
         Check::Node(&[Form::Aggregate], constructor),
     ),
     Row(
-        &["clippy::default_constructed_unit_structs"],
+        "default_constructed_unit_structs",
         Check::Body(&[Form::Call], super::defaults::unit),
     ),
 ];

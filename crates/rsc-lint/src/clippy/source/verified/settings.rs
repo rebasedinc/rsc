@@ -1,9 +1,6 @@
 use super::*;
 
-pub(super) const ROWS: &[Row] = &[Row(
-    &["clippy::cognitive_complexity"],
-    Check::Node(&[Form::Fn], complexity),
-)];
+pub(super) const ROWS: &[Row] = &[Row("cognitive_complexity", Check::Node(&[Form::Fn], complexity))];
 
 fn complexity<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
     let limit = cx.limit("cognitive-complexity-threshold");

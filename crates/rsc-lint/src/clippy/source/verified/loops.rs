@@ -3,7 +3,7 @@ use rsc_analysis::{Ty, Typed};
 use super::copies::Copies;
 use super::*;
 
-pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
 
 fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
     let root = cx.root;

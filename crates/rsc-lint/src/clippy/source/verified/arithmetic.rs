@@ -4,9 +4,12 @@ use rsc_analysis::Ty;
 const LEGACY: &str = "clippy::legacy_numeric_constants";
 
 pub(super) const ROWS: &[Row] = &[
-    Row(&[LEGACY], Check::Node(&[Form::Path, Form::Call], legacy)),
     Row(
-        &[LEGACY],
+        "legacy_numeric_constants",
+        Check::Node(&[Form::Path, Form::Call], legacy),
+    ),
+    Row(
+        "legacy_numeric_constants",
         Check::Node(&[Form::Use], |cx, n, out| {
             if cx.minor >= LEGACY_SINCE {
                 imported(n, &mut |span, message, _| {
@@ -16,12 +19,12 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &["clippy::default_numeric_fallback", "clippy::lossy_float_literal"],
+        "default_numeric_fallback lossy_float_literal",
         Check::Node(&[Form::Statement], literal),
     ),
-    Row(&["clippy::manual_checked_ops"], Check::Body(&[Form::If], divided)),
+    Row("manual_checked_ops", Check::Body(&[Form::If], divided)),
     Row(
-        &["clippy::neg_cmp_op_on_partial_ord"],
+        "neg_cmp_op_on_partial_ord",
         Check::Node(&[Form::Prefix], |cx, n, out| {
             if src(n).starts_with('!')
                 && let Some((a, _)) = arg(n).and_then(|x| op(x, "<"))
@@ -36,14 +39,8 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &[
-            "clippy::checked_conversions",
-            "clippy::imprecise_flops",
-            "clippy::manual_ilog2",
-            "clippy::mismatched_bit_width_type",
-            "clippy::non_zero_suggestions",
-            "clippy::suboptimal_flops",
-        ],
+        "checked_conversions imprecise_flops manual_ilog2 mismatched_bit_width_type non_zero_suggestions \
+         suboptimal_flops",
         Check::Node(&[Form::Binary], |cx, n, out| {
             if let Some(f) = cx.inner {
                 arithmetic(f, n, out);

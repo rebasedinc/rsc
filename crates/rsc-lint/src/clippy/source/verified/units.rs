@@ -2,7 +2,7 @@ use super::*;
 use rsc_analysis::Ty;
 
 pub(super) const ROWS: &[Row] = &[Row(
-    &["clippy::let_unit_value"],
+    "let_unit_value",
     Check::Body(&[Form::Binary, Form::Statement], check),
 )];
 

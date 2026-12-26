@@ -2,23 +2,13 @@ use super::*;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &[
-            "clippy::alloc_instead_of_core",
-            "clippy::enum_glob_use",
-            "clippy::missing_enforced_import_renames",
-            "clippy::std_instead_of_alloc",
-            "clippy::std_instead_of_core",
-            "clippy::unused_trait_names",
-            "clippy::wildcard_imports",
-        ],
+        "alloc_instead_of_core enum_glob_use missing_enforced_import_renames std_instead_of_alloc \
+         std_instead_of_core unused_trait_names wildcard_imports",
         Check::Node(&[Form::Use], import),
     ),
-    Row(
-        &["clippy::redundant_pub_crate"],
-        Check::Node(&[Form::Visibility], crate_visible),
-    ),
-    Row(&["clippy::use_self"], Check::Node(&[Form::Impl], use_self)),
-    Row(&["clippy::absolute_paths"], Check::Node(&[Form::Path], absolute)),
+    Row("redundant_pub_crate", Check::Node(&[Form::Visibility], crate_visible)),
+    Row("use_self", Check::Node(&[Form::Impl], use_self)),
+    Row("absolute_paths", Check::Node(&[Form::Path], absolute)),
 ];
 
 fn import<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {

@@ -67,8 +67,15 @@ impl<'a> Entry<'a> {
 
 /// Find a pinned Clippy rule by canonical name. Groups never have their own verdict.
 pub fn clippy(name: &str) -> Option<Entry<'static>> {
-    let index = pinned::RULES.binary_search_by_key(&name, |entry| entry.name).ok()?;
-    Some(pinned::RULES[index])
+    rule(name.strip_prefix(CLIPPY)?)
+}
+
+const CLIPPY: &str = "clippy::";
+
+/// Find a pinned Clippy rule by its name below `clippy::`.
+pub(crate) fn rule(name: &str) -> Option<Entry<'static>> {
+    let index = pinned::RULES.binary_search_by_key(&Some(name), |entry| entry.name.strip_prefix(CLIPPY));
+    index.ok().map(|index| pinned::RULES[index])
 }
 
 /// Whether each row names a pinned Clippy rule, in the order of the catalog. A table by rule name can check itself with

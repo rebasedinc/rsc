@@ -14,11 +14,7 @@ enum Index {
 }
 
 pub(super) const ROWS: &[Row] = &[Row(
-    &[
-        "clippy::indexing_slicing",
-        "clippy::out_of_bounds_indexing",
-        "clippy::string_slice",
-    ],
+    "indexing_slicing out_of_bounds_indexing string_slice",
     Check::Body(&[Form::Index], check),
 )];
 

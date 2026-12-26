@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 const SINGLE_RANGE: &str = "clippy::single_range_in_vec_init";
 
-pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
 
 fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
     let root = cx.root;

@@ -1,7 +1,7 @@
 use super::*;
 use rsc_resolve::{Named, PRELUDE};
 
-pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
 
 fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
     let root = cx.root;

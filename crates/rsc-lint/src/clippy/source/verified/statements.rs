@@ -6,41 +6,25 @@ use rsc_syntax::{Base, Literal};
 use super::*;
 
 pub(super) const ROWS: &[Row] = &[
+    Row("items_after_statements", Check::Node(&[Form::Fn], items_after)),
     Row(
-        &["clippy::items_after_statements"],
-        Check::Node(&[Form::Fn], items_after),
-    ),
-    Row(
-        &["clippy::implicit_return"],
+        "implicit_return",
         Check::Node(&[Form::Fn, Form::Closure, Form::Async], returned),
     ),
     Row(
-        &[
-            "clippy::shadow_reuse",
-            "clippy::shadow_same",
-            "clippy::shadow_unrelated",
-        ],
+        "shadow_reuse shadow_same shadow_unrelated",
         Check::Node(&[Form::Fn], shadows),
     ),
     Row(
-        &[
-            "clippy::no_effect_underscore_binding",
-            "clippy::used_underscore_binding",
-        ],
+        "no_effect_underscore_binding used_underscore_binding",
         Check::Node(&[Form::Fn], underscores),
     ),
     Row(
-        &["clippy::let_underscore_must_use", "clippy::let_underscore_untyped"],
+        "let_underscore_must_use let_underscore_untyped",
         Check::Node(&[Form::Statement], dropped),
     ),
     Row(
-        &[
-            "clippy::no_effect",
-            "clippy::short_circuit_statement",
-            "clippy::unit_arg",
-            "clippy::unit_cmp",
-            "clippy::unnecessary_operation",
-        ],
+        "no_effect short_circuit_statement unit_arg unit_cmp unnecessary_operation",
         Check::Node(&[Form::Statement], discarded),
     ),
 ];

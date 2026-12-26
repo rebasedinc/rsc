@@ -5,7 +5,7 @@ use super::{defaults::words, *};
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &["clippy::missing_docs_in_private_items"],
+        "missing_docs_in_private_items",
         Check::Node(
             &[
                 Form::Fn,
@@ -23,39 +23,33 @@ pub(super) const ROWS: &[Row] = &[
             docs,
         ),
     ),
-    Row(&["clippy::manual_non_exhaustive"], Check::Node(&[Form::Struct], closed)),
+    Row("manual_non_exhaustive", Check::Node(&[Form::Struct], closed)),
+    Row("manual_non_exhaustive", Check::Node(&[Form::Enum], hidden_variant)),
+    Row("new_ret_no_self", Check::Node(&[Form::Fn], constructor)),
+    Row("should_implement_trait", Check::Node(&[Form::Fn], confused)),
+    Row("wrong_self_convention", Check::Node(&[Form::Fn], convention)),
     Row(
-        &["clippy::manual_non_exhaustive"],
-        Check::Node(&[Form::Enum], hidden_variant),
-    ),
-    Row(&["clippy::new_ret_no_self"], Check::Node(&[Form::Fn], constructor)),
-    Row(&["clippy::should_implement_trait"], Check::Node(&[Form::Fn], confused)),
-    Row(&["clippy::wrong_self_convention"], Check::Node(&[Form::Fn], convention)),
-    Row(
-        &[
-            "clippy::missing_inline_in_public_items",
-            "clippy::return_self_not_must_use",
-        ],
+        "missing_inline_in_public_items return_self_not_must_use",
         Check::Node(&[Form::Fn], exported_function),
     ),
     Row(
-        &["clippy::self_named_constructors", "clippy::unused_self"],
+        "self_named_constructors unused_self",
         Check::Node(&[Form::Fn], method_item),
     ),
     Row(
-        &["clippy::missing_fields_in_debug", "clippy::same_name_method"],
+        "missing_fields_in_debug same_name_method",
         Check::Node(&[Form::Impl], implementation),
     ),
     Row(
-        &["clippy::field_reassign_with_default"],
+        "field_reassign_with_default",
         Check::Body(&[Form::Statement], super::defaults::check),
     ),
     Row(
-        &["clippy::needless_update", "clippy::unnecessary_struct_initialization"],
+        "needless_update unnecessary_struct_initialization",
         Check::Node(&[Form::Aggregate], updated),
     ),
     Row(
-        &["clippy::used_underscore_items"],
+        "used_underscore_items",
         Check::Node(&[Form::Path], |cx, n, out| {
             // The rule reads free functions and inherent methods, and no method of a trait yet.
             let own = |f| {
@@ -72,7 +66,7 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &["clippy::unneeded_struct_pattern"],
+        "unneeded_struct_pattern",
         Check::Node(&[Form::Pattern], |_, n, out| {
             if src(n) == "None{}" {
                 out.add(

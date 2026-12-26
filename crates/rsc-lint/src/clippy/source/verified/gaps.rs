@@ -44,10 +44,7 @@ struct Gap<'a> {
 }
 
 pub(super) const ROWS: &[Row] = &[Row(
-    &[
-        "clippy::empty_line_after_doc_comments",
-        "clippy::empty_line_after_outer_attr",
-    ],
+    "empty_line_after_doc_comments empty_line_after_outer_attr",
     Check::Node(
         &[
             Form::Fn,

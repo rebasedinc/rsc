@@ -4,36 +4,21 @@ use super::*;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &["clippy::manual_noop_waker", "clippy::non_send_fields_in_send_ty"],
+        "manual_noop_waker non_send_fields_in_send_ty",
         Check::Node(&[Form::Impl], implementation),
     ),
+    Row("unused_async unused_async_trait_impl", Check::Node(&[Form::Fn], unused)),
     Row(
-        &["clippy::unused_async", "clippy::unused_async_trait_impl"],
-        Check::Node(&[Form::Fn], unused),
-    ),
-    Row(
-        &[
-            "clippy::await_holding_invalid_type",
-            "clippy::await_holding_lock",
-            "clippy::await_holding_refcell_ref",
-            "clippy::future_not_send",
-        ],
+        "await_holding_invalid_type await_holding_lock await_holding_refcell_ref future_not_send",
         Check::Node(&[Form::Fn], suspended),
     ),
+    Row("future_not_send manual_async_fn", Check::Node(&[Form::Fn], returned)),
     Row(
-        &["clippy::future_not_send", "clippy::manual_async_fn"],
-        Check::Node(&[Form::Fn], returned),
-    ),
-    Row(
-        &[
-            "clippy::let_underscore_future",
-            "clippy::let_underscore_lock",
-            "clippy::significant_drop_tightening",
-        ],
+        "let_underscore_future let_underscore_lock significant_drop_tightening",
         Check::Body(&[Form::Statement], bound_value),
     ),
     Row(
-        &["clippy::arc_with_non_send_sync"],
+        "arc_with_non_send_sync",
         Check::Body(&[Form::Call], |_, n, out| {
             if direct_call(n, "Arc::new").is_some_and(|v| direct_call(v, "RefCell::new").is_some()) {
                 out.add(
@@ -44,12 +29,9 @@ pub(super) const ROWS: &[Row] = &[
             }
         }),
     ),
-    Row(&["clippy::redundant_async_block"], Check::Body(&[Form::Async], awaits)),
-    Row(
-        &["clippy::async_yields_async"],
-        Check::Body(&[Form::Async, Form::Closure], yields),
-    ),
-    Row(&["clippy::if_let_mutex"], Check::Body(&[Form::If], locked)),
+    Row("redundant_async_block", Check::Body(&[Form::Async], awaits)),
+    Row("async_yields_async", Check::Body(&[Form::Async, Form::Closure], yields)),
+    Row("if_let_mutex", Check::Body(&[Form::If], locked)),
 ];
 
 fn implementation<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {

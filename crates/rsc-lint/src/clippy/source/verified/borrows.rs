@@ -2,11 +2,11 @@ use super::*;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &["clippy::toplevel_ref_arg"],
+        "toplevel_ref_arg",
         Check::Node(&[Form::Parameter, Form::Statement], references),
     ),
     Row(
-        &["clippy::declare_interior_mutable_const"],
+        "declare_interior_mutable_const",
         Check::Node(&[Form::Const], |_, i, out| {
             if child(i, N::Type).is_some_and(|t| src(t).starts_with("Cell<"))
                 && let Some(r) = ident(i)
@@ -20,21 +20,16 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &[
-            "clippy::missing_asserts_for_indexing",
-            "clippy::mutable_key_type",
-            "clippy::needless_pass_by_ref_mut",
-            "clippy::needless_pass_by_value",
-        ],
+        "missing_asserts_for_indexing mutable_key_type needless_pass_by_ref_mut needless_pass_by_value",
         Check::Node(&[Form::Fn], parameters),
     ),
     Row(
-        &["clippy::coerce_container_to_any", "clippy::redundant_clone"],
+        "coerce_container_to_any redundant_clone",
         Check::Node(&[Form::Statement], bound_value),
     ),
-    Row(&["clippy::assigning_clones"], Check::Node(&[Form::Binary], assignment)),
+    Row("assigning_clones", Check::Node(&[Form::Binary], assignment)),
     Row(
-        &["clippy::borrow_interior_mutable_const"],
+        "borrow_interior_mutable_const",
         Check::Node(&[Form::Method], |cx, n, out| {
             if let Some(v) = method(n, "get")
                 && items(cx.root).any(|s| word(s, "const") && name(s) == Some(src(v)) && src(s).contains("Cell<"))
@@ -48,7 +43,7 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &["clippy::rc_clone_in_vec_init"],
+        "rc_clone_in_vec_init",
         Check::Node(&[Form::Macro], |_, n, out| {
             if src(n).starts_with("vec![std::rc::Rc::new(") && src(n).contains(';') {
                 out.add(
@@ -60,7 +55,7 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &["clippy::cloned_ref_to_slice_refs"],
+        "cloned_ref_to_slice_refs",
         Check::Node(&[Form::Prefix], |cx, n, out| {
             if let Some(k) = src(n).strip_prefix("&[").and_then(|s| s.strip_suffix(".clone()]"))
                 && cx.inner.is_some_and(|f| ty(f, k) == Some("&String"))
@@ -75,7 +70,7 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &["clippy::needless_borrows_for_generic_args"],
+        "needless_borrows_for_generic_args",
         Check::Node(&[Form::Call], |cx, n, out| {
             if let (Some(path), Some(x), Some(f)) = (first(n), arg(n), cx.inner)
                 && let Some(k) = src(x).strip_prefix('&')
@@ -91,7 +86,7 @@ pub(super) const ROWS: &[Row] = &[
             }
         }),
     ),
-    Row(&["clippy::index_refutable_slice"], Check::Node(&[Form::If], indexed)),
+    Row("index_refutable_slice", Check::Node(&[Form::If], indexed)),
 ];
 
 // The pinned edit moves `mut` to the reference, keeps a declared type and puts an operation in parentheses. Clippy leaves

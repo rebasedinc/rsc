@@ -451,7 +451,7 @@ fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Ou
     .parts(MACHINE, fixes);
 }
 
-pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
 
 fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
     let root = cx.root;

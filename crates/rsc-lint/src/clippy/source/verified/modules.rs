@@ -18,26 +18,23 @@ const DELIMITERS: [(&str, char); 13] = [
 ];
 
 pub(super) const ROWS: &[Row] = &[
+    Row("nonstandard_macro_braces", Check::Node(&[Form::Macro], braces)),
+    Row("crate_in_macro_def", Check::Node(&[Form::MacroRules], definition)),
+    Row("duplicate_mod", Check::Node(&[Form::Mod], duplicate)),
     Row(
-        &["clippy::nonstandard_macro_braces"],
-        Check::Node(&[Form::Macro], braces),
-    ),
-    Row(
-        &["clippy::crate_in_macro_def"],
-        Check::Node(&[Form::MacroRules], definition),
-    ),
-    Row(&["clippy::duplicate_mod"], Check::Node(&[Form::Mod], duplicate)),
-    Row(
-        &["clippy::items_after_test_module"],
+        "items_after_test_module",
         Check::Node(&[Form::File, Form::Mod], after_tests),
     ),
     Row(
-        &["clippy::redundant_test_prefix", "clippy::tests_outside_test_module"],
+        "redundant_test_prefix tests_outside_test_module",
         Check::Node(&[Form::Fn], tests),
     ),
-    Row(&[ORDERING], Check::Node(&[Form::File, Form::Mod], sequence)),
     Row(
-        &[ORDERING],
+        "arbitrary_source_item_ordering",
+        Check::Node(&[Form::File, Form::Mod], sequence),
+    ),
+    Row(
+        "arbitrary_source_item_ordering",
         Check::Node(&[Form::Enum, Form::Struct, Form::Trait, Form::Impl], members),
     ),
 ];

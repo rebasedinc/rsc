@@ -47,7 +47,7 @@ impl<'a> Names<'a> {
 }
 
 pub(super) const ROWS: &[Row] = &[Row(
-    &["clippy::many_single_char_names", "clippy::similar_names"],
+    "many_single_char_names similar_names",
     Check::Node(&[Form::Fn], names),
 )];
 

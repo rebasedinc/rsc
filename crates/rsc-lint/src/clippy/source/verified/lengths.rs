@@ -5,8 +5,8 @@ use rsc_resolve::Named;
 const RULE: &str = "clippy::len_without_is_empty";
 
 pub(super) const ROWS: &[Row] = &[
-    Row(&[RULE], Check::Node(&[Form::Fn], method)),
-    Row(&[RULE], Check::Node(&[Form::Trait], declaration)),
+    Row("len_without_is_empty", Check::Node(&[Form::Fn], method)),
+    Row("len_without_is_empty", Check::Node(&[Form::Trait], declaration)),
 ];
 
 /// The result of a `len` method: an integer, or an `Option` or a `Result` of one.

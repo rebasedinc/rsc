@@ -145,9 +145,15 @@ impl Output {
     }
 }
 
-/// A check with the rules that it can report. The walk calls it when one of these rules can be on. A check without a
-/// list is a module that has no rows of its own yet. The walk always calls it.
-struct Row(&'static [&'static str], Check);
+/// A check with the names of the rules that it can report, below `clippy::`. The walk calls it when one of these rules
+/// can be on. A check without a name is a module that has no rows of its own yet. The walk always calls it.
+struct Row(&'static str, Check);
+
+impl Row {
+    fn rules(&self) -> impl Iterator<Item = &'static str> {
+        self.0.split(' ')
+    }
+}
 
 /// What the walk calls, and for which nodes.
 enum Check {

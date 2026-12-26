@@ -4,8 +4,8 @@ use super::*;
 use rsc_analysis::{Ty, Typed};
 
 pub(super) const ROWS: &[Row] = &[
-    Row(&[NEEDLESS], Check::Node(&[Form::Fn, Form::Closure], end)),
-    Row(&["clippy::let_and_return"], Check::Node(&[Form::Block], bound_value)),
+    Row("needless_return", Check::Node(&[Form::Fn, Form::Closure], end)),
+    Row("let_and_return", Check::Node(&[Form::Block], bound_value)),
 ];
 
 const NEEDLESS: &str = "clippy::needless_return";

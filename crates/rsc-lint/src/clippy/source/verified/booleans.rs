@@ -10,31 +10,18 @@ const SIMPLE: &str = "clippy::nonminimal_bool";
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &[NEEDLESS_BOOL],
+        "needless_bool",
         Check::Node(&[Form::Fn, Form::Closure, Form::Async], return_guards),
     ),
-    Row(&["clippy::needless_ifs"], Check::Node(&[Form::If], needless)),
+    Row("needless_ifs", Check::Node(&[Form::If], needless)),
+    Row("if_same_then_else ifs_same_cond", Check::Node(&[Form::If], repeated)),
     Row(
-        &["clippy::if_same_then_else", "clippy::ifs_same_cond"],
-        Check::Node(&[Form::If], repeated),
-    ),
-    Row(
-        &[
-            "clippy::bool_to_int_with_if",
-            "clippy::collapsible_else_if",
-            "clippy::collapsible_if",
-            "clippy::comparison_chain",
-            "clippy::if_not_else",
-            "clippy::if_then_some_else_none",
-            "clippy::ifs_as_logical_ops",
-            "clippy::manual_assert",
-            NEEDLESS_BOOL,
-            "clippy::needless_bool_assign",
-        ],
+        "bool_to_int_with_if collapsible_else_if collapsible_if comparison_chain if_not_else if_then_some_else_none \
+         ifs_as_logical_ops manual_assert needless_bool needless_bool_assign",
         Check::Node(&[Form::If], conditional),
     ),
-    Row(&[COMPLEX], Check::Node(&[Form::Binary], complex)),
-    Row(&[SIMPLE], Check::Node(&[Form::Prefix], negated)),
+    Row("overly_complex_bool_expr", Check::Node(&[Form::Binary], complex)),
+    Row("nonminimal_bool", Check::Node(&[Form::Prefix], negated)),
 ];
 
 fn disjunction(n: Node<'_>) -> bool {

@@ -7,12 +7,9 @@ use rsc_analysis::{Ty, Typed};
 const UNSIGNED: [&str; 6] = ["u8", "u16", "u32", "u64", "u128", "usize"];
 
 pub(super) const ROWS: &[Row] = &[
+    Row("panicking_overflow_checks", Check::Body(&[Form::Binary], overflows)),
     Row(
-        &["clippy::panicking_overflow_checks"],
-        Check::Body(&[Form::Binary], overflows),
-    ),
-    Row(
-        &["clippy::needless_nonzero_get"],
+        "needless_nonzero_get",
         Check::Body(&[Form::Binary, Form::Method], nonzero),
     ),
 ];

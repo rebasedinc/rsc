@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::{
     CheckError,
-    catalog::{Entry, clippy},
+    catalog::{self, Entry, clippy},
     clippy::{
         AttributeChecks, Decision, SourceChecks, SourcePolicy,
         source::{SINGLE_COMPONENT_PATH_IMPORTS, direct_imports},
@@ -199,7 +199,7 @@ impl Selected {
             .iter()
             .copied()
             .flatten()
-            .filter(|r| r.0.is_empty() || r.0.iter().any(|r| on(r)))
+            .filter(|r| r.0.is_empty() || r.rules().any(&on))
         {
             match check {
                 Check::File(run) => all.files.push(*run),
@@ -327,8 +327,10 @@ pub fn check_crate<'f>(
         })
         .collect();
     let selected = Selected::new(|rule| {
-        clippy(rule).is_some_and(|e| levels.above(e) != Some(Level::Allow) || e.selectors().any(|s| named.contains(s)))
+        let e = catalog::rule(rule).expect("each row names rules of the catalog");
+        levels.above(e) != Some(Level::Allow) || e.selectors().any(|s| named.contains(s))
     });
+    let documents: Vec<_> = docs::ROWS.iter().chain(gaps::ROWS).flat_map(Row::rules).collect();
     let types = rsc_analysis::Types::new(facts, code, store);
     let krate = Krate::new(facts, &types, package, levels);
     let config = package.config;
@@ -396,11 +398,8 @@ pub fn check_crate<'f>(
                 continue;
             }
             // The text of a rule on documentation is itself a comment.
-            if !docs::ROWS
-                .iter()
-                .chain(gaps::ROWS)
-                .any(|r| r.0.contains(&report.finding.rule))
-            {
+            let rule = report.finding.rule.strip_prefix("clippy::");
+            if !rule.is_some_and(|r| documents.contains(&r)) {
                 keep_comments(root, &mut report.finding);
             }
             let hit = report.finding;

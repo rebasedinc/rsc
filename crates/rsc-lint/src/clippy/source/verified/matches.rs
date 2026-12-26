@@ -343,69 +343,39 @@ fn commented(n: Node<'_>) -> bool {
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &[
-            "clippy::collapsible_match",
-            "clippy::infallible_destructuring_match",
-            "clippy::manual_filter",
-            "clippy::manual_map",
-            "clippy::manual_ok_err",
-            "clippy::manual_unwrap_or",
-            "clippy::manual_unwrap_or_default",
-            "clippy::match_as_ref",
-            "clippy::match_bool",
-            like::RULE,
-            "clippy::match_overlapping_arm",
-            "clippy::match_ref_pats",
-            "clippy::match_same_arms",
-            "clippy::match_single_binding",
-            "clippy::match_str_case_mismatch",
-            "clippy::match_wild_err_arm",
-            "clippy::match_wildcard_for_single_variants",
-            "clippy::needless_match",
-            "clippy::redundant_guards",
-            REDUNDANT,
-            "clippy::single_match",
-            "clippy::single_match_else",
-            "clippy::wildcard_enum_match_arm",
-            "clippy::wildcard_in_or_patterns",
-        ],
+        "collapsible_match infallible_destructuring_match manual_filter manual_map manual_ok_err manual_unwrap_or \
+         manual_unwrap_or_default match_as_ref match_bool match_like_matches_macro match_overlapping_arm \
+         match_ref_pats match_same_arms match_single_binding match_str_case_mismatch match_wild_err_arm \
+         match_wildcard_for_single_variants needless_match redundant_guards redundant_pattern_matching single_match \
+         single_match_else wildcard_enum_match_arm wildcard_in_or_patterns",
         Check::Body(&[Form::Match], matched),
     ),
     Row(
-        &[
-            "clippy::collapsible_match",
-            "clippy::manual_filter",
-            "clippy::manual_map",
-            "clippy::manual_ok_err",
-            "clippy::manual_unwrap_or",
-            "clippy::manual_unwrap_or_default",
-            like::RULE,
-            "clippy::needless_match",
-            REDUNDANT,
-        ],
+        "collapsible_match manual_filter manual_map manual_ok_err manual_unwrap_or manual_unwrap_or_default \
+         match_like_matches_macro needless_match redundant_pattern_matching",
         Check::Body(&[Form::If], tested),
     ),
     Row(
-        &["clippy::significant_drop_in_scrutinee"],
+        "significant_drop_in_scrutinee",
         Check::Node(&[Form::Match], |_, n, out| {
             if let Some(m) = Match::of(n) {
                 coverage::locked(&m, out);
             }
         }),
     ),
-    Row(&[REDUNDANT], Check::Body(&[Form::Macro], asked)),
+    Row("redundant_pattern_matching", Check::Body(&[Form::Macro], asked)),
     Row(
-        &[REDUNDANT],
+        "redundant_pattern_matching",
         Check::Body(&[Form::While], |body, n, out| {
             if let Some(test) = first(n).and_then(one).filter(|t| t.kind() == N::Let) {
                 redundant::tested(body, n, test, out);
             }
         }),
     ),
-    Row(&["clippy::try_err"], Check::Body(&[Form::Try], coverage::returned)),
-    Row(&["clippy::manual_filter"], Check::Body(&[Form::Method], maps::chained)),
+    Row("try_err", Check::Body(&[Form::Try], coverage::returned)),
+    Row("manual_filter", Check::Body(&[Form::Method], maps::chained)),
     Row(
-        &["clippy::rest_pat_in_fully_bound_structs"],
+        "rest_pat_in_fully_bound_structs",
         Check::Node(&[Form::Pattern], coverage::rest),
     ),
 ];

@@ -3,46 +3,28 @@ use rsc_analysis::{INTEGERS, Ty};
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &["clippy::approx_constant", "clippy::excessive_precision"],
+        "approx_constant excessive_precision",
         Check::Node(&[Form::Literal], literal),
     ),
     Row(
-        &[
-            "clippy::implicit_saturating_add",
-            "clippy::implicit_saturating_sub",
-            "clippy::inverted_saturating_sub",
-            "clippy::manual_abs_diff",
-        ],
+        "implicit_saturating_add implicit_saturating_sub inverted_saturating_sub manual_abs_diff",
         Check::Body(&[Form::If], conditional),
     ),
+    Row("manual_clamp min_max", Check::Node(&[Form::Method], clamped)),
     Row(
-        &["clippy::manual_clamp", "clippy::min_max"],
-        Check::Node(&[Form::Method], clamped),
-    ),
-    Row(
-        &[
-            "clippy::manual_bit_width",
-            "clippy::manual_bits",
-            "clippy::manual_is_power_of_two",
-            "clippy::manual_rotate",
-            "clippy::neg_multiply",
-            "clippy::suspicious_xor_used_as_pow",
-            "clippy::zero_divided_by_zero",
-        ],
+        "manual_bit_width manual_bits manual_is_power_of_two manual_rotate neg_multiply suspicious_xor_used_as_pow \
+         zero_divided_by_zero",
         Check::Node(&[Form::Binary], arithmetic),
     ),
+    Row("unnecessary_cast", Check::Node(&[Form::Binary], literal_cast)),
+    Row("unnecessary_cast", Check::Body(&[Form::Binary], recast)),
     Row(
-        &["clippy::unnecessary_cast"],
-        Check::Node(&[Form::Binary], literal_cast),
-    ),
-    Row(&["clippy::unnecessary_cast"], Check::Body(&[Form::Binary], recast)),
-    Row(
-        &["clippy::manual_is_finite", "clippy::manual_is_infinite"],
+        "manual_is_finite manual_is_infinite",
         Check::Body(&[Form::Binary], infinities),
     ),
-    Row(&["clippy::manual_rem_euclid"], Check::Body(&[Form::Binary], remainder)),
+    Row("manual_rem_euclid", Check::Body(&[Form::Binary], remainder)),
     Row(
-        &["clippy::manual_range_contains"],
+        "manual_range_contains",
         Check::Node(&[Form::Binary], |cx, n, out| {
             let Some([a, o, b]) = binary(n).filter(|[_, o, _]| matches!(src(*o), "&&" | "||" | "&" | "|")) else {
                 return;

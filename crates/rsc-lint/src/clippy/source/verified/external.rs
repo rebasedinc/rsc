@@ -2,18 +2,11 @@ use super::*;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &[
-            "clippy::invalid_regex",
-            "clippy::regex_creation_in_loops",
-            "clippy::trivial_regex",
-        ],
+        "invalid_regex regex_creation_in_loops trivial_regex",
         Check::Node(&[Form::Call], regex),
     ),
-    Row(&["clippy::serde_api_misuse"], Check::Node(&[Form::Impl], visitor)),
-    Row(
-        &["clippy::unsafe_derive_deserialize"],
-        Check::Node(&[Form::Struct], deserialized),
-    ),
+    Row("serde_api_misuse", Check::Node(&[Form::Impl], visitor)),
+    Row("unsafe_derive_deserialize", Check::Node(&[Form::Struct], deserialized)),
 ];
 
 fn regex<'a>(cx: &Cx<'a>, call: Node<'a>, out: &mut Output) {

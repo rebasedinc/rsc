@@ -23,51 +23,24 @@ struct Operation<'a> {
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &["clippy::arithmetic_side_effects"],
+        "arithmetic_side_effects",
         Check::Body(&[Form::Binary, Form::Prefix, Form::Method], arithmetic::risky),
     ),
     Row(
-        &["clippy::float_arithmetic"],
+        "float_arithmetic",
         Check::Body(&[Form::Binary, Form::Prefix], arithmetic::floating_point),
     ),
     Row(
-        &["clippy::eq_op", "clippy::float_cmp_const"],
+        "eq_op float_cmp_const",
         Check::Body(&[Form::Macro], comparisons::asserted),
     ),
     Row(
-        &[
-            "clippy::absurd_extreme_comparisons",
-            "clippy::assign_op_pattern",
-            "clippy::bad_bit_mask",
-            "clippy::cmp_owned",
-            "clippy::decimal_bitwise_operands",
-            "clippy::double_comparisons",
-            "clippy::duration_subsec",
-            "clippy::eq_op",
-            "clippy::erasing_op",
-            "clippy::float_cmp",
-            "clippy::float_cmp_const",
-            "clippy::float_equality_without_abs",
-            "clippy::identity_op",
-            "clippy::impossible_comparisons",
-            "clippy::ineffective_bit_mask",
-            "clippy::integer_division",
-            "clippy::integer_division_remainder_used",
-            "clippy::invalid_upcast_comparisons",
-            "clippy::manual_div_ceil",
-            "clippy::manual_is_multiple_of",
-            "clippy::manual_isolate_lowest_one",
-            "clippy::manual_midpoint",
-            "clippy::misrefactored_assign_op",
-            "clippy::modulo_arithmetic",
-            "clippy::modulo_one",
-            "clippy::needless_bitwise_bool",
-            "clippy::new_instead_of_clear",
-            "clippy::op_ref",
-            "clippy::redundant_comparisons",
-            "clippy::self_assignment",
-            "clippy::verbose_bit_mask",
-        ],
+        "absurd_extreme_comparisons assign_op_pattern bad_bit_mask cmp_owned decimal_bitwise_operands \
+         double_comparisons duration_subsec eq_op erasing_op float_cmp float_cmp_const float_equality_without_abs \
+         identity_op impossible_comparisons ineffective_bit_mask integer_division integer_division_remainder_used \
+         invalid_upcast_comparisons manual_div_ceil manual_is_multiple_of manual_isolate_lowest_one manual_midpoint \
+         misrefactored_assign_op modulo_arithmetic modulo_one needless_bitwise_bool new_instead_of_clear op_ref \
+         redundant_comparisons self_assignment verbose_bit_mask",
         Check::Body(&[Form::Binary], check),
     ),
 ];

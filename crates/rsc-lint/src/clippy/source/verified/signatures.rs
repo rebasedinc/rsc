@@ -3,17 +3,14 @@ use super::*;
 const FN: &[Form] = &[Form::Fn];
 
 pub(super) const ROWS: &[Row] = &[
-    Row(&["clippy::duplicate_underscore_argument"], Check::Node(FN, underscore)),
-    Row(&["clippy::too_many_arguments"], Check::Node(FN, arguments)),
-    Row(&["clippy::too_many_lines"], Check::Node(FN, lines)),
-    Row(&["clippy::result_large_err"], Check::Node(FN, large_error)),
+    Row("duplicate_underscore_argument", Check::Node(FN, underscore)),
+    Row("too_many_arguments", Check::Node(FN, arguments)),
+    Row("too_many_lines", Check::Node(FN, lines)),
+    Row("result_large_err", Check::Node(FN, large_error)),
+    Row("impl_trait_in_params", Check::Node(&[Form::Parameter], impl_trait)),
+    Row("not_unsafe_ptr_arg_deref", Check::Node(FN, pointer)),
     Row(
-        &["clippy::impl_trait_in_params"],
-        Check::Node(&[Form::Parameter], impl_trait),
-    ),
-    Row(&["clippy::not_unsafe_ptr_arg_deref"], Check::Node(FN, pointer)),
-    Row(
-        &["clippy::misnamed_getters", "clippy::renamed_function_params"],
+        "misnamed_getters renamed_function_params",
         Check::Node(FN, implementation),
     ),
 ];

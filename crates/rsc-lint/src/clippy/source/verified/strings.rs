@@ -2,15 +2,11 @@ use super::*;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &[
-            "clippy::manual_ignore_case_cmp",
-            "clippy::string_add",
-            "clippy::string_add_assign",
-        ],
+        "manual_ignore_case_cmp string_add string_add_assign",
         Check::Node(&[Form::Binary], joined),
     ),
     Row(
-        &["clippy::manual_string_new"],
+        "manual_string_new",
         Check::Node(&[Form::Call, Form::Method], |_, n, out| {
             if method(n, "to_string").is_some_and(|v| src(v) == "\"\"")
                 || direct_call(n, "String::from").is_some_and(|v| src(v) == "\"\"")
@@ -24,9 +20,9 @@ pub(super) const ROWS: &[Row] = &[
             }
         }),
     ),
-    Row(&["clippy::format_push_string"], Check::Node(&[Form::Method], pushed)),
+    Row("format_push_string", Check::Node(&[Form::Method], pushed)),
     Row(
-        &["clippy::unnecessary_owned_empty_strings"],
+        "unnecessary_owned_empty_strings",
         Check::Node(&[Form::Call], |cx, n, out| {
             if let Some(a) = arg(n).filter(|a| src(*a) == "&String::new()")
                 && let Some(callee) = first(n)
@@ -45,7 +41,7 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &["clippy::literal_string_with_formatting_args"],
+        "literal_string_with_formatting_args",
         Check::Node(&[Form::Literal], |cx, n, out| {
             for (i, _) in src(n).match_indices('{').filter(|_| src(n).starts_with('"')) {
                 if let Some((v, _)) = src(n).get(i + 1..).and_then(|s| s.split_once('}'))
@@ -63,7 +59,7 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &["clippy::useless_concat"],
+        "useless_concat",
         Check::Node(&[Form::Macro], |_, n, out| {
             if called(n) == Some("concat")
                 && let Some(group) = child(n, N::TokenTree)

@@ -195,19 +195,15 @@ fn transmutes<'a>(body: &Body<'a>, c: Node<'a>, out: &mut Output) {
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &["clippy::missing_transmute_annotations", "clippy::useless_transmute"],
+        "missing_transmute_annotations useless_transmute",
         Check::Body(&[Form::Call], transmutes),
     ),
     Row(
-        &[
-            "clippy::inline_asm_x86_att_syntax",
-            "clippy::inline_asm_x86_intel_syntax",
-            "clippy::undocumented_unsafe_blocks",
-        ],
+        "inline_asm_x86_att_syntax inline_asm_x86_intel_syntax undocumented_unsafe_blocks",
         Check::Node(&[Form::Macro], called_macro),
     ),
     Row(
-        &["clippy::macro_metavars_in_unsafe"],
+        "macro_metavars_in_unsafe",
         Check::Node(&[Form::MacroRules], |cx, i, out| {
             for r in unsafe_groups(i).filter(|_| cx.item.is_none()) {
                 out.add(
@@ -219,36 +215,24 @@ pub(super) const ROWS: &[Row] = &[
         }),
     ),
     Row(
-        &[
-            "clippy::mut_from_ref",
-            "clippy::no_mangle_with_rust_abi",
-            "clippy::uninhabited_references",
-        ],
+        "mut_from_ref no_mangle_with_rust_abi uninhabited_references",
         Check::Node(&[Form::Fn], signatures),
     ),
     Row(
-        &["clippy::undocumented_unsafe_blocks"],
+        "undocumented_unsafe_blocks",
         Check::Node(&[Form::Expression], undocumented),
     ),
     Row(
-        &[
-            "clippy::multiple_unsafe_ops_per_block",
-            "clippy::pointers_in_nomem_asm_block",
-        ],
+        "multiple_unsafe_ops_per_block pointers_in_nomem_asm_block",
         Check::Node(&[Form::Expression], unsafe_block),
     ),
     Row(
-        &["clippy::uninit_vec", "clippy::unnecessary_safety_comment"],
+        "uninit_vec unnecessary_safety_comment",
         Check::Node(&[Form::Statement], statement),
     ),
     Row(
-        &[
-            "clippy::from_raw_with_void_ptr",
-            "clippy::nonnull_unchecked_on_box_ptr",
-            "clippy::strlen_on_c_strings",
-            "clippy::swap_ptr_to_ref",
-            "clippy::volatile_composites",
-        ],
+        "from_raw_with_void_ptr nonnull_unchecked_on_box_ptr strlen_on_c_strings swap_ptr_to_ref \
+         volatile_composites",
         Check::Node(&[Form::Call], call),
     ),
 ];

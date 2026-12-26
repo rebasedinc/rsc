@@ -2,33 +2,19 @@ use super::*;
 use std::collections::{BTreeMap, btree_map::Entry};
 
 pub(super) const ROWS: &[Row] = &[
-    Row(&["clippy::missing_const_for_fn"], Check::Node(&[Form::Fn], constant)),
+    Row("missing_const_for_fn", Check::Node(&[Form::Fn], constant)),
+    Row("debug_assert_with_mut_call", Check::Node(&[Form::Macro], asserted)),
+    Row("undocumented_may_panic_call", Check::Node(&[Form::Method], panics)),
     Row(
-        &["clippy::debug_assert_with_mut_call"],
-        Check::Node(&[Form::Macro], asserted),
-    ),
-    Row(
-        &["clippy::undocumented_may_panic_call"],
-        Check::Node(&[Form::Method], panics),
-    ),
-    Row(
-        &["clippy::mixed_read_write_in_expression"],
+        "mixed_read_write_in_expression",
         Check::Node(&[Form::Aggregate], unsequenced),
     ),
+    Row("missing_const_for_thread_local", Check::Node(&[Form::Item], thread)),
     Row(
-        &["clippy::missing_const_for_thread_local"],
-        Check::Node(&[Form::Item], thread),
-    ),
-    Row(
-        &[
-            "clippy::print_in_format_impl",
-            "clippy::suspicious_arithmetic_impl",
-            "clippy::suspicious_op_assign_impl",
-            "clippy::unconditional_recursion",
-        ],
+        "print_in_format_impl suspicious_arithmetic_impl suspicious_op_assign_impl unconditional_recursion",
         Check::Node(&[Form::Impl], methods),
     ),
-    Row(&["clippy::single_call_fn"], Check::File(single_calls)),
+    Row("single_call_fn", Check::File(single_calls)),
 ];
 
 fn constant<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {

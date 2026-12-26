@@ -1,50 +1,21 @@
 use super::*;
 
 pub(super) const ROWS: &[Row] = &[
+    Row("almost_swapped manual_swap", Check::Node(&[Form::Fn], swaps)),
+    Row("temporary_assignment", Check::Node(&[Form::Binary], assignment)),
     Row(
-        &["clippy::almost_swapped", "clippy::manual_swap"],
-        Check::Node(&[Form::Fn], swaps),
-    ),
-    Row(
-        &["clippy::temporary_assignment"],
-        Check::Node(&[Form::Binary], assignment),
-    ),
-    Row(
-        &[
-            "clippy::redundant_type_annotations",
-            "clippy::semicolon_if_nothing_returned",
-            "clippy::semicolon_inside_block",
-            "clippy::semicolon_outside_block",
-        ],
+        "redundant_type_annotations semicolon_if_nothing_returned semicolon_inside_block semicolon_outside_block",
         Check::Node(&[Form::Statement], statement),
     ),
+    Row("unnecessary_semicolon", Check::Body(&[Form::Statement], semicolon)),
+    Row("redundant_closure", Check::Node(&[Form::Call, Form::Method], closures)),
     Row(
-        &["clippy::unnecessary_semicolon"],
-        Check::Body(&[Form::Statement], semicolon),
-    ),
-    Row(
-        &["clippy::redundant_closure"],
-        Check::Node(&[Form::Call, Form::Method], closures),
-    ),
-    Row(
-        &[
-            "clippy::redundant_closure",
-            "clippy::redundant_closure_for_method_calls",
-        ],
+        "redundant_closure redundant_closure_for_method_calls",
         Check::Node(&[Form::Method], mapped),
     ),
-    Row(
-        &["clippy::redundant_closure_call"],
-        Check::Node(&[Form::Call], called_closure),
-    ),
-    Row(
-        &["clippy::needless_continue"],
-        Check::Node(&[Form::Statement], repeated),
-    ),
-    Row(
-        &["clippy::needless_parens_on_range_literals"],
-        Check::Node(&[Form::Range], bounds),
-    ),
+    Row("redundant_closure_call", Check::Node(&[Form::Call], called_closure)),
+    Row("needless_continue", Check::Node(&[Form::Statement], repeated)),
+    Row("needless_parens_on_range_literals", Check::Node(&[Form::Range], bounds)),
 ];
 
 fn swaps<'a>(_: &Cx<'a>, f: Node<'a>, out: &mut Output) {

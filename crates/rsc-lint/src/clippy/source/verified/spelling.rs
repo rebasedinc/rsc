@@ -2,19 +2,15 @@ use super::*;
 use rsc_syntax::Literal;
 
 pub(super) const ROWS: &[Row] = &[
-    Row(&["clippy::disallowed_script_idents"], Check::File(scripts)),
-    Row(&["clippy::four_forward_slashes"], Check::File(slashes)),
-    Row(&["clippy::excessive_nesting"], Check::Node(&[Form::Block], nesting)),
+    Row("disallowed_script_idents", Check::File(scripts)),
+    Row("four_forward_slashes", Check::File(slashes)),
+    Row("excessive_nesting", Check::Node(&[Form::Block], nesting)),
     Row(
-        &[
-            "clippy::invisible_characters",
-            "clippy::non_ascii_literal",
-            "clippy::unicode_not_nfc",
-        ],
+        "invisible_characters non_ascii_literal unicode_not_nfc",
         Check::Node(&[Form::Literal], characters),
     ),
     Row(
-        &["clippy::min_ident_chars"],
+        "min_ident_chars",
         Check::Node(
             &[
                 Form::Pattern,

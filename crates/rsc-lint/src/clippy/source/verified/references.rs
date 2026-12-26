@@ -7,15 +7,15 @@ use super::*;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
-        &["clippy::explicit_auto_deref"],
+        "explicit_auto_deref",
         Check::Body(&[Form::Prefix], |body, n, out| check(body, n, true, out)),
     ),
     Row(
-        &["clippy::needless_borrow"],
+        "needless_borrow",
         Check::Body(&[Form::Prefix], |body, n, out| check(body, n, false, out)),
     ),
-    Row(&["clippy::borrow_deref_ref"], Check::Body(&[Form::Prefix], reborrow)),
-    Row(&["clippy::deref_addrof"], Check::Node(&[Form::Prefix], deref_addrof)),
+    Row("borrow_deref_ref", Check::Body(&[Form::Prefix], reborrow)),
+    Row("deref_addrof", Check::Node(&[Form::Prefix], deref_addrof)),
 ];
 
 const DEREFERENCED: &str = "this expression creates a reference which is immediately dereferenced by the compiler";

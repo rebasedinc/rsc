@@ -5,7 +5,7 @@ use rsc_analysis::{Ty, Types};
 /// The rule that decides whether an edit writes `return`.
 pub(super) const RETURN: &str = "clippy::implicit_return";
 
-pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
 
 fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
     let root = cx.root;
