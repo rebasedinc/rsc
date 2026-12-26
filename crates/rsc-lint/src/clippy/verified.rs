@@ -123,8 +123,8 @@ struct Report {
     // The minor number of the Rust 1.x version that this form of the rule needs. `check_crate` drops the finding below
     // that version.
     since: u32,
-    // Another definition whose lint level also decides, such as the type of a method: the index of its file and its
-    // offset. `check_crate` drops the finding when the rule is off there.
+    // Another place whose lint level also decides, such as the type of a method or the module of an item: the index of
+    // its file and its offset. `check_crate` drops the finding when the rule is off there.
     definition: Option<(usize, usize)>,
 }
 

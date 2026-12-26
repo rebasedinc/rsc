@@ -144,3 +144,16 @@ forwarded! {
     #[allow(dead_code)] fn from_call() {}
     #[/*x*/allow(dead_code)] fn from_commented_call() {}
 }
+
+#[warn(clippy::arbitrary_source_item_ordering)]
+mod ordered {
+    fn first() {}
+    #[allow(clippy::arbitrary_source_item_ordering, reason = "decides on the fields alone")]
+    struct Second { b: u8, a: u8 }
+    enum Third { B, #[allow(clippy::arbitrary_source_item_ordering, reason = "decides nothing")] A }
+}
+mod unordered {
+    fn first() {}
+    #[warn(clippy::arbitrary_source_item_ordering)]
+    struct Second { b: u8, a: u8 }
+}

@@ -1,8 +1,11 @@
 # The other value of each setting that a rule of this directory reads.
 allow-exact-repetitions = false
+allow-one-hash-in-raw-strings = true
 allow-private-module-inception = true
 allowed-prefixes = ["..", "raw"]
 avoid-breaking-exported-api = false
 check-grouped-late-init = false
 enum-variant-name-threshold = 2
+literal-representation-threshold = 256
 struct-field-name-threshold = 2
+unreadable-literal-lint-fractions = false

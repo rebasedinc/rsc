@@ -45,7 +45,7 @@ fn octal<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     }
 }
 
-fn raw<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+fn raw<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let text = src(n);
     let Some(tail) = text.trim_start_matches(['b', 'c']).strip_prefix('r') else {
         return;
@@ -61,10 +61,13 @@ fn raw<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         .split('"')
         .skip(1)
         .map(|part| 1 + part.len() - part.trim_start_matches('#').len());
-    let required = ends.max().unwrap_or(0);
+    let one = cx.config.boolean("allow-one-hash-in-raw-strings") == Some(true);
+    let required = ends.max().unwrap_or(0).max(usize::from(one));
     let Span { start, end } = n.range();
     let open = end - tail.len();
-    let (rule, message, opening, closing) = if required == 0 && !body.contains('\\') {
+    // Where this rule is off, the driver still reports the hashes.
+    let plain = !body.contains(['\\', '"']) && cx.on("clippy::needless_raw_strings", start);
+    let (rule, message, opening, closing) = if plain {
         let opening = open - 1..open + hashes;
         (
             "clippy::needless_raw_strings",
@@ -229,11 +232,16 @@ enum Issue {
 
 // Integer groups run right to left. Fractional groups run left to right.
 // Only the group farthest from the decimal point can be short.
-fn groups(text: &str, fraction: bool) -> Result<Option<usize>, Issue> {
+fn groups(cx: &Cx<'_>, text: &str, fraction: bool) -> Result<Option<usize>, Issue> {
     let mut parts = text.split('_').map(str::len);
     let short = if fraction { parts.next_back() } else { parts.next() }.unwrap_or(0);
     let Some(width) = parts.next() else {
-        return if short > 5 { Err(Issue::Long) } else { Ok(None) };
+        let read = || !fraction || cx.config.boolean("unreadable-literal-lint-fractions") != Some(false);
+        return if short > 5 && read() {
+            Err(Issue::Long)
+        } else {
+            Ok(None)
+        };
     };
     if short > width || parts.any(|n| n != width) {
         return Err(Issue::Uneven);
@@ -241,14 +249,14 @@ fn groups(text: &str, fraction: bool) -> Result<Option<usize>, Issue> {
     Ok(Some(width))
 }
 
-fn grouping(n: Number<'_>) -> Result<(), Issue> {
+fn grouping(cx: &Cx<'_>, n: Number<'_>) -> Result<(), Issue> {
     // Clippy permits bit fields and the conventional 8-4-4-4-12 spelling of a UUID.
     if n.prefix == "0b" && n.whole.contains('_')
         || n.prefix == "0x" && n.whole.len() == 36 && n.whole.split('_').map(str::len).eq([8, 4, 4, 4, 12])
     {
         return Ok(());
     }
-    let whole = groups(n.whole, false)?;
+    let whole = groups(cx, n.whole, false)?;
     if n.prefix.is_empty() && whole.is_some_and(|w| w > 4) {
         return Err(Issue::Large);
     }
@@ -256,7 +264,7 @@ fn grouping(n: Number<'_>) -> Result<(), Issue> {
         return Err(Issue::Long);
     }
     if let Some(f) = n.fraction {
-        let consistent = match (whole, groups(f, true)?) {
+        let consistent = match (whole, groups(cx, f, true)?) {
             (_, Some(b)) if b > 4 => return Err(Issue::Large),
             (Some(a), Some(b)) => a == b,
             (Some(a), None) => f.len() <= a,
@@ -270,11 +278,12 @@ fn grouping(n: Number<'_>) -> Result<(), Issue> {
     Ok(())
 }
 
-fn number<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+fn number<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let text = src(n);
-    // A plain decimal of a few digits gives no finding.
-    let short = text.len() < 5 && text.bytes().all(|b| b.is_ascii_digit());
-    if !text.starts_with(|c: char| c.is_ascii_digit()) || text == "0" || short && !text.starts_with('0') {
+    // A plain decimal of a few digits gives no finding below the default threshold.
+    let threshold = "literal-representation-threshold";
+    let short = text.len() < 5 && text.bytes().all(|b| b.is_ascii_digit()) && !text.starts_with('0');
+    if !text.starts_with(|c: char| c.is_ascii_digit()) || text == "0" || short && !cx.config.sets(threshold) {
         return;
     }
     let based = ["0x", "0o", "0b"].iter().any(|p| text.starts_with(p));
@@ -322,7 +331,7 @@ fn number<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
             n.range(),
         )
         .replace(REVIEW, fixed.format());
-    } else if let Err(issue) = grouping(number) {
+    } else if let Err(issue) = grouping(cx, number) {
         let (rule, message) = match issue {
             Issue::Large => ("clippy::large_digit_groups", "digit groups should be smaller"),
             Issue::Long => ("clippy::unreadable_literal", "long literal lacking separators"),
@@ -345,7 +354,11 @@ fn number<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         }
         out.add(rule, message, n.range()).replace(REVIEW, grouped.format());
     }
-    if decimal && let Some(value) = value(body, 10).filter(|v| *v >= 16_384 && hex_preferred(*v)) {
+    if decimal
+        && let Some(value) = value(body, 10)
+        && hex_preferred(value)
+        && value >= cx.limit(threshold) as u128
+    {
         out.add(
             "clippy::decimal_literal_representation",
             "integer literal has a better hexadecimal representation",

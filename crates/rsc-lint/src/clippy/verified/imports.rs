@@ -489,28 +489,21 @@ fn component<'a>(cx: &Cx<'a>, module: Node<'a>, out: &mut Output) {
         let hit = out.add(
             "clippy::single_component_path_imports",
             "this import is redundant",
-            span.clone(),
+            span,
         );
-        // An attribute of a removed item would belong to the next one.
-        if item.is_some_and(|i| i.range() == span) && !reached(cx, module, name) {
-            let lines = slice(module, 0..span.start).is_empty() || slice(module, 0..span.start).ends_with('\n');
-            let rest = slice(module, span.end..module.source().len());
+        if let Some(i) = item {
+            // An attribute that stays would belong to the next item.
+            let Span { start, end } = i.range();
+            let before = slice(module, 0..start);
+            let lines = before.is_empty() || before.ends_with('\n');
+            let rest = slice(module, end..module.source().len());
             let ending = ["\r\n", "\n"].into_iter().find(|e| lines && rest.starts_with(e));
-            hit.edit(span.start..span.end + ending.map_or(0, str::len), MACHINE, "");
-            hit.proved(shown(cx));
+            hit.edit(start..end + ending.map_or(0, str::len), MACHINE, "");
+            // An import in a function can start at the module.
+            let inner = nodes(module, N::Item).any(|i| form(i) == Form::Use && word(i, "self"));
+            hit.proved(!inner && shown(cx));
         }
     }
-}
-
-// Whether a path of the module from `self`, `crate` or `super` has this name behind it.
-fn reached(cx: &Cx<'_>, module: Node<'_>, name: &str) -> bool {
-    let local = |w: &&str| matches!(*w, "self" | "crate" | "super");
-    module
-        .descendants()
-        .filter(|n| matches!(form(*n), Form::Path | Form::Use))
-        .filter(|n| marks(*n).flatten().skip_while(|w| !local(w)).any(|w| symbol(w) == name))
-        .filter_map(|n| cx.parents(n).find(|p| matches!(form(*p), Form::File | Form::Mod)))
-        .any(|m| m.range() == module.range())
 }
 
 // Whether the text of a crate of one file shows each path that can use an import. A macro, a condition or another file

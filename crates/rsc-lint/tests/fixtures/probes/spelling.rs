@@ -10,7 +10,7 @@
 #![warn(clippy::option_env_unwrap, clippy::partial_pub_fields, clippy::possible_missing_comma)]
 #![warn(clippy::possible_missing_else, clippy::precedence, clippy::precedence_bits, clippy::pub_use)]
 #![warn(clippy::pub_with_shorthand, clippy::pub_without_shorthand, clippy::redundant_at_rest_pattern)]
-#![warn(clippy::redundant_field_names, clippy::redundant_static_lifetimes)]
+#![warn(clippy::redundant_field_names, clippy::redundant_pattern, clippy::redundant_static_lifetimes)]
 #![warn(clippy::separated_literal_suffix, clippy::single_char_lifetime_names, clippy::single_component_path_imports)]
 #![warn(clippy::suspicious_assignment_formatting, clippy::suspicious_else_formatting)]
 #![warn(clippy::suspicious_operation_groupings, clippy::suspicious_unary_op_formatting, clippy::tabs_in_doc_comments)]
@@ -127,7 +127,7 @@ pub fn keep_suffix() {
 #[allow(clippy::restriction)]
 pub fn keep_grouping() {
     let _ = (2_34567u32, 65536);
-    let _ = r##"hash fallback"##;
+    let _ = (r##"hash fallback"##, r"plain", r#"a"b"#, br##"a"b"##);
 }
 
 pub mod scopes {
@@ -307,6 +307,8 @@ pub fn competing(s: Record, pair: (u32, u32)) {
     let (_, ..) = pair;
 }
 
+pub fn dropped(Record { x, y: _, z: _, .. }: Record, (_, .., a): (u8, u8, u8)) {}
+
 pub fn arms(input: i32) -> i32 {
     match input {
         v @ 0 | v @ _ => v,
@@ -334,6 +336,8 @@ mod imports {
     mod grouped { use {core, std}; use self::core::fmt; }
     mod exported { use core; pub use self::core::fmt; }
     mod annotated { use /* keep this */ std; }
+    mod marked { #[cfg(all())] use std; fn next() {} }
+    mod called { use core; fn inner() { use self::core::fmt; } }
     pub mod exposed { use core; mod deeper { use std; } }
 }
 

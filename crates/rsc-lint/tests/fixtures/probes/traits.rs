@@ -51,3 +51,7 @@ impl PartialEq<Option<()>> for G1 { fn eq(&self, _: &Option<()>) -> bool { true 
 fn g01(a: G1, b: Option<u8>) -> bool { a == None && b == None }
 struct H1 { a: Box<Box<dyn Any>>, b: Box<Box<str>>, c: Box<Box<[u8]>>, d: Box<Box<Path>>, e: Box<Box<u8>>, f: Rc<Box<u8>> }
 fn h01(a: Box<Box<u8>>, b: Rc<Rc<u8>>, c: Box<&u8>, d: Rc<Vec<u8>>, e: Box<Box<dyn Any>>) {}
+#[derive(PartialEq, Eq, PartialOrd)] struct Z1;
+#[allow(clippy::derive_ord_xor_partial_ord)] impl Ord for Z1 { fn cmp(&self, _: &Self) -> Ordering { Ordering::Equal } }
+#[allow(clippy::derive_ord_xor_partial_ord)] #[derive(PartialEq, Eq, PartialOrd)] struct Z2;
+impl Ord for Z2 { fn cmp(&self, _: &Self) -> Ordering { Ordering::Equal } }

@@ -152,6 +152,11 @@ fn ordered(cx: &Cx<'_>, n: Node<'_>, kind: &str) -> bool {
     cx.config.strings("source-item-ordering").contains(&kind) && !test(n) && !cx.parents(n).any(test)
 }
 
+// The driver reads the lint level of the module or the item that holds the list.
+fn misplaced(cx: &Cx<'_>, list: Node<'_>, message: impl Into<Cow<'static, str>>, at: Span, out: &mut Output) {
+    out.add(ORDERING, message, at).definition = Some((cx.file, list.range().end - 1));
+}
+
 // The order of the items of a module. The build can leave out an item under `cfg`. The check then cannot tell the
 // previous item.
 fn sequence<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
@@ -164,11 +169,8 @@ fn sequence<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
             last = 0;
         } else if let Some((rank, at)) = grouping(i) {
             if rank < last {
-                out.add(
-                    ORDERING,
-                    "incorrect ordering of items (module item groupings specify another order)",
-                    at,
-                );
+                let message = "incorrect ordering of items (module item groupings specify another order)";
+                misplaced(cx, n, message, at, out);
             }
             last = rank;
         }
@@ -203,7 +205,7 @@ fn members<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
         let names: Option<Vec<Span>> = fields(i).map(ident).collect();
         for pair in names.unwrap_or_default().windows(2) {
             if symbol(slice(i, pair[0].clone())) > symbol(slice(i, pair[1].clone())) {
-                out.add(ORDERING, ALPHABETICAL, pair[1].clone());
+                misplaced(cx, i, ALPHABETICAL, pair[1].clone(), out);
             }
         }
         return;
@@ -233,10 +235,10 @@ fn members<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
             && let (Some(x), Some(y)) = (ident(*a), ident(*b))
             && symbol(slice(i, x)) > symbol(slice(i, y.clone()))
         {
-            out.add(ORDERING, ALPHABETICAL, y);
+            misplaced(cx, i, ALPHABETICAL, y, out);
         } else if ka > kb {
             let message = format!("incorrect ordering of {kind} items (defined order: [Const, Type, Fn])");
-            out.add(ORDERING, message, rb.clone());
+            misplaced(cx, i, message, rb.clone(), out);
         }
     }
 }

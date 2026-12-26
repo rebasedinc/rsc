@@ -1152,9 +1152,12 @@ fn checked_import_deletions() {
         mod b { use std; fn f() { use self::std::fmt; } }\n\
         mod c { use /* reason */ std; }\nmod d { pub(crate) use core; }\n\
         mod e { #[allow(unused_imports)] use core; fn next() {} }\n";
-    let start = text.find("pub(crate)").unwrap();
-    let end = start + "pub(crate) use core;".len();
-    let span = (start, end, end);
+    // An item leaves with its attributes.
+    let place = |item: &str| {
+        let start = text.find(item).unwrap();
+        (start, start + item.len())
+    };
+    let whole = ["pub(crate) use core;", "#[allow(unused_imports)] use core;"].map(place);
     let removals = |src: &str, edition| {
         let mut proved = BTreeSet::new();
         with_checked(
@@ -1162,17 +1165,17 @@ fn checked_import_deletions() {
             |rule| rule == "clippy::single_component_path_imports",
             |hit| {
                 let edits = hit.edits.into_iter().filter(|_| hit.proved);
-                proved.extend(edits.map(|(edit, _, _)| (hit.range.start, hit.range.end, edit.end)));
+                proved.extend(edits.map(|(edit, _, _)| (edit.start, edit.end)));
             },
         );
         proved
     };
-    assert_eq!(removals(text, Edition::E2024), BTreeSet::from([span]));
+    assert_eq!(removals(text, Edition::E2024), BTreeSet::from(whole));
     assert_eq!(removals(text, Edition::E2015), BTreeSet::new());
     for (src, range) in [
-        ("use core;\n", (0, 9, 10)),
-        ("use core;\r\n", (0, 9, 11)),
-        (" use core;\n", (1, 10, 10)),
+        ("use core;\n", (0, 10)),
+        ("use core;\r\n", (0, 11)),
+        (" use core;\n", (1, 10)),
     ] {
         assert_eq!(removals(src, Edition::E2021), BTreeSet::from([range]));
     }
