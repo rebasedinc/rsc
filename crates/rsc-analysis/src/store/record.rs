@@ -3,7 +3,7 @@
 //! A record is one file for one crate. A definition of another crate stands in it as the name of the record of that crate
 //! and the row there, so each record stays valid beside any other ones.
 
-use std::{collections::hash_map::Entry, fmt, sync::OnceLock};
+use std::{collections::hash_map::Entry, fmt};
 
 use super::*;
 
@@ -145,18 +145,6 @@ impl Store {
         (store.defs, store.lists) = (Rows::new(defs), Rows::new(lists));
         store.known = known.into_iter().map(|[s, d]| (s, d)).collect();
         Ok(store)
-    }
-
-    /// The store of the standard library of the pinned toolchain for one target (`cargo xtask std-types`), so each host
-    /// gives the same answers. Its copies share its rows.
-    ///
-    /// # Panics
-    /// The record of this crate is not complete.
-    #[must_use]
-    pub fn standard() -> Self {
-        static STORE: OnceLock<Store> = OnceLock::new();
-        let read = || Self::read(include_bytes!("../std.types")).expect("the record of this crate is complete");
-        STORE.get_or_init(read).clone()
     }
 
     /// The store of the record of the standard library. Its copies share its rows.

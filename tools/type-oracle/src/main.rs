@@ -18,6 +18,7 @@ extern crate rustc_middle;
 extern crate rustc_span;
 extern crate rustc_structures;
 
+#[path = "../../../crates/rsc-analysis/rustc/record.rs"]
 mod record;
 
 use std::{
@@ -29,7 +30,7 @@ use std::{
 
 use record::Writer;
 use rsc_analysis::{
-    store::{K, NO, Store, T},
+    store::{self, K, NO, Store, T},
     typed::{Source, Types, record},
 };
 use rsc_resolve::{Crate, Input, expand::Expanded};
@@ -81,7 +82,7 @@ impl Callbacks for Oracle {
 
 fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
     let write = |to: &Path, bytes: Vec<u8>| fs::write(to, bytes).map_err(|e| format!("{}: {e}", to.display()));
-    let mut writer = Writer::new(tcx);
+    let mut writer = Writer::new(tcx, |tcx, span| Some(place(tcx, span)?.1.0));
     let library = run.join("library.types");
     if !library.exists() {
         writer.record();

@@ -357,8 +357,9 @@ Code below an attribute macro, such as `#[tokio::main]`, has the types that it h
 | The output of a macro of another crate | The expansion does not have that macro. |
 | A call with a constant in its path, such as `s.as_chunks::<3>()` | The analysis does not read that constant yet. |
 
-[`Store::standard()`](../../crates/rsc-analysis/src/store/record.rs) holds the definitions of the standard library for `x86_64-unknown-linux-gnu`. Each host gives the same findings.
+[`Store::standard()`](../../crates/rsc-analysis/src/standard.rs) holds the definitions of the standard library for `x86_64-unknown-linux-gnu`. Each host gives the same findings.
 [`cargo xtask std-types`](../../xtask/src/compare.rs) writes this record from the pinned compiler. `typed::record` makes the record of another crate from its source.
+A host that links another compiler, 1.100 or later, writes the record of that toolchain with the text in [`WRITER`](../../crates/rsc-analysis/src/standard.rs).
 `cargo xtask compare-types DIRECTORY...` compares the type of each expression with the pinned compiler. One wrong type fails the command.
 
 A constant expression has the value that the pinned `ConstEvalCtxt` gives it.

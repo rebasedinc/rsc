@@ -11,6 +11,7 @@ mod method;
 mod outline;
 mod solve;
 pub mod stability;
+mod standard;
 pub mod store;
 mod text;
 pub mod typed;
@@ -21,6 +22,7 @@ pub use locals::{Local, LocalKind, Locals};
 pub use lower::integer;
 pub use outline::outline;
 pub use rsc_resolve::{Written, written};
+pub use standard::WRITER;
 pub use typed::{
     Expected, INTEGERS, Selection, SelfKind, Size, Source, Ty, Typed, Types, Value, bounds, operation, unescape,
 };

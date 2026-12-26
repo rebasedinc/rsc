@@ -1,8 +1,10 @@
-//! The definitions and the types of the pinned rustc as rows of the store of rsc-analysis.
+//! The definitions and the types that rustc has, as rows of a store. No crate of rsc links the compiler, so a program
+//! that does takes this text ([`rsc_analysis::WRITER`]). It compiles with rustc 1.100 and each later one. Two nightlies
+//! of one release can have two forms of a name, so the text takes each form.
 
 use std::collections::HashMap;
 
-use rsc_analysis::store::{
+use crate::store::{
     AUTO, D, DEFAULT, Def, FREES, K, Kind, L, LIFETIME, LOCAL, METHOD, NEGATIVE, NO, PRIMS, PUBLIC, SKIP_ARRAY,
     SKIP_BOXED, Store, T, TUPLE, Terms, UNIT, UNSTABLE,
 };
@@ -20,6 +22,8 @@ use rustc_span::{Span, Symbol};
 /// Writes definitions and types into a store.
 pub(crate) struct Writer<'tcx> {
     tcx: TyCtxt<'tcx>,
+    /// The first byte of a place in a file of the crate that rustc compiles.
+    place: fn(TyCtxt<'_>, Span) -> Option<usize>,
     pub(crate) store: Store,
     ids: HashMap<DefId, D>,
     /// The definitions of other crates without facts.
@@ -34,9 +38,10 @@ fn row(n: usize) -> u32 {
 }
 
 impl<'tcx> Writer<'tcx> {
-    pub(crate) fn new(tcx: TyCtxt<'tcx>) -> Self {
+    pub(crate) fn new(tcx: TyCtxt<'tcx>, place: fn(TyCtxt<'_>, Span) -> Option<usize>) -> Self {
         Self {
             tcx,
+            place,
             store: Store::default(),
             ids: HashMap::new(),
             queue: Vec::new(),
@@ -83,10 +88,8 @@ impl<'tcx> Writer<'tcx> {
         let mut def = Def::new(of, name.map_or(NO, |name| self.name(name)), parent);
         if let Some(local) = id.as_local() {
             def.flags |= LOCAL;
-            def.place = tcx
-                .def_ident_span(local)
-                .and_then(|s| super::place(tcx, s))
-                .map_or(NO, |p| row(p.1.0));
+            let span = tcx.def_ident_span(local);
+            def.place = span.and_then(|s| (self.place)(tcx, s)).map_or(NO, row);
         } else if name.is_some() && !root && !matches!(of, Kind::Impl | Kind::Opaque | Kind::Other) {
             def.flags |= if tcx.visibility(id).is_public() { PUBLIC } else { 0 };
             def.flags |= if tcx.lookup_stability(id).is_some_and(|s| s.is_unstable()) {
@@ -126,13 +129,13 @@ impl<'tcx> Writer<'tcx> {
         indices
     }
 
-    fn args(&mut self, args: ty::GenericArgs<'tcx>, owner: DefId) -> Vec<T> {
+    fn args(&mut self, args: impl Iterator<Item = ty::GenericArg<'tcx>>, owner: DefId) -> Vec<T> {
         let term = |a: ty::GenericArg<'tcx>| match a.kind() {
             GenericArgKind::Type(t) => Some(self.ty(t, owner)),
             GenericArgKind::Const(c) => Some(self.constant(c, owner)),
             GenericArgKind::Lifetime(_) => None,
         };
-        args.iter().filter_map(term).collect()
+        args.filter_map(term).collect()
     }
 
     fn term(&mut self, t: ty::Term<'tcx>, owner: DefId) -> T {
@@ -172,14 +175,14 @@ impl<'tcx> Writer<'tcx> {
                     ty::AliasConstKind::Free { def_id } => def_id.into(),
                     _ => return Terms::ERROR,
                 };
-                self.applied(K::Alias, id, alias.args, owner)
+                self.applied(K::Alias, id, alias.args.iter(), owner)
             }
             _ => Terms::ERROR,
         }
     }
 
     /// A term of a definition and its arguments.
-    fn applied(&mut self, kind: K, id: DefId, args: ty::GenericArgs<'tcx>, owner: DefId) -> T {
+    fn applied(&mut self, kind: K, id: DefId, args: impl Iterator<Item = ty::GenericArg<'tcx>>, owner: DefId) -> T {
         let args = self.args(args, owner);
         let d = self.def(id);
         self.store.t.make(kind, &[d], &args)
@@ -187,39 +190,38 @@ impl<'tcx> Writer<'tcx> {
 
     /// The term of a type in the generics of `owner`.
     pub(crate) fn ty(&mut self, t: Ty<'tcx>, owner: DefId) -> T {
-        match t.kind() {
+        match t.kind().clone() {
             ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::Never | ty::Str => {
                 let name = t.to_string();
                 let number = PRIMS.iter().position(|p| *p == name);
                 number.map_or(Terms::ERROR, |p| Terms::prim(row(p)))
             }
-            ty::Adt(adt, args) => self.applied(K::Adt, adt.did(), *args, owner),
+            ty::Adt(adt, args) => self.applied(K::Adt, adt.did(), args.iter(), owner),
             ty::Foreign(id) => {
-                let d = self.def(*id);
+                let d = self.def(id);
                 self.store.t.make(K::Adt, &[d], &[])
             }
             ty::Array(t, n) => {
-                let parts = [self.ty(*t, owner), self.constant(*n, owner)];
+                let parts = [self.ty(t, owner), self.constant(n, owner)];
                 self.store.t.make(K::Array, &[], &parts)
             }
             ty::Slice(t) => {
-                let t = self.ty(*t, owner);
+                let t = self.ty(t, owner);
                 self.store.t.make(K::Slice, &[], &[t])
             }
             ty::RawPtr(inner, m) | ty::Ref(_, inner, m) => {
-                let inner = self.ty(*inner, owner);
+                let inner = self.ty(inner, owner);
                 let kind = if t.is_ref() { K::Ref } else { K::Ptr };
                 self.store.t.make(kind, &[m.is_mut().into()], &[inner])
             }
-            ty::FnDef(id, args) => self.applied(K::FnDef, *id, args.skip_binder(), owner),
-            ty::FnPtr(sig, header) => self.sig(sig.with(*header).skip_binder(), owner),
+            ty::FnDef(id, args) => self.applied(K::FnDef, id, args.skip_binder().iter(), owner),
+            ty::FnPtr(sig, header) => self.sig(sig.with(header).skip_binder(), owner),
             ty::Tuple(parts) => {
                 let parts: Vec<T> = parts.iter().map(|t| self.ty(t, owner)).collect();
                 self.store.t.make(K::Tuple, &[], &parts)
             }
             ty::Closure(id, _) | ty::Coroutine(id, _) | ty::CoroutineClosure(id, _) => {
-                let place = super::place(self.tcx, self.tcx.def_span(*id));
-                let at = place.map_or(NO, |p| row(p.1.0));
+                let at = (self.place)(self.tcx, self.tcx.def_span(id)).map_or(NO, row);
                 self.store.t.make(K::Closure, &[at, 0], &[])
             }
             ty::Dynamic(clauses, _) => {
@@ -241,10 +243,10 @@ impl<'tcx> Writer<'tcx> {
                     ty::AliasTyKind::Opaque { def_id } => def_id.into(),
                     ty::AliasTyKind::Free { def_id } => def_id.into(),
                 };
-                self.applied(K::Alias, id, alias.args, owner)
+                self.applied(K::Alias, id, alias.args.iter(), owner)
             }
             ty::Param(p) => self.param(p.index, p.name, owner),
-            ty::Pat(t, _) => self.ty(*t, owner),
+            ty::Pat(t, _) => self.ty(t, owner),
             _ => Terms::ERROR,
         }
     }
@@ -258,8 +260,8 @@ impl<'tcx> Writer<'tcx> {
         };
         parts.push(Terms::THIS);
         match clause {
-            ty::ExistentialPredicate::Trait(t) => parts.extend(self.args(t.args, owner)),
-            ty::ExistentialPredicate::Projection(p) => parts.extend(self.args(p.args, owner)),
+            ty::ExistentialPredicate::Trait(t) => parts.extend(self.args(t.args.iter(), owner)),
+            ty::ExistentialPredicate::Projection(p) => parts.extend(self.args(p.args.iter(), owner)),
             ty::ExistentialPredicate::AutoTrait(_) => {}
         }
         let d = self.def(id);
@@ -279,11 +281,11 @@ impl<'tcx> Writer<'tcx> {
         for (clause, _) in list {
             match clause.kind().skip_binder() {
                 ty::ClauseKind::Trait(t) if t.polarity == ty::ClausePolarity::Positive => {
-                    out.push(self.applied(K::Is, t.trait_ref.def_id, t.trait_ref.args, owner));
+                    out.push(self.applied(K::Is, t.trait_ref.def_id, t.trait_ref.args.iter(), owner));
                 }
                 ty::ClauseKind::Projection(p) => {
                     let mut args = vec![self.term(p.term, owner)];
-                    args.extend(self.args(p.projection_term.args, owner));
+                    args.extend(self.args(p.projection_term.args.iter(), owner));
                     let d = self.def(p.def_id().into());
                     out.push(self.store.t.make(K::Gives, &[d], &args));
                 }
@@ -411,7 +413,7 @@ impl<'tcx> Writer<'tcx> {
             DefKind::Impl { of_trait } => {
                 if of_trait {
                     let of = tcx.impl_trait_ref(id).skip_binder();
-                    def.of = self.applied(K::Is, of.def_id, of.args, id);
+                    def.of = self.applied(K::Is, of.def_id, of.args.iter(), id);
                     let negative = tcx.impl_polarity(id) == ty::ImplPolarity::Negative;
                     def.flags |= if negative { NEGATIVE } else { 0 };
                 }
