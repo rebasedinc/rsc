@@ -12,8 +12,10 @@ pub(crate) use project::{Address, Links};
 pub use project::{Binding, Failure, Host, Link, Project, Read, Role, Unit};
 
 use crate::{Crate, Input, Loaded, collect};
-pub use origins::{Anchor, Call, Capture, Contribution, Definition, Observation, Occurrence, Span, Step, Tokens};
-use origins::{Arena, Caller, File, OUTPUT, Output, Piece, Stream, word};
+pub use origins::{
+    Anchor, Arena, Call, Capture, Contribution, Definition, Observation, Occurrence, Span, Step, Tokens,
+};
+use origins::{Caller, File, OUTPUT, Output, Piece, Stream, word};
 use rsc_syntax::stream::{Fragment, Invisible, Spacing};
 use rsc_syntax::{Kind, Literal, NodeKind as N, ParseError, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};

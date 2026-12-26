@@ -427,10 +427,11 @@ fn with_checked(
         config: &config,
         crates: input.crates,
         macros: case.macros,
+        library: None,
     };
     let level = |e: rsc_lint::catalog::Entry<'_>| if selected(e.name) { Warn } else { Allow };
     let (code, store) = (rsc_analysis::Source::new(&code), rsc_analysis::store::Store::standard());
-    let found = check_crate(&facts, &code, store, &package, level).into_iter();
+    let found = check_crate(&facts, &code, store, &package, level).0.into_iter();
     let mut hits: Vec<_> = found.map(|(_, hit)| hit.expect("a readable file").1).collect();
     hits.sort_by_key(|hit| (hit.range.start, std::cmp::Reverse(hit.range.end)));
     hits.into_iter().for_each(visit);

@@ -215,10 +215,11 @@ fn crate_check(bytes: &[u8]) {
         config: &config,
         crates: &[],
         macros: &[],
+        library: None,
     };
-    for (file, found) in check_crate(&facts, &Source::new(&expanded), Store::standard(), &package, |_| {
-        Level::Warn
-    }) {
+    let code = Source::new(&expanded);
+    let (hits, _) = check_crate(&facts, &code, Store::standard(), &package, |_| Level::Warn);
+    for (file, found) in hits {
         assert_eq!(file, 0);
         let Ok((level, hit)) = found else { continue };
         assert_ne!(level, Level::Allow);

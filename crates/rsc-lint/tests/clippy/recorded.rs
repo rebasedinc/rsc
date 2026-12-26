@@ -41,11 +41,13 @@ fn findings(probe: &Probe) -> Result<Findings, String> {
         config: &config,
         crates: &[],
         macros: &[],
+        // The record comes before the rules, and it changes no finding.
+        library: Some("probe"),
     };
     let mut found = Findings::new();
-    for (_, hit) in check_crate(&facts, &Source::new(&code), Store::standard(), &package, |_| {
-        Level::Allow
-    }) {
+    let code = Source::new(&code);
+    let (hits, _) = check_crate(&facts, &code, Store::standard(), &package, |_| Level::Allow);
+    for (_, hit) in hits {
         let (_, hit) = hit.map_err(|e| format!("{e:?}"))?;
         let key = probe.finding(hit.range.clone(), hit.rule, &format!("{:?}", hit.message.to_string()));
         let mut edits: Vec<_> = hit

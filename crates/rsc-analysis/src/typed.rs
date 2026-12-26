@@ -213,6 +213,14 @@ impl<'a> Types<'a> {
         Ref::map(self.world.borrow(), |world| &world.cx.s)
     }
 
+    /// The record of the crate, as [`record`] gives it. The types in the bodies change nothing in it.
+    ///
+    /// # Errors
+    /// A type has too many levels.
+    pub fn record(&self, name: &str) -> Result<Vec<u8>, BadRecord> {
+        self.world.borrow_mut().record(name)
+    }
+
     /// The source that the rules read.
     #[must_use]
     pub fn facts(&self) -> &'a Crate<'a> {

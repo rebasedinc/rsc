@@ -24,6 +24,8 @@ pub struct Package<'a> {
     pub crates: &'a [&'a str],
     /// The dependency macros that `#[clippy::format_args]` marks, as `log::info`. See [`format_macros`].
     pub macros: &'a [&'a str],
+    /// The name of a crate that others can link. Its check also gives its record.
+    pub library: Option<&'a str>,
 }
 
 /// A finding with its effective level, or the error of a file.
@@ -287,13 +289,17 @@ fn walk<'a>(mut cx: Cx<'a>, selected: &Selected, out: &mut Output) {
 /// `code` is the same crate with the output of its macros, and `store` holds the records of the other crates.
 /// A file with a syntax error or an unreadable policy gives its error and no finding. Syntax that only needs a nightly
 /// feature is no error: the compiler checks the feature, as for the driver.
+/// The second result is the record of a library, as [`rsc_analysis::typed::record`] gives it.
 pub fn check_crate(
     facts: &rsc_resolve::Crate<'_>,
     code: &rsc_analysis::Source<'_>,
     store: rsc_analysis::store::Store,
     package: &Package<'_>,
     level: impl Fn(Entry<'static>) -> Level,
-) -> Vec<(usize, Found)> {
+) -> (Vec<(usize, Found)>, Option<Vec<u8>>) {
+    let types = rsc_analysis::Types::new(facts, code, store);
+    // A type with too many levels leaves the library without a record.
+    let record = package.library.and_then(|name| types.record(name).ok());
     // A conditional attribute that the host cannot decide counts as inactive.
     let policies: Vec<_> = facts
         .files()
@@ -302,8 +308,8 @@ pub fn check_crate(
         .collect();
     match policies.first() {
         Some(Ok(_)) => {}
-        Some(Err(e)) => return vec![(0, Err(e.clone()))],
-        None => return Vec::new(),
+        Some(Err(e)) => return (vec![(0, Err(e.clone()))], record),
+        None => return (Vec::new(), record),
     }
     let errors: Vec<_> = policies.iter().map(|p| p.as_ref().err().cloned()).collect();
     let levels = Levels {
@@ -327,7 +333,6 @@ pub fn check_crate(
         levels.above(e) != Some(Level::Allow) || e.selectors().any(|s| named.contains(s))
     });
     let documents: Vec<_> = docs::ROWS.iter().chain(gaps::ROWS).flat_map(Row::rules).collect();
-    let types = rsc_analysis::Types::new(facts, code, store);
     let krate = Krate::new(facts, &types, package, levels);
     let config = package.config;
     let mut out = Vec::new();
@@ -399,7 +404,7 @@ pub fn check_crate(
             out.push((file, Ok((level, report.finding))));
         }
     }
-    out
+    (out, record)
 }
 
 // Drop an edit that removes a comment. An edit can move one.

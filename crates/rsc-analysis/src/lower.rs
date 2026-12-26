@@ -882,11 +882,15 @@ impl<'a> World<'a> {
         self.cx.s.change(self.first).flags |= if open { OPEN } else { 0 };
     }
 
-    /// The record of the crate with a name.
-    pub(crate) fn record(mut self, name: &str) -> Result<Vec<u8>, BadRecord> {
+    /// The record of the crate with a name. It changes no answer of the solver.
+    pub(crate) fn record(&mut self, name: &str) -> Result<Vec<u8>, BadRecord> {
+        // Only the record gives a module of the crate the names that another crate can use.
+        let modules: Vec<_> = self.modules.values().map(|d| (*d, *self.cx.s.def(*d))).collect();
         self.exports();
         self.cx.s.change(self.first).name = self.cx.s.names.add(name);
-        self.cx.s.export(self.first)
+        let record = self.cx.s.export(self.first);
+        modules.into_iter().for_each(|(d, def)| *self.cx.s.change(d) = def);
+        record
     }
 
     /// The longest start of a path that names one thing, with its length.

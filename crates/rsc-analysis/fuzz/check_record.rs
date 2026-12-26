@@ -119,8 +119,13 @@ pub(crate) fn input(bytes: &[u8]) {
     }
     if let Ok(mut store) = used(&record) {
         let user = with(USER, |facts, code| {
-            drop(Types::new(facts, code, store.clone()));
-            typed::record("user", code, store.clone()).expect("a complete record")
+            let record = typed::record("user", code, store.clone()).expect("a complete record");
+            // The types in the bodies change nothing in the record.
+            assert_eq!(
+                Types::new(facts, code, store.clone()).record("user").as_ref(),
+                Ok(&record)
+            );
+            record
         });
         store
             .load("user", &mut |_| Some(user.clone()))

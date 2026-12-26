@@ -414,9 +414,10 @@ pub(super) struct Output {
 /// The calls of a round in each file and each output: the bytes of the call and the index of its own output.
 pub(super) type Edits = BTreeMap<usize, Vec<(Range<usize>, usize)>>;
 
-/// Values with a fixed address. Each block has twice the room of the block before it.
+/// Values with a fixed address, so a tree can borrow one while others come. Each block has twice the room of the block
+/// before it.
 #[derive(Debug)]
-pub(super) struct Arena<T>([OnceLock<Box<[OnceLock<T>]>>; 17]);
+pub struct Arena<T>([OnceLock<Box<[OnceLock<T>]>>; 17]);
 
 impl<T> Default for Arena<T> {
     fn default() -> Self {
@@ -435,7 +436,11 @@ impl<T> Arena<T> {
         self.0.get(block)?.get()?.get(at)?.get()
     }
 
-    pub(super) fn set(&self, index: usize, value: T) -> Result<&T, Error> {
+    /// The value at an index. It is `value` when the index had none.
+    ///
+    /// # Errors
+    /// The index is above 131,070.
+    pub fn set(&self, index: usize, value: T) -> Result<&T, Error> {
         let (block, at) = Self::place(index);
         let room = || (0..1usize << block).map(|_| OnceLock::new()).collect();
         let values = self.0.get(block).ok_or(Error::Limit)?.get_or_init(room);

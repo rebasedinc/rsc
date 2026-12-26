@@ -240,12 +240,12 @@ fn checked(facts: &Crate<'_>, rule: &str, level: Level, minor: u32) -> Vec<(usiz
         config: &config,
         crates: &[],
         macros: &[],
+        library: None,
     };
     let code = rsc_analysis::Source::new(facts);
     let store = rsc_analysis::store::Store::standard();
-    check_crate(facts, &code, store, &package, |e| {
-        if e.name == rule { level } else { Level::Allow }
-    })
+    let level = |e: rsc_lint::catalog::Entry<'_>| if e.name == rule { level } else { Level::Allow };
+    check_crate(facts, &code, store, &package, level).0
 }
 
 fn unreachable_pub(facts: &Crate<'_>) -> Vec<(usize, Finding)> {
