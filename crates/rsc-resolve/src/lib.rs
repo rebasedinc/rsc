@@ -8,7 +8,7 @@
 
 mod collect;
 pub mod expand;
-pub use collect::{Ns as Namespace, Written, written};
+pub use collect::{Condition, Ns as Namespace, Written, conditions, written};
 mod levels;
 mod resolve;
 pub use resolve::PRELUDE;
@@ -173,7 +173,7 @@ pub struct Crate<'s> {
     /// The file and the item start of the `mod` item or macro call that adds each tree. The root has none.
     declared: Vec<Option<(usize, usize)>>,
     /// The code of each file whose `cfg` is false or undecided.
-    conditions: Vec<Vec<(core::ops::Range<usize>, Option<bool>)>>,
+    conditions: Vec<Vec<Condition>>,
     /// The names of each scope.
     names: Vec<Names>,
     /// The scope that resolves the paths of each definition, by its file and its start.
@@ -673,24 +673,13 @@ impl<'s> Crate<'s> {
     /// part only.
     #[must_use]
     pub fn active(&self, file: usize, range: &core::ops::Range<usize>) -> Option<bool> {
-        let inside = self
-            .conditional(file)
-            .iter()
-            .filter(|(r, _)| r.start <= range.start && range.end <= r.end);
-        let mut active = Some(true);
-        for (_, condition) in inside {
-            match condition {
-                Some(false) => return Some(false),
-                _ => active = None,
-            }
-        }
-        active
+        active(self.conditional(file), range)
     }
 
     /// The parts of file `file` that [`Crate::active`] reads: each one with `Some(false)` when it has no effect, and with
     /// `None` when the host cannot decide it.
     #[must_use]
-    pub fn conditional(&self, file: usize) -> &[(core::ops::Range<usize>, Option<bool>)] {
+    pub fn conditional(&self, file: usize) -> &[Condition] {
         self.conditions.get(file).map_or(&[], Vec::as_slice)
     }
 
@@ -699,6 +688,22 @@ impl<'s> Crate<'s> {
     pub const fn rewritten(&self) -> &Rewritten {
         &self.rewritten
     }
+}
+
+/// As [`Crate::active`], for a file with these [`conditions`].
+#[must_use]
+pub fn active(conditions: &[Condition], range: &core::ops::Range<usize>) -> Option<bool> {
+    let inside = conditions
+        .iter()
+        .filter(|(r, _)| r.start <= range.start && range.end <= r.end);
+    let mut active = Some(true);
+    for (_, condition) in inside {
+        match condition {
+            Some(false) => return Some(false),
+            _ => active = None,
+        }
+    }
+    active
 }
 
 /// The directory of a path, or the empty path.

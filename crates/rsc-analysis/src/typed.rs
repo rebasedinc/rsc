@@ -1074,6 +1074,14 @@ impl<'a> Typed<'a> {
     fn printed(&self, ty: &Ty, full: bool) -> Option<String> {
         let mut w = self.world();
         let t = self.types.term(&mut w, ty, self.at.d);
-        self.types.text(&mut w, t, full)
+        ty::text(
+            &mut w,
+            t,
+            if full {
+                ty::Print::Paths(&self.types.standard)
+            } else {
+                ty::Print::Names
+            },
+        )
     }
 }

@@ -75,7 +75,7 @@ impl<'a> Source<'a> {
     /// Where the source writes the code at a range of a file: the number of the source file and the range. Code of a
     /// macro has no place. `near` is the first token of the last code.
     pub(crate) fn written(&self, file: u32, lo: u32, hi: u32, near: &mut usize) -> Option<(u32, u32, u32)> {
-        let Some(tokens) = self.tokens[file as usize] else {
+        let Some(tokens) = self.tokens(file) else {
             return Some((self.numbers[file as usize], lo, hi));
         };
         let (index, at, first) = tokens.at(lo as usize, *near)?;
@@ -106,8 +106,28 @@ impl<'a> Source<'a> {
         (own.context == 0 && one && start < end).then(|| (row(own.file), row(start), row(end)))
     }
 
+    /// The names of the macros that the crate defines.
+    pub(crate) fn macros(&self) -> Vec<&'a str> {
+        let all = (0..).zip(&self.files);
+        let defs = |(file, ast): (u32, &Ast<'a>)| {
+            let defs = ast.items.iter().filter(|i| i.form == Form::MacroDef);
+            defs.map(|i| self.text(file, i.name)).collect::<Vec<_>>()
+        };
+        all.flat_map(defs).collect()
+    }
+
     pub(crate) fn ast(&self, file: u32) -> &Ast<'a> {
         &self.files[file as usize]
+    }
+
+    /// The tokens of an expanded file.
+    fn tokens(&self, file: u32) -> Option<Tokens<'a>> {
+        self.tokens[file as usize]
+    }
+
+    /// The definition that has the names of a place: its file and its first byte in the crate.
+    pub(crate) fn definition(&self, at: At) -> (usize, usize) {
+        (at.file as usize, at.start as usize)
     }
 
     /// A name without the `r#` of a raw one.
@@ -124,7 +144,7 @@ impl<'a> Source<'a> {
 
     /// The first byte in the source of the token at a place. A token of a macro has none.
     pub(crate) fn place(&self, file: u32, at: u32) -> u32 {
-        let Some(tokens) = self.tokens[file as usize] else {
+        let Some(tokens) = self.tokens(file) else {
             return at;
         };
         let token = tokens.at(at as usize, 0).filter(|(.., span)| span.context == 0);
@@ -133,8 +153,9 @@ impl<'a> Source<'a> {
 
     /// Whether a name can mean a local of its scope. The names that a macro writes and those of its caller are different.
     pub(crate) fn means(&self, file: u32, local: u32, name: u32) -> bool {
-        let file = file as usize;
-        self.tokens[file].is_none() || local == NO || self.krate.local_visible(file, local as usize, name as usize)
+        self.tokens(file).is_none()
+            || local == NO
+            || (self.krate).local_visible(file as usize, local as usize, name as usize)
     }
 
     /// The integer type of `#[repr(..)]`.
@@ -163,9 +184,9 @@ impl<'a> Source<'a> {
 
     /// Whether code at a place can name a definition.
     pub(crate) fn sees(&self, at: At, to: Site) -> bool {
-        let item = |file: u32, lo: u32| self.krate.item_at(file as usize, lo as usize);
-        let to = item(to.file, self.ast(to.file).lo(to.id)).map(|i| i.nominal);
-        match (to, item(at.file, at.start)) {
+        let item = |(file, start)| self.krate.item_at(file, start);
+        let to = item((to.file as usize, self.ast(to.file).lo(to.id) as usize)).map(|i| i.nominal);
+        match (to, item(self.definition(at))) {
             (Some(Visibility::Restricted(module)), Some(from)) => {
                 std::iter::successors(Some(from.module), |m| self.krate.parent(*m)).any(|m| m == module)
             }
@@ -179,9 +200,10 @@ impl<'a> Source<'a> {
         let items = statements
             .iter()
             .filter(|k| ast.get(**k).kind == N::StItem && self.on(at.file, **k));
-        items
-            .map(|k| ast.lo(*k))
-            .find(|lo| self.krate.scope(at.file as usize, *lo as usize).is_some())
+        items.map(|k| ast.lo(*k)).find(|start| {
+            let (file, start) = self.definition(At { start: *start, ..at });
+            self.krate.scope(file, start).is_some()
+        })
     }
 
     /// Whether the code of a node is active.
@@ -907,7 +929,7 @@ impl<'a> World<'a> {
         if let Some(p) = self.param(at.d, first) {
             return (Res::Type(p), 1);
         }
-        let (krate, file, start) = (self.src.krate, at.file as usize, at.start as usize);
+        let (krate, (file, start)) = (self.src.krate, self.src.definition(at));
         for n in (1..=names.len()).rev() {
             let (path, value) = (&names[..n], last && n == names.len());
             let mut named = krate.named(file, start, path, value);
@@ -979,14 +1001,14 @@ impl<'a> World<'a> {
 
     /// Whether a trait that is not known can be in scope at a place, or a trait can have an impl that is not known.
     pub(crate) fn open(&self, at: At) -> bool {
-        let (krate, file, start) = (self.src.krate, at.file as usize, at.start as usize);
+        let (krate, (file, start)) = (self.src.krate, self.src.definition(at));
         let unknown = |n: &Named| matches!(n, Named::Foreign(path) if self.definition(n) == NO && self.lacks(path));
         krate.open() || krate.visible(file, start).any(unknown) || krate.globs(file, start).any(|g| self.lacks(g))
     }
 
     /// The traits that a method call can use.
     pub(crate) fn traits(&self, at: At) -> Vec<D> {
-        let (krate, file, start) = (self.src.krate, at.file as usize, at.start as usize);
+        let (krate, (file, start)) = (self.src.krate, self.src.definition(at));
         let mut out: Vec<D> = krate.visible(file, start).map(|n| self.definition(n)).collect();
         let globs = krate.globs(file, start).map(|g| self.cx.s.path(g, false));
         for module in globs.chain([self.prelude]).filter(|m| *m != NO) {
@@ -1237,9 +1259,15 @@ impl<'a> World<'a> {
     }
 
     pub(crate) fn path_ty(&mut self, at: At, id: Id) -> T {
+        self.prefix_ty(at, id, self.src.ast(at.file).kids(id).len())
+    }
+
+    /// The type that the first `count` segments of a path name.
+    pub(crate) fn prefix_ty(&mut self, at: At, id: Id, count: usize) -> T {
         let ast = self.src.ast(at.file);
-        let (n, segs) = (ast.get(id), ast.kids(id));
-        let names = self.names(at.file, id);
+        let (n, segs) = (ast.get(id), &ast.kids(id)[..count]);
+        let mut names = self.names(at.file, id);
+        names.truncate(count);
         let (mut t, mut i) = (Terms::ERROR, segs.len());
         if n.a != NONE {
             t = self.ty(at, n.a);

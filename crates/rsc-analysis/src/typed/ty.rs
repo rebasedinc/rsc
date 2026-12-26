@@ -313,34 +313,40 @@ impl<'a> Types<'a> {
             }
         }
     }
+}
 
-    /// The text of a type as rustc prints it in a diagnostic, or none for a part that has no known text here. With
-    /// `full`, each name has its path.
-    pub(super) fn text(&self, w: &mut World<'a>, t: T, full: bool) -> Option<String> {
-        let terms = &w.cx.s.t;
-        let (kind, args) = (terms.kind(t), terms.args(t).to_vec());
-        let one_of = |other: &str, one: &str| if terms.def(t) == 1 { one } else { other }.to_owned();
-        let all = |w: &mut World<'a>, args: &[T]| -> Option<Vec<String>> {
-            args.iter().map(|a| self.text(w, *a, full)).collect()
-        };
-        Some(match kind {
-            K::Prim => PRIMS[terms.def(t) as usize].to_owned(),
-            K::Val => terms.number_of(t)?.to_string(),
-            K::Param => {
-                let name = w.cx.s.names.text(terms.word(t, 1));
-                (name != "impl Trait").then(|| name.to_owned())?
-            }
-            K::Ref => one_of("&", "&mut ") + &self.text(w, args[0], full)?,
-            K::Ptr => one_of("*const ", "*mut ") + &self.text(w, args[0], full)?,
-            K::Slice | K::Array => format!("[{}]", all(w, &args)?.join("; ")),
-            K::Tuple => match &all(w, &args)?[..] {
-                [one] => format!("({one},)"),
-                all => format!("({})", all.join(", ")),
-            },
-            K::Adt => {
-                let d = terms.def(t);
-                let mut name = w.cx.s.text(d).to_owned();
-                if full && w.cx.s.flag(d, LOCAL) {
+/// How the text of a type names its parts.
+#[derive(Clone, Copy)]
+pub(crate) enum Print<'p> {
+    /// Each type by its name.
+    Names,
+    /// Each type by its path, with the names of the types of the standard library.
+    Paths(&'p Map<D, &'static str>),
+}
+
+/// The text of a type as rustc prints it in a diagnostic, or none for a part that has no known text here.
+pub(crate) fn text(w: &mut World<'_>, t: T, by: Print<'_>) -> Option<String> {
+    let terms = &w.cx.s.t;
+    let (kind, d, args) = (terms.kind(t), terms.def(t), terms.args(t).to_vec());
+    let one_of = |other: &str, one: &str| if d == 1 { one } else { other }.to_owned();
+    Some(match kind {
+        K::Prim => PRIMS[d as usize].to_owned(),
+        K::Val => terms.number_of(t)?.to_string(),
+        K::Param => {
+            let name = w.cx.s.names.text(terms.word(t, 1));
+            (name != "impl Trait").then(|| name.to_owned())?
+        }
+        K::Ref => one_of("&", "&mut ") + &text(w, args[0], by)?,
+        K::Ptr => one_of("*const ", "*mut ") + &text(w, args[0], by)?,
+        K::Slice | K::Array => format!("[{}]", texts(w, &args, by)?.join("; ")),
+        K::Tuple => match &texts(w, &args, by)?[..] {
+            [one] => format!("({one},)"),
+            all => format!("({})", all.join(", ")),
+        },
+        K::Adt => {
+            let mut name = w.cx.s.text(d).to_owned();
+            if let Print::Paths(standard) = by {
+                if w.cx.s.flag(d, LOCAL) {
                     // The path has each module below the root. An item without a module has no known path.
                     let mut up = w.cx.s.def(d).parent;
                     if up == NO {
@@ -350,27 +356,35 @@ impl<'a> Types<'a> {
                         name = format!("{}::{name}", w.cx.s.text(up));
                         up = w.cx.s.def(up).parent;
                     }
-                } else if full {
-                    let known = self.standard.get(&d)?;
+                } else {
+                    let known = standard.get(&d)?;
                     name = format!("std::{}", STANDARD.iter().find(|(_, n)| n == known)?.0);
                 }
-                // rustc prints each lifetime, so more than two of them are not known.
-                let lifetimes = w.cx.s.lifetimes(d);
-                let mut parts = vec!["'_".to_owned(); lifetimes as usize];
-                let args = given(w, t);
-                parts.extend(all(w, &args)?);
-                if lifetimes > 2 {
-                    return None;
-                }
-                if parts.is_empty() {
-                    name
-                } else {
-                    format!("{name}<{}>", parts.join(", "))
-                }
             }
-            _ => return None,
-        })
-    }
+            let args = given(w, t);
+            let args = texts(w, &args, by)?;
+            name + &listed(w, d, args)?
+        }
+        _ => return None,
+    })
+}
+
+fn texts(w: &mut World<'_>, all: &[T], by: Print<'_>) -> Option<Vec<String>> {
+    all.iter().map(|t| text(w, *t, by)).collect()
+}
+
+/// The arguments of a path. rustc prints each lifetime, so more than two of them are not known.
+fn listed(w: &World<'_>, d: D, args: Vec<String>) -> Option<String> {
+    let lifetimes = w.cx.s.lifetimes(d);
+    let mut parts = vec!["'_".to_owned(); lifetimes as usize];
+    parts.extend(args);
+    (lifetimes <= 2).then(|| {
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("<{}>", parts.join(", "))
+        }
+    })
 }
 
 /// The arguments of a struct, an enum or a union without the last ones that have their default value.

@@ -147,55 +147,56 @@ pub(crate) fn infer(w: &mut World<'_>) -> Answers {
         ty: src.files.iter().map(|ast| vec![NO; ast.nodes.len()]).collect(),
         ..Answers::default()
     };
-    let mut macros = Vec::new();
-    for (file, ast) in (0..).zip(&src.files) {
-        let defs = ast.items.iter().filter(|i| i.form == Form::MacroDef);
-        macros.extend(defs.map(|i| src.text(file, i.name)));
-    }
     for (file, id, t) in mem::take(&mut w.types) {
         out.ty[file as usize][id as usize] = t;
     }
-    w.infer = true;
+    let macros = src.macros();
     for i in 0..w.sites.len() {
-        let site = w.sites[i];
-        let kind = w.cx.s.kind(site.d);
-        if site.id == NONE || matches!(kind, Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait) {
-            continue;
+        if w.sites[i].id != NONE {
+            infer_one(w, w.sites[i], &macros, &mut out);
         }
-        let mut body = Body {
-            w,
-            out: &mut out,
-            macros: &macros,
-            at: At {
-                file: site.file,
-                start: site.start,
-                d: site.d,
-            },
-            traits: Rc::new([]),
-            locals: Vec::new(),
-            bound: Vec::new(),
-            frames: Vec::new(),
-            returns: Vec::new(),
-            diverges: false,
-            doubt: false,
-            opaque: NONE,
-            hide: false,
-            casts: Vec::new(),
-            tys: Vec::new(),
-            names: Vec::new(),
-            callee: Vec::new(),
-            adjusted: Vec::new(),
-            indexed: Vec::new(),
-            merged: Vec::new(),
-            closures: 0,
-            borrows: Vec::new(),
-        };
-        body.closures = body.w.cx.closures.len();
-        body.read(site, kind);
-        body.finish();
     }
-    w.infer = false;
     out
+}
+
+/// Infer the body of a definition.
+pub(crate) fn infer_one<'a>(w: &mut World<'a>, site: Site, macros: &[&'a str], out: &mut Answers) {
+    let kind = w.cx.s.kind(site.d);
+    if matches!(kind, Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait) {
+        return;
+    }
+    w.infer = true;
+    let mut body = Body {
+        closures: w.cx.closures.len(),
+        w,
+        out,
+        macros,
+        at: At {
+            file: site.file,
+            start: site.start,
+            d: site.d,
+        },
+        traits: Rc::new([]),
+        locals: Vec::new(),
+        bound: Vec::new(),
+        frames: Vec::new(),
+        returns: Vec::new(),
+        diverges: false,
+        doubt: false,
+        opaque: NONE,
+        hide: false,
+        casts: Vec::new(),
+        tys: Vec::new(),
+        names: Vec::new(),
+        callee: Vec::new(),
+        adjusted: Vec::new(),
+        indexed: Vec::new(),
+        merged: Vec::new(),
+        borrows: Vec::new(),
+    };
+    body.read(site, kind);
+    body.finish();
+    w.infer = false;
 }
 
 impl<'a> Body<'_, 'a> {
@@ -2018,11 +2019,8 @@ impl<'a> Body<'_, 'a> {
         let name = self.name(id);
         let (Res::Def(d), 1) = self.w.resolve(self.at, &[name], true) else {
             // A glob import can give a constant or a variant that is not known. Its case tells it from a variable.
-            let named = self
-                .w
-                .src
-                .krate
-                .named(self.at.file as usize, self.at.start as usize, &[name], true);
+            let (file, start) = self.w.src.definition(self.at);
+            let named = self.w.src.krate.named(file, start, &[name], true);
             return named != Some(Named::Free) && name.starts_with(char::is_uppercase);
         };
         let def = *self.w.cx.s.def(d);

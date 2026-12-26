@@ -161,8 +161,13 @@ impl World<'_> {
     /// The method that a call selects.
     pub(crate) fn method(&mut self, at: At, recv: T, name: S, traits: &[D]) -> Option<Pick> {
         let steps = self.steps(recv);
+        self.method_of(at, &steps, name, traits)
+    }
+
+    /// The method that a call selects for a receiver with these [`World::steps`].
+    fn method_of(&mut self, at: At, steps: &[(T, bool)], name: S, traits: &[D]) -> Option<Pick> {
         let mut inherent = Vec::new();
-        for &(t, _) in &steps {
+        for &(t, _) in steps {
             self.inherent(at, t, name, &mut inherent);
         }
         let mut lists = [inherent, self.in_traits(traits, name)];
@@ -275,11 +280,8 @@ impl World<'_> {
     /// The traits in scope, for each scope one time, and whether another trait or impl can exist. An impl of a trait has
     /// that trait in scope.
     pub(crate) fn in_scope(&mut self, at: At) -> (Rc<[D]>, bool) {
-        let scope = self
-            .src
-            .krate
-            .scope(at.file as usize, at.start as usize)
-            .map_or(NO, row);
+        let (file, start) = self.src.definition(at);
+        let scope = self.src.krate.scope(file, start).map_or(NO, row);
         let own = match self.cx.holder(at.d) {
             NO => NO,
             up if self.cx.s.kind(up) == Kind::Trait => up,

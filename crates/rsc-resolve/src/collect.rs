@@ -587,12 +587,12 @@ pub(crate) fn removed(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> bool {
     Attrs::read(tree.root(), cfg, true).active == Some(false)
 }
 
-/// Code whose outer `cfg` or `cfg_attr` attributes are not active, with these attributes, and each `cfg_attr` attribute
-/// that has no effect: `Some(false)` when the condition is false, `None` when the host cannot decide it.
-type Inactive = (std::ops::Range<usize>, Option<bool>);
+/// Code whose outer `cfg` or `cfg_attr` attributes are not active, with these attributes, or a `cfg_attr` attribute that
+/// has no effect: `Some(false)` when the condition is false, `None` when the host cannot decide it.
+pub type Condition = (std::ops::Range<usize>, Option<bool>);
 
 /// The inactive parts of each node of `tree`.
-pub(crate) fn conditions(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> Vec<Inactive> {
+pub fn conditions(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> Vec<Condition> {
     let nodes = tree.root().descendants();
     nodes
         .flat_map(|n| match n.kind() {
@@ -604,7 +604,7 @@ pub(crate) fn conditions(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> Vec<Inactive> {
 }
 
 /// A `cfg_attr` attribute whose condition does not hold. A second condition inside it stays undecided.
-fn conditional(attribute: SyntaxNode<'_>, cfg: Cfg<'_>) -> Option<Inactive> {
+fn conditional(attribute: SyntaxNode<'_>, cfg: Cfg<'_>) -> Option<Condition> {
     let mut head = words(attribute).skip(1).filter(|t| t.0 != "!").skip(1);
     if head.next()?.0 != "cfg_attr" {
         return None;
@@ -623,7 +623,7 @@ fn attributed(node: SyntaxNode<'_>) -> bool {
 
 /// The inactive parts of a node. Attributes at its start decide the whole node. Each other one decides the argument, the
 /// field value or the match arm that it precedes.
-fn inactive(node: SyntaxNode<'_>, cfg: Cfg<'_>) -> Vec<Inactive> {
+fn inactive(node: SyntaxNode<'_>, cfg: Cfg<'_>) -> Vec<Condition> {
     let mut parts = vec![(node.range(), Vec::new())];
     let mut children = node.children().peekable();
     let mut leading = true;
@@ -1411,7 +1411,7 @@ impl<'t> Collector<'t, '_> {
     }
 
     /// Walk a body for blocks that hold items. Such a block is a scope. The walk skips the inactive parts of the body.
-    fn body(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize, skipped: &[Inactive]) {
+    fn body(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize, skipped: &[Condition]) {
         let mark = self.textual;
         let mut children = node.child_nodes().peekable();
         while let Some(c) = children.next() {
