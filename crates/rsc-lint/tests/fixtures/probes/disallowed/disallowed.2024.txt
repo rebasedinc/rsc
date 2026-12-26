@@ -63,7 +63,7 @@
  58:11..58:54 clippy::disallowed_types "use of a disallowed type `std::collections::HashMap`"
  59:11..59:19 clippy::disallowed_types "use of a disallowed type `std::collections::HashSet`"
  59:24..59:39 clippy::disallowed_types "use of a disallowed type `std::collections::HashMap`"
--59:44..59:63 clippy::disallowed_types "use of a disallowed type `std::sync::Mutex`"
+ 59:44..59:63 clippy::disallowed_types "use of a disallowed type `std::sync::Mutex`"
  60:11..60:19 clippy::disallowed_types "use of a disallowed type `std::sync::Mutex`"
  61:20..61:25 clippy::disallowed_types "use of a disallowed type `std::io::Write`"
  62:11..62:16 clippy::disallowed_types "use of a disallowed type `std::io::Write`"

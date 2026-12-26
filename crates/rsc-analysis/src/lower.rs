@@ -890,7 +890,7 @@ impl<'a> World<'a> {
     }
 
     /// The longest start of a path that names one thing, with its length.
-    pub(crate) fn resolve(&mut self, at: At, names: &[&str], value: bool) -> (Res, usize) {
+    pub(crate) fn resolve(&mut self, at: At, names: &[&str], last: bool) -> (Res, usize) {
         let Some(&first) = names.first() else {
             return (Res::None, 0);
         };
@@ -903,7 +903,7 @@ impl<'a> World<'a> {
         }
         let (krate, file, start) = (self.src.krate, at.file as usize, at.start as usize);
         for n in (1..=names.len()).rev() {
-            let (path, value) = (&names[..n], value && n == names.len());
+            let (path, value) = (&names[..n], last && n == names.len());
             let mut named = krate.named(file, start, path, value);
             if value && !matches!(named, Some(Named::Local(..) | Named::Foreign(_))) {
                 // The constructor of a tuple struct has the name of its type.
@@ -916,7 +916,8 @@ impl<'a> World<'a> {
                     named = ty;
                 }
             }
-            let d = match named {
+            let mut known = matches!(named, Some(Named::Local(..) | Named::Free));
+            let mut d = match named {
                 Some(Named::Local(f, s)) => self.local(f, s),
                 // `use alloc::alloc::alloc` names a function, so `alloc::` stays the crate.
                 Some(Named::Foreign(path)) => match self.cx.s.path(&path, value) {
@@ -927,16 +928,38 @@ impl<'a> World<'a> {
                 Some(Named::Glob(_)) => {
                     let globs: Vec<D> = krate.globs(file, start).map(|g| self.cx.s.path(g, false)).collect();
                     // A module that is not known can have the name, so the prelude does not decide it.
-                    let prelude = (!globs.contains(&NO)).then_some(self.prelude);
+                    known = !globs.contains(&NO);
+                    let prelude = known.then_some(self.prelude);
                     let mut found = (globs.into_iter().chain(prelude)).map(|m| self.cx.s.child(m, first, value));
                     found.find(|d| *d != NO).unwrap_or(NO)
                 }
                 None => NO,
             };
-            // `use std::str` does not hide the primitive type.
-            let hidden = n == 1 && d != NO && self.cx.s.kind(d) == Kind::Mod && PRIMS.contains(&first);
-            if d != NO && !hidden {
-                return (Res::Def(d), n);
+            // A name that is not known can be a module such as `std::str`.
+            let guess = n == 1 && d == NO && !known && PRIMS.contains(&first);
+            if guess {
+                d = self.cx.s.path(&format!("std::{first}"), false);
+            }
+            // A glob import gives only the first module of a path.
+            let mut end = n;
+            while d != NO
+                && self.cx.s.kind(d) == Kind::Mod
+                && let Some(name) = names.get(end)
+                && let next = self.cx.s.child(d, name, last && end + 1 == names.len())
+                && next != NO
+            {
+                (d, end) = (next, end + 1);
+            }
+            let primitive = d == NO
+                || match self.cx.s.kind(d) {
+                    // `use std::str` does not hide the primitive type, but the items of the module come first.
+                    Kind::Mod => end == 1 && PRIMS.contains(&first),
+                    // `std::i32::MAX` has the type of `i32::MAX`.
+                    Kind::Const => guess,
+                    _ => false,
+                };
+            if !primitive {
+                return if guess { (Res::None, 0) } else { (Res::Def(d), end) };
             }
         }
         primitive(first).map_or((Res::None, 0), |p| (Res::Type(Terms::prim(p)), 1))

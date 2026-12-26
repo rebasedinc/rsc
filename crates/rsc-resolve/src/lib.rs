@@ -517,7 +517,18 @@ impl<'s> Crate<'s> {
                         }
                     }
                 }
-                name => self.names.get(scope)?.get(name, value),
+                name => {
+                    let names = self.names.get(scope)?;
+                    let bound = names.get(name, value);
+                    // The only glob import of another crate gives each name that the module does not bind.
+                    if let (None, [(module, _)]) = (bound, &names.open[..])
+                        && !module.is_empty()
+                    {
+                        foreign = Some(format!("{module}::{name}"));
+                        continue;
+                    }
+                    bound
+                }
             };
             match bound {
                 Some(Some(Named::Foreign(whole))) => foreign = Some(whole.clone()),

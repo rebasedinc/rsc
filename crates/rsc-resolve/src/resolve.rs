@@ -171,6 +171,25 @@ impl<'t> Model<'t> {
         None
     }
 
+    /// Look a name up below a module. The only glob import of another crate there gives each type that nothing else binds.
+    fn member(&self, scope: usize, name: &'t str, ns: Ns) -> Option<Decl<'t>> {
+        let (names, key) = (&self.scopes[scope].names, Key { name, ns, anon: 0 });
+        let star = |anon| Key {
+            name: "*",
+            ns: Ns::Type,
+            anon,
+        };
+        let outside = || {
+            let mut globs = names.range(star(1)..=star(usize::MAX)).map(|(glob, _)| glob.anon - 1);
+            let glob = globs.next().filter(|_| ns == Ns::Type && globs.next().is_none())?;
+            // An import or an item that is not known yet hides the glob.
+            let hidden = (self.imports.iter()).any(|i| i.scope == scope && i.binding == name)
+                || (self.undecided.iter()).any(|(s, n)| *s == scope && (n.is_empty() || *n == name));
+            (!hidden).then_some(Decl::Glob(glob, key))
+        };
+        names.get(&key).copied().or_else(outside)
+    }
+
     fn extern_decl(&self, name: &str) -> Decl<'t> {
         if let Some(&decl @ Decl::Def(d)) = self.scopes[0].names.get(&Key {
             name,
@@ -221,7 +240,7 @@ impl<'t> Model<'t> {
                 let key = Key { name, ns, anon: 0 };
                 match self.scopes[s].names.get(&key) {
                     Some(Decl::Single(j, _)) if *j == i => self.scopes[s].shadowed.get(&key).copied(),
-                    other => other.copied(),
+                    _ => self.member(s, name, ns),
                 }
             }
             Target::Lexical => self
@@ -382,12 +401,8 @@ impl<'t> Model<'t> {
                     .parent_module(self.normal(s))
                     .map_or(Target::Missing, Target::Scope),
                 Target::Scope(s) if name == "self" => Target::Scope(s),
-                Target::Scope(s) => match self.scopes[s].names.get(&Key {
-                    name,
-                    ns: Ns::Type,
-                    anon: 0,
-                }) {
-                    Some(decl) => self.follow(*decl),
+                Target::Scope(s) => match self.member(s, name, Ns::Type) {
+                    Some(decl) => self.follow(decl),
                     None => Target::Missing,
                 },
                 Target::Linked(module) if name == "super" => self
@@ -621,9 +636,11 @@ impl<'t> Model<'t> {
         if !matches!(source, Decl::Foreign | Decl::Linked(_)) {
             return self.foreign_path(source, depth);
         }
-        // A glob import of another crate does not state the module of the item.
-        let Decl::Single(i, _) = decl else { return None };
-        let name = self.imports[i].name?;
+        let (i, name) = match decl {
+            Decl::Single(i, _) => (i, self.imports[i].name?),
+            Decl::Glob(i, key) => (i, key.name),
+            _ => return None,
+        };
         if self.imports[i].path.is_empty() {
             return Some(self.outer(name));
         }
@@ -636,14 +653,21 @@ impl<'t> Model<'t> {
         let mut scope = if self.modern { import.scope } else { 0 };
         let mut parts = import.path.iter();
         // Modules of this crate can come before the local name of a crate or of a module of one.
+        let mut below = false;
         let mut path = loop {
             let part = *parts.next()?;
+            let found = if below {
+                self.member(scope, part, Ns::Type)
+            } else {
+                self.first(scope, part, Ns::Type, Some(i))
+            };
+            below = true;
             scope = match part {
                 _ if import.global && self.modern => break self.outer(part),
                 "crate" => 0,
                 "self" => self.normal(scope),
                 "super" => self.parent_module(self.normal(scope))?,
-                _ => match self.first(scope, part, Ns::Type, Some(i)) {
+                _ => match found {
                     None => break self.outer(part),
                     Some(decl) => match self.follow(decl) {
                         Target::Scope(inner) => inner,

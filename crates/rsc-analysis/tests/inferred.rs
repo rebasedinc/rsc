@@ -364,8 +364,42 @@ fn uses() {
         let found = ask(source, |_, typed, n| typed.origin(n).map(|n| n.text().to_vec()));
         assert_eq!(found.as_deref(), Some(expected.as_bytes()), "{source}");
     }
-    let owner = ask("fn f() { «String::as_str»; }", |_, typed, n| typed.qualifier(n));
-    assert_eq!(owner, std("String", &[]));
+    let owners = [
+        ("fn f() { «String::as_str»; }", std("String", &[])),
+        ("use std::*; fn f() { «str::len»; }", std("str", &[])),
+        // One of the two crates gives the name. The module and the type have two functions, and constants of one type.
+        (
+            "mod m { pub use std::*; pub use used::*; } use m::str; fn f() { «str::from_utf8»; }",
+            Ty::Unknown,
+        ),
+        (
+            "mod m { pub use std::*; pub use used::*; } use m::i32; fn f() { «i32::MAX»; }",
+            std("i32", &[]),
+        ),
+    ];
+    for (source, expected) in owners {
+        let found = ask(source, |_, typed, n| typed.qualifier(n));
+        assert_eq!(found, expected, "{source}");
+    }
+    // The items of the module `std::str` come before those of the type. A module can give the names of another crate.
+    let selected = [
+        ("use std::*; fn f() { «str::from_utf8»; }", "str::from_utf8"),
+        (
+            "mod m { pub use std::*; } fn f() { «m::mem::take::<u8>»; }",
+            "mem::take",
+        ),
+        (
+            "mod m { mod n { pub use std::*; } pub use self::n::{mem::take, str}; } use m::*; fn f() { «str::from_utf8»; }",
+            "str::from_utf8",
+        ),
+        (
+            "mod m { mod n { pub use std::*; } pub use self::n::{mem::take, str}; } use m::*; fn f() { «take::<u8>»; }",
+            "mem::take",
+        ),
+    ];
+    for (source, path) in selected {
+        assert!(ask(source, |_, typed, n| typed.selects(n, path)), "{source}");
+    }
 }
 
 /// An edit that moves an expression into a closure loses an adjustment of the compiler. The compiler borrows a reference
