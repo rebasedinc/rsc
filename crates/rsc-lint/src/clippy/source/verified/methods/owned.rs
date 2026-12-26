@@ -73,16 +73,14 @@ pub(super) fn copy<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
         return;
     }
     let Some(ty) = body.copies(call) else { return };
-    let around = ancestors(body.function, call.node);
-    // The expressions around the call, without their parentheses.
-    let mut above = around.iter().rev().filter(|p| bare(**p).range() == p.range()).copied();
-    let Some(parent) = above.next() else { return };
+    let mut above = body.around(call.node);
+    let (Some(parent), outer) = (above.next(), above.next()) else {
+        return;
+    };
     let message = format!("unnecessary use of `{}`", call.name);
     let receiver = src(call.receiver);
     // A method of the copy: `split` and `into_iter` also take the borrowed value.
-    if let Some(outer) = above
-        .clone()
-        .next()
+    if let Some(outer) = outer
         .and_then(Call::any)
         .filter(|c| unwrapped(c.receiver).range() == call.node.range())
     {
@@ -110,10 +108,10 @@ pub(super) fn copy<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     {
         return;
     }
-    if decoded(body, call, &ty, &around, out) {
+    if decoded(body, call, &ty, out) {
         return;
     }
-    passed(body, call, &ty, &around, out);
+    passed(body, call, &ty, out);
 }
 
 // `&x.to_owned()` where the place takes a reference to the borrowed type.
@@ -198,9 +196,7 @@ fn looped_by_reference<'a>(
     owned: bool,
     out: &mut Output,
 ) -> Option<bool> {
-    let around = ancestors(body.function, whole);
-    let at_loop = around.iter().rev().find(|p| bare(**p).range() == p.range());
-    let Some(&at_loop) = at_loop.filter(|p| p.kind() == N::Expression && word(**p, "for")) else {
+    let Some(at_loop) = body.around(whole).next().filter(|p| form(*p) == Form::For) else {
         return Some(false);
     };
     let (Some(pattern), Some(block)) = (child(at_loop, N::Pattern), child(at_loop, N::Block)) else {
@@ -222,16 +218,14 @@ fn looped_by_reference<'a>(
                 }
                 return None;
             };
-            let above = ancestors(block, path);
-            let mut above = above.iter().rev().filter(|p| bare(**p).range() == p.range());
-            let parent = *above.next()?;
+            let mut above = body.between(block, path).filter(|p| bare(*p).range() == p.range());
+            let parent = above.next()?;
             if prefix(parent).is_some_and(|(sign, _)| sign == "&") {
                 parts.push((parent.range().start..path.range().start, String::new()));
                 continue;
             }
             let method = above
                 .next()
-                .copied()
                 .and_then(Call::any)
                 .filter(|c| parent.kind() == N::Postfix && unwrapped(c.receiver).range() == path.range());
             let Some(method) = method else { return Some(false) };
@@ -281,8 +275,8 @@ fn looped_by_reference<'a>(
 }
 
 // `&String::from_utf8(x.to_vec()).unwrap()` as a `&str`.
-fn decoded<'a>(body: &Body<'a>, call: &Call<'a>, ty: &Ty, around: &[Node<'a>], out: &mut Output) -> bool {
-    let mut above = around.iter().rev().filter(|p| bare(**p).range() == p.range()).copied();
+fn decoded<'a>(body: &Body<'a>, call: &Call<'a>, ty: &Ty, out: &mut Output) -> bool {
+    let mut above = body.around(call.node);
     let mut argument = call.node;
     let Some(from) = above.find(|p| match prefix(*p).filter(|(sign, _)| *sign == "&") {
         Some(_) => {
@@ -328,11 +322,10 @@ fn decoded<'a>(body: &Body<'a>, call: &Call<'a>, ty: &Ty, around: &[Node<'a>], o
 }
 
 // An argument of a function of the crate with one bound, `AsRef` or `Deref`.
-fn passed<'a>(body: &Body<'a>, call: &Call<'a>, ty: &Ty, around: &[Node<'a>], out: &mut Output) {
-    let above = around.iter().rev().filter(|p| bare(**p).range() == p.range()).copied();
+fn passed<'a>(body: &Body<'a>, call: &Call<'a>, ty: &Ty, out: &mut Output) {
     let mut argument = call.node;
     let mut function = None;
-    for p in above {
+    for p in body.around(call.node) {
         if prefix(p).is_none_or(|(sign, _)| sign != "&") {
             function = Some(p).filter(|p| p.kind() == N::Postfix && src(*p).ends_with(')'));
             break;
@@ -368,8 +361,9 @@ fn passed<'a>(body: &Body<'a>, call: &Call<'a>, ty: &Ty, around: &[Node<'a>], ou
     }
     // The bounds of `impl Trait`, or of a generic parameter that nothing else of the signature uses.
     let traits: Vec<_> = if plain.starts_with("impl ") {
-        nodes(parameter, N::Path)
-            .filter(|p| ancestors(parameter, *p).iter().all(|a| a.kind() != N::Generics))
+        parameter
+            .descendants_pruned(|k| k == N::Generics)
+            .filter(|p| p.kind() == N::Path)
             .collect()
     } else {
         let uses = params(item)

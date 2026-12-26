@@ -194,7 +194,7 @@ pub(super) fn borrowed<'a>(body: &Body<'a>, o: &Operation<'a>, out: &mut Output)
         return;
     };
     // The operator of a type can be the one that its implementation needs.
-    let around = ancestors(body.root, body.function).pop();
+    let around = body.cx.parents(body.function).next();
     let header = around
         .filter(|i| types.of_trait(body.file, *i, path))
         .and_then(|i| types.header(body.file, i));

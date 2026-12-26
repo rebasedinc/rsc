@@ -9,7 +9,6 @@ use rsc_resolve::{Named, Namespace};
 
 use super::*;
 use crate::{
-    Form,
     check::{imports::leaves, written},
     clippy::config::Disallowed,
 };
@@ -56,12 +55,31 @@ struct Uses<'a, 'e> {
     macros: &'e [&'e str],
 }
 
-pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        "disallowed_names",
+        Check::Node(&[Form::Pattern, Form::PatternField], named),
+    ),
+    Row(
+        "disallowed_fields disallowed_macros disallowed_methods disallowed_types",
+        Check::File(uses),
+    ),
+];
 
-fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
-    let config = cx.config;
-    placeholders(root, &config.strings("disallowed-names"), out);
+fn named<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let Some(token) = bound_name(n) else { return };
+    // The driver takes `r#foo` for the output of a macro.
+    let name = slice(n, token.clone());
+    if cx.config.strings("disallowed-names").contains(&name) {
+        out.add(
+            "clippy::disallowed_names",
+            format!("use of a disallowed/placeholder name `{name}`"),
+            token,
+        );
+    }
+}
+
+fn uses<'a>(cx: &Cx<'a>, out: &mut Output) {
     // Without `std`, none of its paths names an item.
     let std = cx.krate.no_std == Some(false);
     let lists = [
@@ -72,10 +90,8 @@ fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
     ];
     let mut entries = Vec::new();
     for (kind, rule, key) in lists {
-        let listed = config
-            .paths(key)
-            .into_iter()
-            .filter(|e| std || !e.path.starts_with("std::"));
+        let listed = cx.config.paths(key).into_iter();
+        let listed = listed.filter(|e| std || !e.path.starts_with("std::"));
         entries.extend(listed.map(|e| (kind, rule, canonical(e.path), e)));
     }
     if entries.is_empty() {
@@ -84,45 +100,18 @@ fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
     let uses = Uses {
         entries,
         cx: *cx,
-        parameters: nodes(root, N::TypeParameter).map(src).collect(),
+        parameters: nodes(cx.root, N::TypeParameter).map(src).collect(),
         macros: &cx.krate.macro_use,
     };
-    for item in nodes(root, N::Item) {
+    for (item, _) in cx.krate.files[cx.file].items.values() {
         // A macro call has no facts. Its names resolve as those of an item beside it.
         let known = |i: &Node<'_>| cx.facts(*i).is_some();
         let beside = || {
-            items(
-                ancestors(root, item)
-                    .pop()
-                    .filter(|_| child(item, N::TokenTree).is_some())?,
-            )
-            .find(known)
+            let around = cx.parents(*item).next();
+            items(around.filter(|_| child(*item, N::TokenTree).is_some())?).find(known)
         };
-        if let Some(scope) = Some(item).filter(known).or_else(beside) {
-            uses.item(item, scope.range().start, out);
-        }
-    }
-}
-
-// Each binding with a listed name.
-fn placeholders(root: Node<'_>, listed: &[&str], out: &mut Output) {
-    let mut end = 0;
-    for pattern in nodes(root, N::Pattern) {
-        // `bound` gave the names of this pattern with those of the pattern around it.
-        if pattern.range().start < end {
-            continue;
-        }
-        end = pattern.range().end;
-        for (token, _) in bound(pattern) {
-            // The driver takes `r#foo` for the output of a macro.
-            let name = slice(root, token.clone());
-            if listed.contains(&name) {
-                out.add(
-                    "clippy::disallowed_names",
-                    format!("use of a disallowed/placeholder name `{name}`"),
-                    token,
-                );
-            }
+        if let Some(scope) = Some(*item).filter(known).or_else(beside) {
+            uses.item(*item, scope.range().start, out);
         }
     }
 }
@@ -229,7 +218,7 @@ impl Uses<'_, '_> {
             matches!(k, N::Attribute | N::Visibility) || k == N::Item && !std::mem::take(&mut top)
         }) {
             match written(n, n.source(), &mut words) {
-                Some((Form::Macro, path)) => {
+                Some((crate::Form::Macro, path)) => {
                     let names: Vec<_> = words.iter().filter_map(|w| str::from_utf8(w).ok()).collect();
                     let end = child(n, N::TokenTree).map_or(path.end, |t| t.range().end);
                     self.report(
@@ -240,7 +229,7 @@ impl Uses<'_, '_> {
                     );
                     continue;
                 }
-                Some((Form::Method, name)) => {
+                Some((crate::Form::Method, name)) => {
                     callee = first(n).map(|member| member.range());
                     let called = symbol(slice(n, name.clone()));
                     let typed = typed.filter(|_| self.lists("method", called));

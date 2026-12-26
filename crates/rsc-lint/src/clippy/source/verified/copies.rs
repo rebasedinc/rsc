@@ -241,14 +241,14 @@ fn initial<'a>(
 }
 
 /// Compare the `for` loop `n` with the pinned `manual_memcpy`, `manual_slice_fill` and `explicit_counter_loop`.
-pub(super) fn check(f: Node<'_>, n: Node<'_>, typed: &Typed<'_>, out: &mut Output) -> Copies {
+pub(super) fn check(cx: &Cx<'_>, n: Node<'_>, typed: &Typed<'_>, out: &mut Output) -> Copies {
     let (Some(pattern), Some(source), Some(body)) = (first(n), arg(n), child(n, N::Block)) else {
         return Copies::No;
     };
-    let Some(block) = ancestors(f, n).into_iter().rfind(|b| b.kind() == N::Block) else {
+    let Some(block) = cx.parents(n).find(|b| b.kind() == N::Block) else {
         return Copies::No;
     };
-    let (whole, label) = looped(f, n);
+    let (whole, label) = cx.looped(n);
     let counters: Vec<_> = increments(body, typed)
         .into_iter()
         .filter_map(|local| Some((local, initial(block, n, local, typed)?)))
@@ -256,9 +256,9 @@ pub(super) fn check(f: Node<'_>, n: Node<'_>, typed: &Typed<'_>, out: &mut Outpu
     let copies = copy(whole.clone(), pattern, source, body, &counters, typed, out);
     if copies == Copies::No {
         fill(whole.clone(), pattern, source, body, typed, out);
-        let label = label.map_or_else(String::new, |r| format!("{}: ", slice(f, r)));
+        let label = label.map_or_else(String::new, |r| format!("{}: ", slice(n, r)));
         for (local, begin) in counters {
-            if let Some(name) = typed.locals().get(local).map(|l| slice(f, l.name.clone())) {
+            if let Some(name) = typed.locals().get(local).map(|l| slice(n, l.name.clone())) {
                 counter(whole.start, &label, name, (pattern, source), begin, typed, out);
             }
         }

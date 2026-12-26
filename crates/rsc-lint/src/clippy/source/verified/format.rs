@@ -6,6 +6,13 @@ use rsc_syntax::{
 
 use super::*;
 
+pub(super) const ROWS: &[Row] = &[Row(
+    "format_in_format_args pointer_format print_with_newline to_string_in_format_args uninlined_format_args \
+     unnecessary_debug_formatting unnecessary_trailing_comma unused_format_specs useless_borrows_in_formatting \
+     useless_format write_with_newline",
+    Check::Node(&[Form::Macro], check),
+)];
+
 /// One use of an argument in a format string: the index of the argument, whether a number names it, and the range of
 /// that name or number in the literal. An implicit value has only the white space after `{`.
 struct Use {
@@ -78,69 +85,55 @@ fn value_of(v: Node<'_>) -> Node<'_> {
     }
 }
 
-/// The macros that `#[clippy::format_args]` marks and that a file can call: the paths of the dependency macros, the
-/// names of the local macros, and the names that the `use` items of the file or a `#[macro_use] extern crate` of the
-/// crate root bind to a dependency macro.
-struct Marks<'m, 'x> {
-    macros: &'m [&'m str],
-    local: &'x [&'x str],
-    bound: Vec<(String, &'m str)>,
-}
-
-impl<'m, 'x> Marks<'m, 'x> {
-    fn new(root: Node<'_>, macros: &'m [&'m str], cx: &Cx<'x>) -> Self {
-        // A glob and a `#[macro_use] extern crate` bind each macro under the path by its own name.
-        let under = |prefix: &str| {
-            macros
-                .iter()
-                .filter_map(|m| {
-                    let last = m
-                        .strip_prefix(prefix)?
-                        .strip_prefix("::")
-                        .filter(|r| !r.contains("::"))?;
-                    Some((last.to_owned(), *m))
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut bound: Vec<_> = cx.krate.macro_use.iter().copied().flat_map(under).collect();
-        for item in nodes(root, N::Item).filter(|i| word(*i, "use")) {
-            for (path, _, name) in crate::check::imports::leaves(item, root.source()) {
-                let full = path
-                    .iter()
-                    .filter_map(|s| str::from_utf8(s).ok())
-                    .collect::<Vec<_>>()
-                    .join("::");
-                match name.map(str::from_utf8) {
-                    Some(Ok("*")) => bound.extend(under(&full)),
-                    Some(Ok(name)) => {
-                        bound.extend(macros.iter().filter(|m| **m == full).map(|m| (name.to_owned(), *m)))
-                    }
-                    _ => {}
+/// The names that the `use` items of a file or a `#[macro_use] extern crate` of the crate root bind to a macro of another
+/// crate that `#[clippy::format_args]` marks.
+pub(super) fn bound<'a>(uses: &[Node<'a>], crates: &[&str], macros: &[&'a str]) -> Vec<(String, &'a str)> {
+    // A glob and a `#[macro_use] extern crate` bind each macro under the path by its own name.
+    let under = |prefix: &str| {
+        let owned = macros
+            .iter()
+            .filter(|m| m.rsplit_once("::").is_some_and(|(p, _)| p == prefix));
+        owned.map(|m| (last(m).to_owned(), last(m))).collect::<Vec<_>>()
+    };
+    let mut bound: Vec<_> = crates.iter().copied().flat_map(under).collect();
+    for item in uses.iter().filter(|_| !macros.is_empty()) {
+        for (path, _, name) in crate::check::imports::leaves(*item, item.source()) {
+            let path: Vec<_> = path.iter().filter_map(|s| str::from_utf8(s).ok()).collect();
+            let full = path.join("::");
+            match name.map(str::from_utf8) {
+                Some(Ok("*")) => bound.extend(under(&full)),
+                Some(Ok(name)) => {
+                    bound.extend(
+                        macros
+                            .iter()
+                            .filter(|m| **m == full)
+                            .map(|m| (name.to_owned(), last(m))),
+                    );
                 }
+                _ => {}
             }
         }
-        Self {
-            macros,
-            local: &cx.krate.marked,
-            bound,
-        }
     }
+    bound
+}
 
-    // The name of the marked macro that `path!` calls, as the driver names it in a message.
-    fn resolve(&self, path: &str) -> Option<&str> {
-        let path = path.trim_start_matches("::");
-        let last = |m: &'m str| m.rsplit("::").next().unwrap_or(m);
-        match path.rsplit_once("::") {
-            Some(("crate", name)) => self.local.iter().copied().find(|l| *l == name),
-            Some(_) => self.macros.iter().copied().find(|m| *m == path).map(last),
-            None => self
-                .local
-                .iter()
-                .copied()
-                .find(|l| *l == path)
-                .or_else(|| self.bound.iter().find(|(n, _)| n == path).map(|(_, m)| last(m))),
-        }
+// The name of the marked macro that `path!` calls, as the driver names it in a message.
+fn marked<'a>(cx: &Cx<'a>, path: &str) -> Option<&'a str> {
+    let path = path.trim_start_matches("::");
+    let local = |name: &str| cx.krate.marked.iter().copied().find(|l| *l == name);
+    match path.rsplit_once("::") {
+        Some(("crate", name)) => local(name),
+        Some(_) => cx.krate.package.macros.iter().find(|m| **m == path).map(|m| last(m)),
+        None => local(path).or_else(|| {
+            let mut bound = cx.krate.files[cx.file].macros.iter();
+            bound.find(|(n, _)| n == path).map(|(_, m)| *m)
+        }),
     }
+}
+
+// The name of a macro without its path.
+fn last(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
 }
 
 // The name of a named argument `name = value`, else an empty name.
@@ -218,13 +211,15 @@ fn newline(n: Node<'_>, head: Span, call: &Call<'_>, out: &mut Output) {
 
 // The pinned `useless_format`: `format!` with a string and no placeholder. The edit converts the string with
 // `.to_string()`, and gives the string itself to a borrow `&format!(..)`. `format!("")` becomes `String::new()`.
-fn useless(n: Node<'_>, call: &Call<'_>, borrow: Option<Node<'_>>, out: &mut Output) {
+fn useless(cx: &Cx<'_>, n: Node<'_>, call: &Call<'_>, out: &mut Output) {
     if call.name != "format" || !call.values.is_empty() || !call.list.is_empty() {
         return;
     }
     let text = src(call.literal);
     let Some(value) = text::unescape(text) else { return };
     let plain = text.replace("{{", "{").replace("}}", "}");
+    let around = cx.parents(cx.enclosed(n)).next();
+    let borrow = around.filter(|p| references::prefix(*p).is_some_and(|(sign, _)| sign == "&"));
     let (span, edit) = match borrow {
         _ if value.is_empty() => (n.range(), "String::new()".to_owned()),
         Some(b) => (b.range(), plain),
@@ -239,18 +234,9 @@ fn panics(name: &str) -> bool {
     matches!(name, "panic" | "assert" | "debug_assert")
 }
 
-// The rules on the arguments of each direct call of a standard formatting macro or of a marked macro. `borrow` is the
-// expression `&n` when one holds the call. `todo!` and `unimplemented!` pass their arguments through a second
-// formatting call, and the driver gives no finding there.
-fn arguments(
-    root: Node<'_>,
-    n: Node<'_>,
-    borrow: Option<Node<'_>>,
-    (minor, mixed): (u32, bool),
-    marks: &Marks<'_, '_>,
-    cx: &Cx<'_>,
-    out: &mut Output,
-) {
+// The rules on a direct call of a standard formatting macro or of a marked macro. `todo!` and `unimplemented!` pass their
+// arguments through a second formatting call, and the driver gives no finding there.
+fn check<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
         return;
     };
@@ -261,7 +247,7 @@ fn arguments(
         "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => Some(2),
         _ => None,
     };
-    let Some(name) = known.map(|_| written).or_else(|| marks.resolve(src(path))) else {
+    let Some(name) = known.map(|_| written).or_else(|| marked(cx, src(path))) else {
         return;
     };
     if slice(n, path.range().end..g.range().start).trim() != "!" {
@@ -295,7 +281,7 @@ fn arguments(
         list,
     };
     let mut borrowed = Vec::new();
-    let typed = holder(root, n.range().start).and_then(|f| cx.typed(f));
+    let typed = cx.inner.and_then(|f| cx.typed(f));
     for p in &call.list {
         specs(&call, p, typed, out);
         if !matches!(&*p.format, "" | "?") {
@@ -313,10 +299,60 @@ fn arguments(
             }
         }
     }
-    uninlined(n, &call, minor, mixed, out);
+    uninlined(cx, n, &call, out);
     if known.is_some() {
         newline(n, path.range(), &call, out);
-        useless(n, &call, borrow, out);
+        useless(cx, n, &call, out);
+    }
+    if matches!(src(path), "format" | "println") {
+        single(cx, n, &call, out);
+    }
+}
+
+// The rules on the first placeholder and the first argument.
+fn single(cx: &Cx<'_>, n: Node<'_>, call: &Call<'_>, out: &mut Output) {
+    let (Some(p), Some(&v)) = (call.list.first(), call.values.first()) else {
+        return;
+    };
+    match (src(call.literal).get(p.range.clone()), call.name) {
+        (Some("{}"), "format") => {
+            if src(v).starts_with("format!(") {
+                out.add(
+                    "clippy::format_in_format_args",
+                    "`format!` in `format!` args",
+                    n.range(),
+                );
+            } else if let Some(x) = method(v, "to_string") {
+                out.add(
+                    "clippy::to_string_in_format_args",
+                    "`to_string` applied to a type that implements `Display` in `format!` args",
+                    x.range().end..v.range().end,
+                )
+                .replace(MACHINE, "");
+            }
+        }
+        (Some("{:p}"), _) => {
+            let start = call.literal.range().start;
+            let field = start + p.range.start..start + p.range.end;
+            out.add("clippy::pointer_format", "pointer formatting detected", field);
+        }
+        (Some("{:?}"), "println") if cx.top.and_then(|f| ty(f, src(v))) == Some("&std::path::Path") => {
+            out.add(
+                "clippy::unnecessary_debug_formatting",
+                "unnecessary `Debug` formatting in `println!` args",
+                v.range(),
+            );
+        }
+        _ => {}
+    }
+    if src(n).ends_with(",)") {
+        let end = n.range().end - 1;
+        out.add(
+            "clippy::unnecessary_trailing_comma",
+            "unnecessary trailing comma",
+            end - 1..end,
+        )
+        .replace(MACHINE, "");
     }
 }
 
@@ -404,10 +440,11 @@ fn open_ended(n: Node<'_>, typed: Option<&Typed<'_>>) -> bool {
 // moves into its placeholder, and the argument goes. An argument that cannot move stops the rule when a number names it,
 // or when mixed forms are allowed (`allow-mixed-uninlined-format-args`). A name that the string holds does not stop it.
 // Before Rust 2021 a macro that panics shows a lone string without its placeholders, so its names must stay arguments.
-fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Output) {
-    if minor < 58 || n.edition() < Edition::E2021 && panics(call.name) {
+fn uninlined(cx: &Cx<'_>, n: Node<'_>, call: &Call<'_>, out: &mut Output) {
+    if cx.minor < 58 || n.edition() < Edition::E2021 && panics(call.name) {
         return;
     }
+    let mixed = cx.config.boolean("allow-mixed-uninlined-format-args") == Some(true);
     let start = call.literal.range().start;
     let mut fixes = Vec::new();
     // The name replaces the whole width `1$` and the whole precision `.1$` or `.*`.
@@ -449,85 +486,4 @@ fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Ou
         n.range(),
     )
     .parts(MACHINE, fixes);
-}
-
-pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
-
-fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
-    let minor = cx.minor;
-    let mixed = cx.config.boolean("allow-mixed-uninlined-format-args").unwrap_or(true);
-    let macros = cx.krate.package.macros;
-    let marks = Marks::new(root, macros, cx);
-    for f in items(root) {
-        // Each shared borrow `&value` by the range of its value. HIR has no parentheses.
-        let refs: Vec<_> = f
-            .descendants()
-            .filter(|p| p.kind() == N::Prefix)
-            .filter_map(|p| {
-                let v = arg(p)?;
-                let value = if src(v).ends_with(",)") { v } else { bare(v) };
-                (slice(p, p.range().start..v.range().start).trim() == "&").then_some((value.range(), p))
-            })
-            .collect();
-        for n in f.descendants().filter(|n| n.kind() == N::Expression) {
-            let borrow = refs.iter().find(|(r, _)| *r == n.range()).map(|(_, p)| *p);
-            arguments(root, n, borrow, (minor, mixed), &marks, cx, out);
-            let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
-                continue;
-            };
-            if !matches!(src(path), "format" | "println") {
-                continue;
-            }
-            let Some(tree) = g.parse_expression() else { continue };
-            let (Some(literal), Some(v)) = (first(tree.root()), arg(tree.root())) else {
-                continue;
-            };
-            let s = src(literal);
-            let Some((i, j)) = s.find('{').zip(s.find('}')).filter(|(i, j)| i < j) else {
-                continue;
-            };
-            let start = literal.range().start;
-            let field = start + i..start + j + 1;
-            let a = v.range();
-            match (s.get(i..=j), src(path)) {
-                (Some("{}"), "format") => {
-                    if src(v).starts_with("format!(") {
-                        out.add(
-                            "clippy::format_in_format_args",
-                            "`format!` in `format!` args",
-                            n.range(),
-                        );
-                    } else if let Some(x) = method(v, "to_string") {
-                        out.add(
-                            "clippy::to_string_in_format_args",
-                            "`to_string` applied to a type that implements `Display` in `format!` args",
-                            x.range().end..a.end,
-                        )
-                        .replace(MACHINE, "");
-                    }
-                }
-                (Some("{:p}"), _) => {
-                    out.add("clippy::pointer_format", "pointer formatting detected", field);
-                }
-                (Some("{:?}"), "println") if ty(f, src(v)) == Some("&std::path::Path") => {
-                    out.add(
-                        "clippy::unnecessary_debug_formatting",
-                        "unnecessary `Debug` formatting in `println!` args",
-                        a,
-                    );
-                }
-                _ => {}
-            }
-            if src(g).ends_with(",)") {
-                let end = g.range().end - 1;
-                out.add(
-                    "clippy::unnecessary_trailing_comma",
-                    "unnecessary trailing comma",
-                    end - 1..end,
-                )
-                .replace(MACHINE, "");
-            }
-        }
-    }
 }

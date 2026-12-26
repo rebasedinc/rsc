@@ -3,7 +3,7 @@
 
 use super::*;
 use references::prefix;
-use rsc_analysis::{INTEGERS, Ty, Typed, Types};
+use rsc_analysis::{INTEGERS, Ty, Typed};
 use rsc_resolve::Named;
 use std::collections::BTreeMap;
 
@@ -34,62 +34,60 @@ const DEFAULTED: [&str; 22] = [
     "ops::SubAssign",
 ];
 
-pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
+pub(super) const ROWS: &[Row] = &[
+    Row("main_recursion", Check::Body(&[Form::Call], entered)),
+    Row(
+        "only_used_in_recursion self_only_used_in_recursion",
+        Check::Node(&[Form::Fn], parameters),
+    ),
+];
 
-fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
-    let types = cx.krate.types;
-    let entry = entry(cx);
-    // The implementation or the trait of each method, by the start of the method.
-    let mut owners = BTreeMap::new();
-    for f in nodes(root, N::Item) {
-        if word(f, "impl") || word(f, "trait") {
-            owners.extend(items(f).map(|m| (m.range().start, f)));
+// A call of the `main` function of a program. A crate without the standard library can call it again.
+fn entered<'a>(body: &Body<'a>, call: Node<'a>, out: &mut Output) {
+    let path = first(call).filter(|p| p.kind() == N::Path && src(*p).ends_with("main"));
+    let root = body.other(0).filter(|_| body.krate.no_std == Some(false));
+    let (Some(path), Some(root), None) = (path, root, arg(call)) else {
+        return;
+    };
+    let main = items(root.root).find(|i| form(*i) == Form::Fn && name(*i) == Some("main") && root.active(*i));
+    if main.is_some_and(|m| body.typed.function(path) == Some((0, m.range().start))) {
+        let message = format!("recursing into entrypoint `{}`", src(path));
+        out.add("clippy::main_recursion", message, path.range());
+    }
+}
+
+fn parameters<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    let (Some(name), Some(body)) = (name(f), child(f, N::Block)) else {
+        return;
+    };
+    if !src(body).contains(name) {
+        return;
+    }
+    let owner = match cx.item.map(|o| (form(o), o)) {
+        Some((Form::Trait, o)) => child(o, N::Generics).is_none().then_some(Owner::Trait),
+        Some((Form::Impl, o)) if word(o, "for") => {
+            let ty = cx.krate.types.implementor(cx.file, o.range().start);
+            ty.filter(|_| single(o, cx)).map(Owner::Implementation)
         }
-        let (true, Some(own), Some(body)) = (word(f, "fn"), name(f), child(f, N::Block)) else {
-            continue;
+        _ => Some(Owner::Function),
+    };
+    if let Some(owner) = owner
+        && let Some(typed) = cx.typed(f)
+    {
+        let function = Function {
+            cx: *cx,
+            node: f,
+            name,
+            typed,
+            owner,
         };
-        let again = src(body).contains(own);
-        let main = entry.is_some() && src(body).contains("main");
-        if !again && !main {
-            continue;
-        }
-        let Some(typed) = cx.typed(f) else { continue };
-        if main {
-            for call in nodes(body, N::Postfix).filter(|n| word(*n, "(") && arg(*n).is_none()) {
-                if let Some(path) = first(call).filter(|p| p.kind() == N::Path)
-                    && typed.function(path) == entry
-                {
-                    let message = format!("recursing into entrypoint `{}`", src(path));
-                    out.add("clippy::main_recursion", message, path.range());
-                }
-            }
-        }
-        let owner = match owners.get(&f.range().start) {
-            Some(o) if word(*o, "trait") => child(*o, N::Generics).is_none().then_some(Owner::Trait),
-            Some(o) if word(*o, "for") => types
-                .implementor(cx.file, o.range().start)
-                .filter(|_| single(*o, cx, types))
-                .map(Owner::Implementation),
-            _ => Some(Owner::Function),
-        };
-        if let Some(owner) = owner.filter(|_| again) {
-            let function = Function {
-                types,
-                here: (cx.file, f.range().start),
-                node: f,
-                name: own,
-                typed,
-                owner,
-            };
-            function.parameters(root, body, out);
-        }
+        function.parameters(body, out);
     }
 }
 
 // Whether a type can have only one implementation of the trait that `implementation` names, because the trait has no
 // parameter.
-fn single(implementation: Node<'_>, cx: &Cx<'_>, types: &Types<'_>) -> bool {
+fn single(implementation: Node<'_>, cx: &Cx<'_>) -> bool {
     let (file, start) = (cx.file, implementation.range().start);
     let path = child(implementation, N::Type).and_then(|t| child(t, N::Path));
     let Some(path) = path.filter(|p| !src(*p).contains('<')) else {
@@ -103,20 +101,10 @@ fn single(implementation: Node<'_>, cx: &Cx<'_>, types: &Types<'_>) -> bool {
         Some(Named::Free | Named::Glob(true)) => true,
         _ => false,
     };
-    plain && !DEFAULTED.iter().any(|t| types.of_trait(file, implementation, t))
-}
-
-// The `main` function of a program. A crate without the standard library can call it again.
-fn entry(cx: &Cx<'_>) -> Option<(usize, usize)> {
-    let (_, tree) = cx
-        .krate
-        .facts
-        .files()
-        .next()
-        .filter(|_| cx.krate.no_std == Some(false))?;
-    let root = cx.other(0)?;
-    let main = |i: &Node<'_>| function(*i) && name(*i) == Some("main") && root.active(*i);
-    Some((0, items(tree.root()).find(main)?.range().start))
+    plain
+        && !DEFAULTED
+            .iter()
+            .any(|t| cx.krate.types.of_trait(file, implementation, t))
 }
 
 // Where a function stands. It decides which calls name the function again.
@@ -138,18 +126,16 @@ enum Use {
     Other,
 }
 
-struct Function<'a, 'n> {
-    types: &'a Types<'a>,
-    // The file and the start of the function.
-    here: (usize, usize),
-    node: Node<'n>,
-    name: &'n str,
-    typed: &'n Typed<'a>,
+struct Function<'a> {
+    cx: Cx<'a>,
+    node: Node<'a>,
+    name: &'a str,
+    typed: &'a Typed<'a>,
     owner: Owner,
 }
 
-impl<'n> Function<'_, 'n> {
-    fn parameters(&self, root: Node<'_>, body: Node<'n>, out: &mut Output) {
+impl<'a> Function<'a> {
+    fn parameters(&self, body: Node<'a>, out: &mut Output) {
         let inherited = !matches!(self.owner, Owner::Function);
         // A method with generic parameters can call itself for other types.
         let generic = child(self.node, N::Generics).is_some() || params(self.node).any(|p| token(p, "impl").is_some());
@@ -163,7 +149,7 @@ impl<'n> Function<'_, 'n> {
             return;
         }
         let locals = self.typed.locals();
-        let paths: BTreeMap<usize, Node<'n>> = body
+        let paths: BTreeMap<usize, Node<'a>> = body
             .descendants_pruned(|k| k == N::Item)
             .filter(|n| n.kind() == N::Path)
             .map(|n| (n.range().start, n))
@@ -212,7 +198,7 @@ impl<'n> Function<'_, 'n> {
             }
         }
         for (name, local, _) in kept.into_values() {
-            let key = slice(root, name.clone());
+            let key = slice(self.node, name.clone());
             let (rule, message) = if key == "self" {
                 (
                     "clippy::self_only_used_in_recursion",
@@ -233,11 +219,11 @@ impl<'n> Function<'_, 'n> {
 
     // What the function does with a name of the parameter `local`. The value goes on through each expression that has
     // no other effect.
-    fn usage(&self, path: Node<'n>, local: usize) -> Use {
-        let above = ancestors(self.node, path);
+    fn usage(&self, path: Node<'a>, local: usize) -> Use {
+        let mut above = self.cx.between(self.node, path).peekable();
         let mut value = path;
-        for (i, &n) in above.iter().enumerate().rev() {
-            let around = i.checked_sub(1).and_then(|i| above.get(i)).copied();
+        while let Some(n) = above.next() {
+            let around = above.peek().copied();
             let same = |other: Option<Node<'_>>| other.is_some_and(|o| o.range() == value.range());
             match n.kind() {
                 N::Block => {}
@@ -306,15 +292,16 @@ impl<'n> Function<'_, 'n> {
     // Whether a call names the function again.
     fn recursive(&self, call: Node<'_>) -> bool {
         // The inherent functions with the name. They stand before the methods of a trait.
+        let here = (self.cx.file, self.node.range().start);
         let inherent = |ty: &Ty| -> Vec<(usize, usize)> {
-            let all = self.types.associated(ty, self.name).into_iter();
+            let all = self.cx.krate.types.associated(ty, self.name).into_iter();
             all.map(|(file, m)| (file, m.range().start)).collect()
         };
         if let Some(receiver) = call.method_receiver() {
             method_name(call) == Some(self.name)
                 && match &self.owner {
                     Owner::Function => self.typed.ty(receiver).is_some_and(|ty| {
-                        self.typed.inherent(&ty, self.name).is_some() && inherent(ty.peeled()) == [self.here]
+                        self.typed.inherent(&ty, self.name).is_some() && inherent(ty.peeled()) == [here]
                     }),
                     Owner::Trait => src(bare(receiver)) == "self",
                     Owner::Implementation(ty) => src(bare(receiver)) == "self" && inherent(ty).is_empty(),
@@ -322,7 +309,7 @@ impl<'n> Function<'_, 'n> {
         } else if let Some(path) = first(call).filter(|p| p.kind() == N::Path) {
             let own = defaults::words(path) == ["Self", self.name];
             match &self.owner {
-                Owner::Function => self.typed.function(path) == Some(self.here),
+                Owner::Function => self.typed.function(path) == Some(here),
                 Owner::Trait => own,
                 Owner::Implementation(ty) => own && inherent(ty).is_empty(),
             }
@@ -339,7 +326,7 @@ impl<'n> Function<'_, 'n> {
         let key = slice(n, r);
         match self.typed.ty(value) {
             Some(Ty::Tuple(_)) => matches!(kind, Kind::Literal(rsc_syntax::Literal::Integer(_))),
-            Some(ty @ Ty::Local(..)) => self.types.declaration(&ty).is_some_and(|(_, item)| {
+            Some(ty @ Ty::Local(..)) => self.cx.krate.types.declaration(&ty).is_some_and(|(_, item)| {
                 let position = key.parse::<usize>();
                 fields(item)
                     .enumerate()

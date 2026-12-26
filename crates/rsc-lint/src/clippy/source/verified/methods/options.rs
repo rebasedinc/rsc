@@ -165,8 +165,8 @@ pub(super) fn obfuscated<'a>(body: &Body<'a>, call: &Call<'a>, then: &Call<'a>, 
     let text = format!("if {} {{ {kept} }} else {{ {second} }}", written(then.receiver));
     // An `if` at the start of an operation reads as a statement.
     let whole = body.span(call.node);
-    let left = spanning(body.function, &whole)
-        .and_then(|n| ancestors(body.function, n).last().copied())
+    let around = body.parents(body.enclosed(call.node)).next();
+    let left = around
         .and_then(binary)
         .is_some_and(|[a, operator, _]| a.range() == whole && src(operator) != "as");
     out.add(
@@ -216,11 +216,12 @@ pub(super) fn literal<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
         ("Some" | "Ok", "unwrap_unchecked", Some(payload), _) | ("Err", "unwrap_err_unchecked", Some(payload), _) => {
             let mut parts = keep(payload, "", "");
             // The value needs no `unsafe` block of its own.
-            if let [.., around, block, statement] = ancestors(body.function, call.node).as_slice()
-                && word(*around, "unsafe")
-                && one(*block).is_some()
-                && one(*statement).is_some()
-                && !src(*statement).ends_with(';')
+            let mut above = body.parents(call.node);
+            if let (Some(statement), Some(block), Some(around)) = (above.next(), above.next(), above.next())
+                && word(around, "unsafe")
+                && one(block).is_some()
+                && one(statement).is_some()
+                && !src(statement).ends_with(';')
             {
                 parts.push((around.range().start..whole.start, String::new()));
                 parts.push((whole.end..around.range().end, String::new()));

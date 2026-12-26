@@ -1,42 +1,46 @@
 use super::*;
 
-pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
+pub(super) const ROWS: &[Row] = &[
+    Row("derive_partial_eq_without_eq", Check::Node(&[Form::Struct], equality)),
+    Row("default_trait_access", Check::Node(&[Form::Statement], defaulted)),
+    Row(
+        "error_impl_error expl_impl_clone_on_copy fallible_impl_from from_over_into infallible_try_from \
+         missing_trait_methods partialeq_ne_impl to_string_trait_impl try_from_instead_of_from_str",
+        Check::Node(&[Form::Impl], check),
+    ),
+];
 
-fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
-    for i in items(root) {
-        if word(i, "struct")
-            && let Some(r) = has_derive(i, "PartialEq")
-            && has_derive(i, "Eq").is_none()
-            && fields(i).all(|f| !src(f).contains("f32") && !src(f).contains("f64"))
-        {
-            out.add(
-                "clippy::derive_partial_eq_without_eq",
-                "you are deriving `PartialEq` and can implement `Eq`",
-                r,
-            )
-            .replace(MACHINE, "PartialEq, Eq");
-        }
-        if word(i, "impl") {
-            check_impl(root, i, out);
-        }
-        for n in nodes(i, N::Statement) {
-            if let Some((_, v)) = binding(n)
-                && first(v).is_some_and(|p| src(p) == "Default::default")
-                && v.child_nodes().count() == 1
-                && let Some(t) = child(n, N::Type)
-            {
-                let key = src(t);
-                out.add(
-                    "clippy::default_trait_access",
-                    format!("calling `{key}::default()` is more clear than this expression"),
-                    v.range(),
-                )
-                .replace(UNSPECIFIED, format!("{key}::default()"));
-            }
-        }
+fn equality<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    if cx.item.is_none()
+        && let Some(r) = has_derive(i, "PartialEq")
+        && has_derive(i, "Eq").is_none()
+        && fields(i).all(|f| !src(f).contains("f32") && !src(f).contains("f64"))
+    {
+        out.add(
+            "clippy::derive_partial_eq_without_eq",
+            "you are deriving `PartialEq` and can implement `Eq`",
+            r,
+        )
+        .replace(MACHINE, "PartialEq, Eq");
     }
 }
+
+fn defaulted<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    if let Some((_, v)) = binding(n)
+        && first(v).is_some_and(|p| src(p) == "Default::default")
+        && v.child_nodes().count() == 1
+        && let Some(t) = child(n, N::Type)
+    {
+        let key = src(t);
+        out.add(
+            "clippy::default_trait_access",
+            format!("calling `{key}::default()` is more clear than this expression"),
+            v.range(),
+        )
+        .replace(UNSPECIFIED, format!("{key}::default()"));
+    }
+}
+
 /// The pinned `try_from_instead_of_from_str` reads an implementation of `TryFrom<&str>` with one type and one function
 /// for a type without `FromStr`. A named lifetime of `&str` must not appear in the error type, the self type or a
 /// bound. The edit writes the `FromStr` implementation. Before, the native rule read only a struct of the file and the
@@ -108,14 +112,16 @@ fn try_from_str(root: Node<'_>, i: Node<'_>, tr: &str, key: &str, out: &mut Outp
         ),
     );
 }
-fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
+fn check<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let root = cx.root;
     let mut types = i.child_nodes().filter(|n| n.kind() == N::Type);
-    let Some(first) = types.next() else { return };
+    let Some(first) = types.next().filter(|_| cx.item.is_none()) else {
+        return;
+    };
     let (tr, key) = types.next().map_or_else(|| ("", src(first)), |t| (src(first), src(t)));
     try_from_str(root, i, tr, key, out);
-    // A type without a struct of the file still takes the two rules below, in the same order.
+    from_over_into(root, i, tr, out);
     let Some(def) = items(root).find(|m| word(*m, "struct") && name(*m) == Some(key)) else {
-        from_over_into(root, i, tr, out);
         return;
     };
     let defaults: &[&str] = match tr {
@@ -155,7 +161,6 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
             }
         }
     }
-    from_over_into(root, i, tr, out);
     match tr {
         "std::error::Error" if key == "Error" && child(def, N::Visibility).is_some() => {
             if let Some(r) = ident(def) {

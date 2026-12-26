@@ -3,94 +3,79 @@ use rsc_analysis::{Ty, Typed};
 use super::copies::Copies;
 use super::*;
 
-pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        "char_indices_as_byte_indices explicit_counter_loop explicit_into_iter_loop explicit_iter_loop for_kv_map \
+         for_unbounded_range iter_next_loop manual_find manual_flatten manual_memcpy manual_slice_fill \
+         mut_range_bound needless_range_loop never_loop same_item_push single_element_loop unused_enumerate_index",
+        Check::Node(&[Form::For], for_loop),
+    ),
+    Row(
+        "manual_while_let_some missing_spin_loop while_float while_immutable_condition while_let_on_iterator",
+        Check::Node(&[Form::While], while_loop),
+    ),
+    Row(
+        "empty_loop infinite_loop while_let_loop",
+        Check::Node(&[Form::Loop], endless),
+    ),
+];
 
-fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
-    // A method and a function of an inline module have loops too.
-    for f in functions(root) {
-        let Some(block) = child(f, N::Block) else { continue };
-        for n in block.descendants().filter(|n| n.kind() == N::Expression) {
-            let Some(body) = child(n, N::Block) else { continue };
-            if word(n, "for") {
-                // The innermost function item that holds the loop gives its types.
-                let own = holder(f, n.range().start).unwrap_or(f);
-                let typed = cx.typed(own);
-                if let (Some(p), Some(v)) = (first(n), arg(n)) {
-                    for_loop(f, n, (p, v), body, typed, out);
-                }
-                // The pinned driver tries the copy first, and a copy ends the rules on the index.
-                if let Some(typed) = typed
-                    && super::copies::check(own, n, typed, out) == Copies::No
-                {
-                    super::ranges::check(typed, own, n, out);
-                }
-            } else if word(n, "while") {
-                if let Some(test) = first(n).and_then(one) {
-                    let typed = cx.typed(holder(f, n.range().start).unwrap_or(f));
-                    while_loop((f, n), test, body, typed, out);
-                }
-            } else if word(n, "loop") {
-                let whole = looped(f, n).0;
-                if first(body).is_none() {
-                    // A panic handler can only wait.
-                    let handler = holder(f, n.range().start).is_some_and(|g| {
-                        g.child_nodes()
-                            .any(|a| a.kind() == N::Attribute && token(a, "panic_handler").is_some())
-                    });
-                    if !handler {
-                        out.add("clippy::empty_loop", "empty `loop {}` wastes CPU cycles", whole);
-                    }
-                } else if let Some(m) = inner(body)
-                    && word(m, "match")
-                    && let [_, _, _, other, exit] = m.child_nodes().collect::<Vec<_>>()[..]
-                    && src(exit) == "break"
-                    // The pinned driver needs two arms without a guard. The pattern of the `break` arm must match
-                    // each value that the other arm leaves: `_`, a binding, `None` or `Poll::Pending`.
-                    && token(m, "if").is_none()
-                    && (matches!(src(other), "_" | "None" | "Poll::Pending" | "std::task::Poll::Pending")
-                        || identifier(other) && src(other).starts_with(|c: char| c.is_lowercase()))
-                {
-                    let hit = out.add(
-                        "clippy::while_let_loop",
-                        "this loop could be written as a `while let` loop",
-                        whole,
-                    );
-                    if let Some((input, bound, action)) = option_match(m, "break")
-                        && let Some(vector) = method(input, "pop")
-                        && ty(f, src(vector)).is_some_and(|t| t.starts_with("Vec<"))
-                        && action.kind() == N::Postfix
-                        && src(n).starts_with("loop")
-                        && nodes(n, N::Attribute).next().is_none()
-                    {
-                        hit.replace(
-                            REVIEW,
-                            format!("while let Some({}) = {} {{ {}; }}", src(bound), src(input), src(action)),
-                        );
-                    }
-                } else if child(f, N::Type).is_none()
-                    && !body
-                        .descendants()
-                        .any(|v| v.kind() == N::Expression && (word(v, "break") || word(v, "return")))
-                {
-                    let start = f.range().start;
-                    let pos = start + slice(f, start..block.range().start).trim_end().len();
-                    out.add("clippy::infinite_loop", "infinite loop detected", whole)
-                        .edit(pos..pos, REVIEW, " -> !");
-                }
-            }
+fn endless<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let (Some(f), Some(body)) = (cx.outer, child(n, N::Block)) else {
+        return;
+    };
+    let whole = cx.looped(n).0;
+    if first(body).is_none() {
+        // A panic handler can only wait.
+        let handler = |a: Node<'_>| a.kind() == N::Attribute && token(a, "panic_handler").is_some();
+        if !cx.inner.is_some_and(|g| g.child_nodes().any(handler)) {
+            out.add("clippy::empty_loop", "empty `loop {}` wastes CPU cycles", whole);
         }
+    } else if let Some(m) = inner(body)
+        && word(m, "match")
+        && let [_, _, _, other, exit] = m.child_nodes().collect::<Vec<_>>()[..]
+        && src(exit) == "break"
+        // The pinned driver needs two arms without a guard. The pattern of the `break` arm must match each value that
+        // the other arm leaves: `_`, a binding, `None` or `Poll::Pending`.
+        && token(m, "if").is_none()
+        && (matches!(src(other), "_" | "None" | "Poll::Pending" | "std::task::Poll::Pending")
+            || identifier(other) && src(other).starts_with(|c: char| c.is_lowercase()))
+    {
+        let hit = out.add(
+            "clippy::while_let_loop",
+            "this loop could be written as a `while let` loop",
+            whole,
+        );
+        if let Some((input, bound, action)) = option_match(m, "break")
+            && let Some(vector) = method(input, "pop")
+            && ty(f, src(vector)).is_some_and(|t| t.starts_with("Vec<"))
+            && action.kind() == N::Postfix
+            && src(n).starts_with("loop")
+            && nodes(n, N::Attribute).next().is_none()
+        {
+            hit.replace(
+                REVIEW,
+                format!("while let Some({}) = {} {{ {}; }}", src(bound), src(input), src(action)),
+            );
+        }
+    } else if let Some(block) = child(f, N::Block).filter(|_| child(f, N::Type).is_none())
+        && !body
+            .descendants()
+            .any(|v| v.kind() == N::Expression && (word(v, "break") || word(v, "return")))
+    {
+        let start = f.range().start;
+        let pos = start + slice(f, start..block.range().start).trim_end().len();
+        out.add("clippy::infinite_loop", "infinite loop detected", whole)
+            .edit(pos..pos, REVIEW, " -> !");
     }
 }
 
-fn for_loop(
-    f: Node<'_>,
-    n: Node<'_>,
-    (p, v): (Node<'_>, Node<'_>),
-    body: Node<'_>,
-    typed: Option<&Typed<'_>>,
-    out: &mut Output,
-) {
+fn for_loop<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let (Some(f), Some(own), Some(p), Some(v), Some(body)) = (cx.outer, cx.inner, first(n), arg(n), child(n, N::Block))
+    else {
+        return;
+    };
+    let typed = cx.typed(own);
     let selects = |name: &str| typed.is_some_and(|t| t.selects(bare(v), &format!("iter::Iterator::{name}")));
     let header = n.range().start..v.range().end;
     let (key, x) = (src(p), src(v));
@@ -247,12 +232,18 @@ fn for_loop(
             ],
         );
     }
-    find(f, n, (p, v), body, typed, out);
+    find(cx, n, (p, v), body, typed, out);
+    // The pinned driver tries the copy first, and a copy ends the rules on the index.
+    if let Some(typed) = typed
+        && super::copies::check(cx, n, typed, out) == Copies::No
+    {
+        super::ranges::check(typed, own, n, out);
+    }
 }
 
 // The pinned `manual_find`: the last loop of a function before its final `None` gives the first item with a property.
 fn find(
-    f: Node<'_>,
+    cx: &Cx<'_>,
     n: Node<'_>,
     (p, v): (Node<'_>, Node<'_>),
     body: Node<'_>,
@@ -289,12 +280,11 @@ fn find(
     {
         return;
     }
-    let chain = ancestors(f, n);
-    let [.., outer, block, statement] = chain.as_slice() else {
+    let mut around = cx.parents(n);
+    let (Some(statement), Some(block), Some(outer)) = (around.next(), around.next(), around.next()) else {
         return;
     };
-    let whole = function(*outer) || outer.kind() == N::Expression && word(*outer, "|");
-    if !whole || word(*outer, "async") || block.kind() != N::Block {
+    if !matches!(form(outer), Form::Fn | Form::Closure) || word(outer, "async") || block.kind() != N::Block {
         return;
     }
     let mut rest = block
@@ -314,7 +304,7 @@ fn find(
     let hit = out.add(
         "clippy::manual_find",
         "manual implementation of `Iterator::find`",
-        looped(f, n).0.start..end.range().end,
+        cx.looped(n).0.start..end.range().end,
     );
     // The edit needs the iterator, the type of the item and whether the compiler adjusts the item in `Some(..)`.
     let Some(typed) = typed else { return };
@@ -468,13 +458,11 @@ fn irrefutable(p: Node<'_>) -> bool {
     })
 }
 
-fn while_loop<'a>(
-    (f, n): (Node<'a>, Node<'a>),
-    test: Node<'a>,
-    body: Node<'a>,
-    typed: Option<&Typed<'_>>,
-    out: &mut Output,
-) {
+fn while_loop<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let (Some(f), Some(test), Some(body)) = (cx.outer, first(n).and_then(one), child(n, N::Block)) else {
+        return;
+    };
+    let typed = cx.inner.and_then(|own| cx.typed(own));
     let header = n.range().start..test.range().end;
     if test.kind() == N::Let
         && let (Some(p), Some(next)) = (first(test), arg(test))
@@ -499,7 +487,7 @@ fn while_loop<'a>(
         );
         // Clippy borrows an iterator that is a field, that has a `&mut` type or that the function uses after
         // the loop. Inside another loop that use depends on the flow, so the edit stays withheld there.
-        let outer = ancestors(f, n).into_iter().any(|a| closure(a) || looping(a));
+        let outer = cx.between(f, n).any(|a| closure(a) || looping(a));
         if !outer {
             let later = occurrences(f, key).any(|r| r.start >= n.range().end);
             let borrowed = later || !identifier(it) || matches!(typed.ty(it), Some(Ty::Ref(true, _)));

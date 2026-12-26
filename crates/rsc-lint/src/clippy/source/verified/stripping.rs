@@ -54,26 +54,15 @@ const READS: [&str; 45] = [
     "trim_end",
 ];
 
-pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
+pub(super) const ROWS: &[Row] = &[Row("manual_strip", Check::Body(&[Form::If], check))];
 
-fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
-    for f in nodes(root, N::Item).filter(|f| function(*f)) {
-        let tests = |b: &Node<'_>| src(*b).contains("starts_with(") || src(*b).contains("ends_with(");
-        let Some(body) = child(f, N::Block).filter(tests) else {
-            continue;
-        };
-        let Some(typed) = cx.typed(f) else { continue };
-        for n in body.descendants_pruned(|k| k == N::Item) {
-            if let Some((condition, then, _)) = branches(n) {
-                check(f, n.range().start..then.range().start, condition, then, typed, out);
-            }
-        }
-    }
-}
-
-// The condition with the text before it from the `if` on, and the block that runs when it holds.
-fn check(f: Node<'_>, test: Span, condition: Node<'_>, then: Node<'_>, typed: &Typed<'_>, out: &mut Output) {
+fn check<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let Some((condition, then, _)) = branches(n) else {
+        return;
+    };
+    let typed = body.typed;
+    // The `if` with the text before its block.
+    let test = n.range().start..then.range().start;
     let condition = unwrapped(condition);
     let (Some(kind), Some(target), Some(pattern)) = (
         match method_name(condition) {
@@ -113,7 +102,7 @@ fn check(f: Node<'_>, test: Span, condition: Node<'_>, then: Node<'_>, typed: &T
             found.remove(0);
             (name, MACHINE, vec![(test, head(name)), (statement, String::new())])
         }
-        None if !src(f).contains("stripped") => ("stripped", REVIEW, vec![(test, head("stripped"))]),
+        None if !src(body.function).contains("stripped") => ("stripped", REVIEW, vec![(test, head("stripped"))]),
         None => ("<stripped>", PLACEHOLDERS, vec![(test, head("<stripped>"))]),
     };
     parts.extend(found.into_iter().map(|r| (r, name.to_owned())));

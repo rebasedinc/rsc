@@ -82,7 +82,7 @@ fn operated<'a>(body: &Body<'a>, o: &Operation<'a>) -> Option<(&'a str, Node<'a>
     let Krate { types, facts, .. } = body.krate;
     let path = format!("{path}Assign");
     let [own, to] = operands(body, [o.left, other])?;
-    let around = ancestors(body.root, body.function).pop();
+    let around = body.cx.parents(body.function).next();
     let inside = around.is_some_and(|i| types.of_trait(body.file, i, &path));
     let plain = |ty: &Ty| matches!(ty.peeled(), Ty::Std(name, _) if INTEGERS.contains(name) || matches!(*name, "bool" | "f32" | "f64"));
     // An index of a type of the library borrows the target, and the other operand can borrow it as well.

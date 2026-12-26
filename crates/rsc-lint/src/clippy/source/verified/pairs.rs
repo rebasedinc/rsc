@@ -5,28 +5,33 @@ use rsc_analysis::{Ty, Types};
 /// The rule that decides whether an edit writes `return`.
 pub(super) const RETURN: &str = "clippy::implicit_return";
 
-pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        "derive_ord_xor_partial_ord derived_hash_with_manual_eq",
+        Check::Node(&[Form::Struct, Form::Enum, Form::Union], derives),
+    ),
+    Row(
+        "derive_ord_xor_partial_ord inherent_to_string inherent_to_string_shadow_display non_canonical_clone_impl \
+         non_canonical_partial_ord_impl",
+        Check::Node(&[Form::Impl], implements),
+    ),
+];
 
-fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
+fn implements<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
     let types = cx.krate.types;
-    for i in nodes(root, N::Item) {
-        if !word(i, "impl") {
-            derives(i, cx, types, out);
-        } else if let Some(own) = types.implementor(cx.file, i.range().start)
-            && let Some(definition) = types.declaration(&own)
-        {
-            let pair = Pair {
-                i,
-                own,
-                definition,
-                types,
-            };
-            if !word(i, "for") {
-                pair.to_string(cx, out);
-            } else if !automatic(i) {
-                pair.explicit(cx, out);
-            }
+    if let Some(own) = types.implementor(cx.file, i.range().start)
+        && let Some(definition) = types.declaration(&own)
+    {
+        let pair = Pair {
+            i,
+            own,
+            definition,
+            types,
+        };
+        if !word(i, "for") {
+            pair.to_string(cx, out);
+        } else if !automatic(i) {
+            pair.explicit(cx, out);
         }
     }
 }
@@ -174,7 +179,8 @@ fn holds(need: Node<'_>, have: Node<'_>) -> bool {
 
 // The pinned `derive_ord_xor_partial_ord` and `derived_hash_with_manual_eq` for a derived trait and an implementation of
 // its counterpart.
-fn derives(item: Node<'_>, cx: &Cx<'_>, types: &Types<'_>, out: &mut Output) {
+fn derives<'a>(cx: &Cx<'a>, item: Node<'a>, out: &mut Output) {
+    let types = cx.krate.types;
     let ty = Ty::Local(cx.file, item.range().start, Vec::new());
     let rules = [
         (

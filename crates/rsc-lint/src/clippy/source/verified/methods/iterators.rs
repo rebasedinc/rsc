@@ -344,8 +344,7 @@ impl<'a> Body<'a> {
     /// Whether the place of a value states its type, as the pinned `needs_turbofish` reads it: a `let` with a type, an
     /// argument whose parameter is no generic type, or the result of a function without an opaque type.
     fn settled(&self, n: Node<'a>) -> Option<bool> {
-        let above = ancestors(self.function, n);
-        let parent = above.iter().rev().find(|p| bare(**p).range() == p.range())?;
+        let parent = self.around(n).next()?;
         let expected = self.typed.expected(n);
         match parent.kind() {
             _ if expected.as_ref().is_some_and(|e| e.returned) => {
@@ -353,12 +352,12 @@ impl<'a> Body<'a> {
                     child(self.function, N::Type).is_some_and(|t| t.tokens().any(|(_, r)| slice(t, r) == "impl"));
                 Some(!opaque && !word(self.function, "async"))
             }
-            N::Statement if word(*parent, "let") => Some(child(*parent, N::Type).is_some()),
-            N::Postfix if method_name(*parent).is_none() && src(*parent).ends_with(')') => match expected {
+            N::Statement if word(parent, "let") => Some(child(parent, N::Type).is_some()),
+            N::Postfix if method_name(parent).is_none() && src(parent).ends_with(')') => match expected {
                 Some(e) if e.inferred => Some(false),
                 Some(e) if e.ty != Ty::Unknown => Some(true),
-                Some(_) => self.generic(*parent, n).filter(|generic| *generic).map(|_| false),
-                None => first(*parent).and_then(|f| self.typed.variant(f)).map(|_| false),
+                Some(_) => self.generic(parent, n).filter(|generic| *generic).map(|_| false),
+                None => first(parent).and_then(|f| self.typed.variant(f)).map(|_| false),
             },
             _ if expected.is_some() => None,
             _ => Some(false),
@@ -411,11 +410,11 @@ impl<'a> Body<'a> {
             names(starred.unwrap_or(a), x)
                 && names(b, y)
                 && (dereferenced || starred.is_some() || {
-                    let above = ancestors(test.body, a);
-                    match &above[..] {
-                        [.., call, member] if member.kind() == N::Postfix && ident(*member).is_some() => {
-                            method_name(*call)
-                                .filter(|_| first(*call).is_some_and(|m| m.range() == member.range()))
+                    let mut above = self.between(test.body, a);
+                    match (above.next(), above.next()) {
+                        (Some(member), Some(call)) if member.kind() == N::Postfix && ident(member).is_some() => {
+                            method_name(call)
+                                .filter(|_| first(call).is_some_and(|m| m.range() == member.range()))
                                 .is_none_or(|name| {
                                     self.typed
                                         .ty(b)

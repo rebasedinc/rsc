@@ -363,10 +363,7 @@ fn direct<'a>(body: &Body<'a>, f: Node<'a>) -> Option<(&'static str, String)> {
         if !own(&p) {
             continue;
         }
-        let mut around = ancestors(closure.body, p)
-            .into_iter()
-            .rev()
-            .filter(|a| bare(*a).range() == a.range());
+        let mut around = body.between(closure.body, p).filter(|a| bare(*a).range() == a.range());
         let mut at = p;
         let mut depth = 0_usize;
         let mut projected = false;

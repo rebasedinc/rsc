@@ -1,183 +1,24 @@
 use super::*;
 
-pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
-
-fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
-    let minor = cx.minor;
-    variants::run(root, minor, cx, out);
-    // A method and a function of an inline module have bodies too.
-    for (i, top) in units(root) {
-        if let Some(r) = has_derive(i, "Hash")
-            && let Some(key) = name(i)
-            && ["str", "[u8]"]
-                .iter()
-                .all(|t| items(root).any(|m| src(m).starts_with(&format!("impl std::borrow::Borrow<{t}> for {key}{{"))))
-        {
-            out.add(
-                "clippy::impl_hash_borrow_with_str_and_bytes",
-                "the semantics of `Borrow<T>` around `Hash` can't be satisfied when both `Borrow<str>` and `Borrow<[u8]>` are implemented",
-                r,
-            );
-        }
-        if word(i, "impl")
-            && let Some(t) = child(i, N::Type)
-        {
-            if src(t) == "Iterator"
-                && let Some(dst) = i.child_nodes().filter(|s| s.kind() == N::Type).nth(1)
-                && items(root).any(|def| name(def) == Some(src(dst)) && has_derive(def, "Copy").is_some())
-            {
-                out.add(
-                    "clippy::copy_iterator",
-                    "you are implementing `Iterator` on a `Copy` type",
-                    i.range(),
-                );
-            }
-            // The pinned rule wants `iter` for `&T` and `iter_mut` for `&mut T`, in `T` or in its `Deref` chain. The
-            // type must stand in the file, where its inherent methods and its `Deref` can be read (arrow, sdd).
-            if src(t) == "IntoIterator"
-                && let Some(r) = i.child_nodes().filter(|x| x.kind() == N::Type).nth(1)
-                && src(r).starts_with('&')
-                && let Some(base) = child(r, N::Type).and_then(self_type)
-                && items(root).any(|d| ["struct", "enum", "union"].iter().any(|k| word(d, k)) && name(d) == Some(base))
-            {
-                let wanted = if word(r, "mut") { "iter_mut" } else { "iter" };
-                if !items(root).any(|m| {
-                    word(m, "impl")
-                        && m.child_nodes()
-                            .filter(|x| x.kind() == N::Type)
-                            .nth(usize::from(word(m, "for")))
-                            .and_then(self_type)
-                            == Some(base)
-                        && (items(m).any(|a| name(a) == Some(wanted))
-                            || (word(m, "for")
-                                && child(m, N::Type).is_some_and(|x| src(x).rsplit("::").next() == Some("Deref"))))
-                }) {
-                    out.add(
-                        "clippy::into_iter_without_iter",
-                        format!("`IntoIterator` implemented for a reference type without an `{wanted}` method"),
-                        i.range(),
-                    );
-                }
-            }
-            for m in items(i).filter(|m| name(*m) == Some("iter")) {
-                if child(m, N::Type).is_some_and(|r| src(r).contains("::Iter<")) {
-                    let key = src(t);
-                    if !items(root).any(|n| src(n).contains("IntoIterator for &") && token(n, key).is_some()) {
-                        out.add(
-                            "clippy::iter_without_into_iter",
-                            format!("`iter` method without an `IntoIterator` impl for `&{key}`"),
-                            m.range(),
-                        );
-                    }
-                } else if !word(i, "for")
-                    && child(m, N::Type).map(src).is_none_or(|r| {
-                        // A shared reference and these standard types never implement `Iterator`.
-                        r.starts_with('&') && !r.starts_with("&mut")
-                            || matches!(
-                                r.split('<').next(),
-                                Some(
-                                    "()" | "bool"
-                                        | "char"
-                                        | "u8"
-                                        | "u16"
-                                        | "u32"
-                                        | "u64"
-                                        | "u128"
-                                        | "usize"
-                                        | "i8"
-                                        | "i16"
-                                        | "i32"
-                                        | "i64"
-                                        | "i128"
-                                        | "isize"
-                                        | "f32"
-                                        | "f64"
-                                        | "String"
-                                        | "Vec"
-                                        | "Option"
-                                        | "Result"
-                                )
-                            )
-                    })
-                {
-                    out.add(
-                        "clippy::iter_not_returning_iterator",
-                        "this method is named `iter` but its return type does not implement `Iterator`",
-                        signature(m),
-                    );
-                }
-            }
-        }
-        if !function(i) {
-            continue;
-        }
-        for p in params(i).filter(|_| top) {
-            if let Some(t) =
-                nodes(p, N::Type).find(|x| src(*x).starts_with("HashMap<") && src(*x).matches(',').count() == 1)
-            {
-                if child(i, N::Visibility).is_some() {
-                    out.add(
-                        "clippy::implicit_hasher",
-                        "parameter of type `HashMap` should be generalized over different hashers",
-                        t.range(),
-                    );
-                }
-                if let Some(key) = first(p) {
-                    for e in nodes(i, N::Expression)
-                        .filter(|e| src(*e).starts_with("for ") && src(*e).contains(&format!(" in {} ", src(key))))
-                    {
-                        out.add(
-                            "clippy::iter_over_hash_type",
-                            "iteration over unordered hash-based type",
-                            e.range(),
-                        );
-                    }
-                }
-            }
-        }
-        let Some(b) = child(i, N::Block) else { continue };
-        for seq in b.child_nodes().collect::<Vec<_>>().windows(3) {
-            // `BuildHasher::hash_one` is stable since Rust 1.71 (dashmap, ordered-multimap).
-            if minor >= 71
-                && let Some((p, v)) = binding(seq[0])
-                && let Some(builder) = method(v, "build_hasher")
-                && let Some(key) = one(seq[1]).and_then(|x| method(x, "hash"))
-                && let Some(z) = one(seq[2])
-                && let Some(h) = method(z, "finish")
-                && src(p).strip_prefix("mut ") == Some(src(h))
-                && src(seq[1]).contains(&format!("&mut {}", src(h)))
-            {
-                out.add(
-                    "clippy::manual_hash_one",
-                    "manual implementation of `BuildHasher::hash_one`",
-                    z.range(),
-                )
-                .parts(
-                    MACHINE,
-                    vec![
-                        (seq[0].range(), String::new()),
-                        (seq[1].range(), String::new()),
-                        (z.range(), format!("{}.hash_one(&{})", src(builder), src(key))),
-                    ],
-                );
-            }
-        }
-        for (p, v) in b.child_nodes().filter_map(binding) {
-            if method(v, "peekable").is_some()
-                && let Some(k) = src(p).strip_prefix("mut ")
-                && !src(b).contains(&format!("{k}.peek"))
-                && let Some(r) = token(p, k)
-            {
-                out.add(
-                    "clippy::unused_peekable",
-                    "`peek` never called on `Peekable` iterator",
-                    r,
-                );
-            }
-        }
-        for n in b.descendants() {
-            if n.kind() == N::Postfix
+pub(super) const ROWS: &[Row] = &[
+    Row("unnecessary_map_or", Check::Body(&[Form::Method], variants::check)),
+    Row(
+        "impl_hash_borrow_with_str_and_bytes",
+        Check::Node(&[Form::Struct, Form::Enum, Form::Union], borrowed),
+    ),
+    Row(
+        "copy_iterator into_iter_without_iter iter_not_returning_iterator iter_without_into_iter",
+        Check::Node(&[Form::Impl], implements),
+    ),
+    Row(
+        "implicit_hasher iter_over_hash_type",
+        Check::Node(&[Form::Fn], parameters),
+    ),
+    Row("manual_hash_one unused_peekable", Check::Node(&[Form::Fn], statements)),
+    Row(
+        "default_instead_of_iter_empty",
+        Check::Node(&[Form::Call], |cx, n, out| {
+            if cx.outer.is_some()
                 && let Some(t) = src(n)
                     .strip_prefix("std::iter::Empty::")
                     .and_then(|s| s.strip_suffix("::default()"))
@@ -189,48 +30,239 @@ fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
                 )
                 .replace(MACHINE, format!("std::iter::empty::{t}()"));
             }
-            if let Some(r) = method(n, "count") {
-                if src(r).ends_with("..)") {
-                    out.add("clippy::infinite_iter", "infinite iteration detected", n.range());
-                }
-                if method(r, "take_while").is_some_and(|s| src(s).ends_with("..)")) {
-                    out.add(
-                        "clippy::maybe_infinite_iter",
-                        "possible infinite iteration detected",
-                        n.range(),
-                    );
-                }
+        }),
+    ),
+    Row(
+        "infinite_iter maybe_infinite_iter",
+        Check::Node(&[Form::Method], endless),
+    ),
+    Row("needless_for_each", Check::Node(&[Form::Statement], visited)),
+];
+
+fn borrowed<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    if cx.item.is_none()
+        && let Some(r) = has_derive(i, "Hash")
+        && let Some(key) = name(i)
+        && ["str", "[u8]"].iter().all(|t| {
+            let head = format!("impl std::borrow::Borrow<{t}> for {key}{{");
+            items(cx.root).any(|m| src(m).starts_with(&head))
+        })
+    {
+        out.add(
+            "clippy::impl_hash_borrow_with_str_and_bytes",
+            "the semantics of `Borrow<T>` around `Hash` can't be satisfied when both `Borrow<str>` and `Borrow<[u8]>` are implemented",
+            r,
+        );
+    }
+}
+
+fn implements<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let root = cx.root;
+    let Some(t) = child(i, N::Type).filter(|_| cx.item.is_none()) else {
+        return;
+    };
+    if src(t) == "Iterator"
+        && let Some(dst) = i.child_nodes().filter(|s| s.kind() == N::Type).nth(1)
+        && items(root).any(|def| name(def) == Some(src(dst)) && has_derive(def, "Copy").is_some())
+    {
+        out.add(
+            "clippy::copy_iterator",
+            "you are implementing `Iterator` on a `Copy` type",
+            i.range(),
+        );
+    }
+    // The pinned rule wants `iter` for `&T` and `iter_mut` for `&mut T`, in `T` or in its `Deref` chain. The
+    // type must stand in the file, where its inherent methods and its `Deref` can be read (arrow, sdd).
+    if src(t) == "IntoIterator"
+        && let Some(r) = i.child_nodes().filter(|x| x.kind() == N::Type).nth(1)
+        && src(r).starts_with('&')
+        && let Some(base) = child(r, N::Type).and_then(self_type)
+        && items(root).any(|d| ["struct", "enum", "union"].iter().any(|k| word(d, k)) && name(d) == Some(base))
+    {
+        let wanted = if word(r, "mut") { "iter_mut" } else { "iter" };
+        if !items(root).any(|m| {
+            word(m, "impl")
+                && m.child_nodes()
+                    .filter(|x| x.kind() == N::Type)
+                    .nth(usize::from(word(m, "for")))
+                    .and_then(self_type)
+                    == Some(base)
+                && (items(m).any(|a| name(a) == Some(wanted))
+                    || (word(m, "for")
+                        && child(m, N::Type).is_some_and(|x| src(x).rsplit("::").next() == Some("Deref"))))
+        }) {
+            out.add(
+                "clippy::into_iter_without_iter",
+                format!("`IntoIterator` implemented for a reference type without an `{wanted}` method"),
+                i.range(),
+            );
+        }
+    }
+    for m in items(i).filter(|m| name(*m) == Some("iter")) {
+        if child(m, N::Type).is_some_and(|r| src(r).contains("::Iter<")) {
+            let key = src(t);
+            if !items(root).any(|n| src(n).contains("IntoIterator for &") && token(n, key).is_some()) {
+                out.add(
+                    "clippy::iter_without_into_iter",
+                    format!("`iter` method without an `IntoIterator` impl for `&{key}`"),
+                    m.range(),
+                );
             }
-            if n.kind() == N::Statement
-                && let Some(call) = one(n)
-                && let Some(r) = method(call, "for_each")
-                && let Some(receiver) = method(r, "iter")
-                // The pinned driver skips a longer chain such as `v.field.iter()` or `v.f().iter()`.
-                && (receiver.kind() == N::Path
-                    || receiver.kind() == N::Aggregate && src(receiver).starts_with('[')
-                    || receiver.kind() == N::Postfix
-                        && src(receiver).ends_with(')')
-                        && first(receiver).is_some_and(|p| p.kind() == N::Path))
-                // The pinned rule needs a closure (vsimd: `for_each(&mut f)`) and a standard receiver type with
-                // `iter`. `self` is a type of the crate (ron).
-                && src(receiver) != "self"
-                && arg(call).is_some_and(|c| closure(c) && !child(c, N::Block).is_some_and(|b| word(b, "unsafe")))
-            {
-                let hit = out.add("clippy::needless_for_each", "needless use of `for_each`", n.range());
-                if let Some(c) = arg(call)
-                    && src(c).starts_with('|')
-                    && let Some(param) = child(c, N::Parameter)
-                    && identifier(param)
-                    && let Some(body) = child(c, N::Block)
-                    && ty(i, src(receiver)).is_some_and(|t| t.starts_with("Vec<") || t.starts_with("&["))
-                    && nodes(n, N::Attribute).next().is_none()
-                    && !body
-                        .tokens()
-                        .any(|(_, range)| matches!(slice(body, range), "return" | "?" | "break" | "continue"))
-                {
-                    hit.replace(REVIEW, format!("for {} in {} {}", src(param), src(r), src(body)));
-                }
-            }
+        } else if !word(i, "for")
+            && child(m, N::Type).map(src).is_none_or(|r| {
+                // A shared reference and these standard types never implement `Iterator`.
+                r.starts_with('&') && !r.starts_with("&mut")
+                    || matches!(
+                        r.split('<').next(),
+                        Some(
+                            "()" | "bool"
+                                | "char"
+                                | "u8"
+                                | "u16"
+                                | "u32"
+                                | "u64"
+                                | "u128"
+                                | "usize"
+                                | "i8"
+                                | "i16"
+                                | "i32"
+                                | "i64"
+                                | "i128"
+                                | "isize"
+                                | "f32"
+                                | "f64"
+                                | "String"
+                                | "Vec"
+                                | "Option"
+                                | "Result"
+                        )
+                    )
+            })
+        {
+            out.add(
+                "clippy::iter_not_returning_iterator",
+                "this method is named `iter` but its return type does not implement `Iterator`",
+                signature(m),
+            );
+        }
+    }
+}
+
+fn parameters<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    for p in params(i).filter(|_| cx.item.is_none()) {
+        let map = nodes(p, N::Type).find(|x| src(*x).starts_with("HashMap<") && src(*x).matches(',').count() == 1);
+        let Some(t) = map else { continue };
+        if child(i, N::Visibility).is_some() {
+            out.add(
+                "clippy::implicit_hasher",
+                "parameter of type `HashMap` should be generalized over different hashers",
+                t.range(),
+            );
+        }
+        let Some(key) = first(p) else { continue };
+        for e in nodes(i, N::Expression)
+            .filter(|e| src(*e).starts_with("for ") && src(*e).contains(&format!(" in {} ", src(key))))
+        {
+            out.add(
+                "clippy::iter_over_hash_type",
+                "iteration over unordered hash-based type",
+                e.range(),
+            );
+        }
+    }
+}
+
+// The statements of a function that no other function holds.
+fn statements<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let Some(b) = child(i, N::Block).filter(|_| cx.outer.is_none()) else {
+        return;
+    };
+    for seq in b.child_nodes().collect::<Vec<_>>().windows(3) {
+        // `BuildHasher::hash_one` is stable since Rust 1.71 (dashmap, ordered-multimap).
+        if cx.minor >= 71
+            && let Some((p, v)) = binding(seq[0])
+            && let Some(builder) = method(v, "build_hasher")
+            && let Some(key) = one(seq[1]).and_then(|x| method(x, "hash"))
+            && let Some(z) = one(seq[2])
+            && let Some(h) = method(z, "finish")
+            && src(p).strip_prefix("mut ") == Some(src(h))
+            && src(seq[1]).contains(&format!("&mut {}", src(h)))
+        {
+            out.add(
+                "clippy::manual_hash_one",
+                "manual implementation of `BuildHasher::hash_one`",
+                z.range(),
+            )
+            .parts(
+                MACHINE,
+                vec![
+                    (seq[0].range(), String::new()),
+                    (seq[1].range(), String::new()),
+                    (z.range(), format!("{}.hash_one(&{})", src(builder), src(key))),
+                ],
+            );
+        }
+    }
+    for (p, v) in b.child_nodes().filter_map(binding) {
+        if method(v, "peekable").is_some()
+            && let Some(k) = src(p).strip_prefix("mut ")
+            && !src(b).contains(&format!("{k}.peek"))
+            && let Some(r) = token(p, k)
+        {
+            out.add(
+                "clippy::unused_peekable",
+                "`peek` never called on `Peekable` iterator",
+                r,
+            );
+        }
+    }
+}
+
+fn endless<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let Some(r) = method(n, "count").filter(|_| cx.outer.is_some()) else {
+        return;
+    };
+    if src(r).ends_with("..)") {
+        out.add("clippy::infinite_iter", "infinite iteration detected", n.range());
+    }
+    if method(r, "take_while").is_some_and(|s| src(s).ends_with("..)")) {
+        out.add(
+            "clippy::maybe_infinite_iter",
+            "possible infinite iteration detected",
+            n.range(),
+        );
+    }
+}
+
+fn visited<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let Some(i) = cx.outer else { return };
+    if let Some(call) = one(n)
+        && let Some(r) = method(call, "for_each")
+        && let Some(receiver) = method(r, "iter")
+        // The pinned driver skips a longer chain such as `v.field.iter()` or `v.f().iter()`.
+        && (receiver.kind() == N::Path
+            || receiver.kind() == N::Aggregate && src(receiver).starts_with('[')
+            || receiver.kind() == N::Postfix
+                && src(receiver).ends_with(')')
+                && first(receiver).is_some_and(|p| p.kind() == N::Path))
+        // The pinned rule needs a closure (vsimd: `for_each(&mut f)`) and a standard receiver type with
+        // `iter`. `self` is a type of the crate (ron).
+        && src(receiver) != "self"
+        && arg(call).is_some_and(|c| closure(c) && !child(c, N::Block).is_some_and(|b| word(b, "unsafe")))
+    {
+        let hit = out.add("clippy::needless_for_each", "needless use of `for_each`", n.range());
+        if let Some(c) = arg(call)
+            && src(c).starts_with('|')
+            && let Some(param) = child(c, N::Parameter)
+            && identifier(param)
+            && let Some(body) = child(c, N::Block)
+            && ty(i, src(receiver)).is_some_and(|t| t.starts_with("Vec<") || t.starts_with("&["))
+            && nodes(n, N::Attribute).next().is_none()
+            && !body
+                .tokens()
+                .any(|(_, range)| matches!(slice(body, range), "return" | "?" | "break" | "continue"))
+        {
+            hit.replace(REVIEW, format!("for {} in {} {}", src(param), src(r), src(body)));
         }
     }
 }

@@ -1,127 +1,52 @@
 use super::*;
 use rsc_analysis::{INTEGERS, Ty};
 use rsc_syntax::{Base, Literal};
-use std::collections::HashMap;
 
 const SINGLE_RANGE: &str = "clippy::single_range_in_vec_init";
 
-pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        "single_range_in_vec_init",
+        Check::Node(&[Form::Aggregate, Form::Macro], ranges),
+    ),
+    Row("box_default", Check::Node(&[Form::Statement], boxed)),
+    Row("replace_box", Check::Node(&[Form::Binary], replaced)),
+    Row(
+        "reserve_after_initialization slow_vector_initialization vec_init_then_push",
+        Check::Node(&[Form::Statement], filled),
+    ),
+    Row(
+        "drop_non_drop forget_non_drop mem_replace_option_with_none mem_replace_option_with_some \
+         mem_replace_with_default mem_replace_with_uninit useless_conversion useless_vec with_capacity_zero",
+        Check::Node(&[Form::Call], call),
+    ),
+    Row(
+        "repeat_vec_with_capacity zero_repeat_side_effects",
+        Check::Node(&[Form::Macro], vector),
+    ),
+];
 
-fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
-    ranges(root, cx, out);
-    // A method and a function of an inline module hold values too.
-    for item in functions(root) {
-        let Some(block) = child(item, N::Block) else { continue };
-        let mut body = block.children().filter_map(|part| match part {
-            Element::Node(n) => Some(n),
-            Element::Token(..) => None,
-        });
-        let mut edits = HashMap::new();
-        let mut reserve: Option<(Option<&str>, Report)> = None;
-        let mut checked = 0;
-        while let Some(s) = body.next() {
-            if s.range().start < checked {
-                continue;
-            }
-            // A reserve sequence finishes at the next unrelated statement, after its local checks.
-            let pending = reserve.take_if(|(_, r)| r.finding.range.end <= s.range().start);
-            if let Some(p) = child(s, N::Pattern)
-                && let Some(init) = s.child_nodes().last()
-            {
-                if let Some(key) = src(p).strip_prefix("mut ") {
-                    checked = sequence(s, key, init, body.clone(), &mut edits, &mut reserve, out).unwrap_or_default();
-                }
-                if child(s, N::Type).is_some_and(|t| src(t).starts_with("Box<"))
-                    && src(init) == "Box::new(String::new())"
-                {
-                    out.add("clippy::box_default", "`Box::new(_)` of default value", init.range())
-                        .replace(MACHINE, "Box::default()");
-                }
-            }
-            if let Some(entry) = pending {
-                record(entry, &mut edits, out);
-            }
-            // A checked literal initializer and its calls contain no nested work.
-            if s.range().start < checked {
-                continue;
-            }
-            // A later read can expose capacity. Cancel the edit even for a raw name or a macro argument.
-            if !edits.is_empty() {
-                for (kind, span) in s.tokens() {
-                    if matches!(kind, Kind::Ident | Kind::RawIdent) {
-                        edits.remove(symbol(slice(s, span)));
-                    }
-                }
-            }
-            for n in s.descendants() {
-                match n.kind() {
-                    N::Postfix => call(root, item, n, cx, out),
-                    N::Binary => {
-                        if let Some((a, b)) = op(n, "=")
-                            && ty(item, src(a)).is_some_and(|t| t.starts_with("Box<"))
-                            && first(b).is_some_and(|v| src(v) == "Box::new")
-                            && let Some(v) = arg(b)
-                        {
-                            out.add("clippy::replace_box", "creating a new box", n.range())
-                                .replace(MACHINE, format!("*{} = {}", src(a), src(v)));
-                        }
-                    }
-                    N::Expression if src(n).starts_with("vec![") => vector(root, n, s, out),
-                    _ => {}
-                }
-            }
-        }
-        if let Some(entry) = reserve {
-            record(entry, &mut edits, out);
-        }
-        if !edits.is_empty() {
-            replacements(block, edits, out);
-        }
+fn boxed<'a>(_: &Cx<'a>, s: Node<'a>, out: &mut Output) {
+    if let Some((_, init)) = binding(s)
+        && src(init) == "Box::new(String::new())"
+        && child(s, N::Type).is_some_and(|t| src(t).starts_with("Box<"))
+    {
+        out.add("clippy::box_default", "`Box::new(_)` of default value", init.range())
+            .replace(MACHINE, "Box::default()");
     }
 }
 
-fn record<'a>((key, hit): (Option<&'a str>, Report), edits: &mut HashMap<&'a str, usize>, out: &mut Output) {
-    if let Some(name) = key {
-        edits.insert(symbol(name), out.0.len());
-    }
-    out.0.push(hit);
-}
-
-// Construct text only for vectors with no later use. Consume each matching run once.
-fn replacements(block: Node<'_>, mut edits: HashMap<&str, usize>, out: &mut Output) {
-    let mut body = block.child_nodes().peekable();
-    while let Some(s) = body.next() {
-        let Some(key) = child(s, N::Pattern).and_then(|p| src(p).strip_prefix("mut ")) else {
-            continue;
-        };
-        let Some(&i) = edits.get(symbol(key)) else { continue };
-        let hit = &mut out.0[i];
-        if s.range().start != hit.finding.range.start {
-            continue;
-        }
-        edits.remove(symbol(key));
-        let value = |stmt| one(stmt).and_then(arg).map(src).expect("verified vector argument");
-        let mut calls = std::iter::from_fn(|| body.next_if(|n| n.range().end <= hit.finding.range.end));
-        let first = value(calls.next().expect("first vector call"));
-        let text = if hit.finding.rule == "clippy::vec_init_then_push" {
-            let mut text = format!("let {key} = Vec::from([{first}");
-            for call in calls {
-                text.push_str(", ");
-                text.push_str(value(call));
-            }
-            text.push_str("]);");
-            text
-        } else {
-            let path = src(s.child_nodes().last().expect("initializer"))
-                .strip_suffix("::new()")
-                .expect("constructor");
-            format!("let {key} = {path}::with_capacity({first});")
-        };
-        hit.replace(REVIEW, text);
-        if edits.is_empty() {
-            break;
-        }
+fn replaced<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    if let Some((a, b)) = op(n, "=")
+        && first(b).is_some_and(|v| src(v) == "Box::new")
+        && let Some(v) = arg(b)
+        && cx
+            .outer
+            .and_then(|f| ty(f, src(a)))
+            .is_some_and(|t| t.starts_with("Box<"))
+    {
+        out.add("clippy::replace_box", "creating a new box", n.range())
+            .replace(MACHINE, format!("*{} = {}", src(a), src(v)));
     }
 }
 
@@ -155,75 +80,32 @@ const MUTATING: &[&str] = &[
     "truncate",
 ];
 
-fn sequence<'a>(
-    s: Node<'_>,
-    key: &'a str,
-    init: Node<'_>,
-    mut rest: impl Iterator<Item = Node<'a>>,
-    edits: &mut HashMap<&'a str, usize>,
-    reserve: &mut Option<(Option<&'a str>, Report)>,
-    out: &mut Output,
-) -> Option<usize> {
-    let next = rest.next()?;
-    let call = one(next)?;
-    if !src(init).starts_with("Vec::") || src(call.method_receiver()?) != key {
-        return None;
-    }
-    match method_name(call) {
-        Some(method_name @ ("push" | "reserve")) if src(init).ends_with("::new()") => {
-            let push = method_name == "push";
-            let valid = |call| arg(call).is_some_and(|v| v.kind() == N::Literal || (!push && identifier(v)));
-            let mut simple = valid(call)
-                && if push {
-                    src(init) == "Vec::new()"
-                } else {
-                    src(init)
-                        .strip_prefix("Vec::<")
-                        .and_then(|t| t.strip_suffix(">::new()"))
-                        .is_some_and(integer_type)
-                };
-            let (mut end, mut found, mut later) = (next.range().end, 1, None);
-            for stmt in rest.by_ref() {
-                let Some(v) = one(stmt).filter(|v| method(*v, method_name).is_some_and(|r| src(r) == key)) else {
-                    later = Some(stmt);
-                    break;
-                };
-                simple &= push && valid(v);
-                end = stmt.range().end;
-                found += 1;
-            }
-            // The pinned rule keeps up to three pushes when a later use borrows the vector mutably, as a stack
-            // does (petgraph, serde_yaml).
-            if push
-                && found <= 3
-                && later.into_iter().chain(rest).any(|stmt| {
-                    nodes(stmt, N::Postfix).any(|c| {
-                        rsc_analysis::method_name(c).is_some_and(|m| MUTATING.contains(&m))
-                            && c.method_receiver().is_some_and(|r| src(r) == key)
-                    }) || nodes(stmt, N::Prefix).any(|b| src(b).strip_prefix("&mut ") == Some(key))
-                })
-            {
-                return None;
-            }
-            let candidate = (simple && child(s, N::Type).is_none() && child(s, N::Attribute).is_none()).then_some(key);
-            let span = s.range().start..end;
-            if push {
-                let hit = Report::new(
-                    "clippy::vec_init_then_push",
-                    "calls to `push` immediately after creation",
-                    span,
-                );
-                record((candidate, hit), edits, out);
-            } else {
-                let hit = Report::new(
-                    "clippy::reserve_after_initialization",
-                    "call to `reserve` immediately after creation",
-                    span,
-                );
-                *reserve = Some((candidate, hit));
-            }
-            return candidate.map(|_| end);
-        }
+// A new vector in a `let`, with the statements after it that fill it.
+fn filled<'a>(cx: &Cx<'a>, s: Node<'a>, out: &mut Output) {
+    let Some((pattern, init)) = binding(s).filter(|(_, init)| src(*init).starts_with("Vec::")) else {
+        return;
+    };
+    let (Some(key), Some((_, block))) = (src(pattern).strip_prefix("mut "), cx.owner(s)) else {
+        return;
+    };
+    let after: Vec<_> = block
+        .child_nodes()
+        .skip_while(|n| n.range().start <= s.range().start)
+        .collect();
+    let of = |s: &Node<'a>| one(*s).filter(|c| c.method_receiver().is_some_and(|r| src(r) == key));
+    let Some(call) = after.first().and_then(of) else { return };
+    let created = src(init).ends_with("::new()");
+    let (method, rule, message) = match method_name(call) {
+        Some("push") if created => (
+            "push",
+            "clippy::vec_init_then_push",
+            "calls to `push` immediately after creation",
+        ),
+        Some("reserve") if created => (
+            "reserve",
+            "clippy::reserve_after_initialization",
+            "call to `reserve` immediately after creation",
+        ),
         Some("resize") if src(init).contains("::with_capacity(") => {
             if let (Some(x), Some(y)) = (arg(init), arg(call))
                 && x.text() == y.text()
@@ -236,18 +118,54 @@ fn sequence<'a>(
                 )
                 .replace(MACHINE, format!("vec![0; {}]", src(x)));
             }
+            return;
         }
-        _ => {}
-    }
-    None
-}
-
-fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, cx: &Cx<'_>, out: &mut Output) {
-    let Some(callee) = first(n) else { return };
-    if callee.kind() != N::Path || !n.text().ends_with(b")") {
+        _ => return,
+    };
+    let same = |s: &Node<'a>| of(s).filter(|c| method_name(*c) == Some(method));
+    let calls: Vec<_> = after.iter().map_while(same).collect();
+    let (run, later) = after.split_at(calls.len());
+    // The pinned rule keeps up to three pushes when a later use borrows the vector mutably, as a stack does (petgraph,
+    // serde_yaml).
+    let borrows = |n: Node<'_>| match n.kind() {
+        N::Postfix => {
+            method_name(n).is_some_and(|m| MUTATING.contains(&m)) && n.method_receiver().is_some_and(|r| src(r) == key)
+        }
+        N::Prefix => src(n).strip_prefix("&mut ") == Some(key),
+        _ => false,
+    };
+    if method == "push" && calls.len() <= 3 && later.iter().any(|s| s.descendants().any(borrows)) {
         return;
     }
-    let Some(v) = arg(n) else { return };
+    let end = run.last().unwrap_or(&s).range().end;
+    let hit = out.add(rule, message, s.range().start..end);
+    // A later use can read the capacity, also under a raw name or in a macro. Each argument must be a literal, or a name
+    // as the only number of elements to reserve.
+    let used = later.iter().any(|s| occurrences(*s, key).next().is_some());
+    let stated = s.child_nodes().any(|n| matches!(n.kind(), N::Type | N::Attribute));
+    let literal = |v: &Node<'_>| v.kind() == N::Literal || method == "reserve" && identifier(*v);
+    let values: Option<Vec<_>> = calls.iter().map(|c| arg(*c).filter(literal).map(src)).collect();
+    let Some(values) = values.filter(|_| !used && !stated) else {
+        return;
+    };
+    let path = src(init).strip_suffix("::new()").unwrap_or_default();
+    if method == "push" && path == "Vec" {
+        hit.replace(REVIEW, format!("let {key} = Vec::from([{}]);", values.join(", ")));
+    } else if let [count] = values[..]
+        && let Some(t) = path.strip_prefix("Vec::<").and_then(|t| t.strip_suffix('>'))
+        && method == "reserve"
+        && integer_type(t)
+    {
+        hit.replace(REVIEW, format!("let {key} = {path}::with_capacity({count});"));
+    }
+}
+
+fn call<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let callee = first(n).filter(|f| f.kind() == N::Path);
+    let (Some(item), Some(callee), Some(v)) = (cx.outer, callee, arg(n)) else {
+        return;
+    };
+    let root = cx.root;
     let path = src(callee);
     match path {
         "mem::replace"
@@ -271,7 +189,7 @@ fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, cx: &Cx<'_>, out: &mut Outp
                     // The pinned rule takes a used call whose value equals the default of a type that is not a plain
                     // primitive: an empty `vec![]`, `&mut []`, a standard `new()` or `default()` (alloc-no-stdlib,
                     // proptest). A crate with `#![no_std]` takes `core::mem::take`.
-                    x if default_value(root, x, ty(item, dest)) && used(item, n) => {
+                    x if default_value(root, x, ty(item, dest)) && used(cx, n) => {
                         // The crate root states `#![no_std]` (alloc-no-stdlib, proptest).
                         let top = if cx.krate.no_std == Some(true) { "core" } else { "std" };
                         out.add(
@@ -311,7 +229,7 @@ fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, cx: &Cx<'_>, out: &mut Outp
             // The pinned driver needs a struct that is not `Copy`, has no destructor and no field with one.
             // `drop` also needs a struct without `#[must_use]`, and a call that is not the body of a match arm.
             let plain = |t: &str| integer_type(t) || t.starts_with('&') || matches!(t, "f32" | "f64" | "bool" | "char");
-            let arm = ancestors(item, n).last().is_some_and(|m| word(*m, "match")) && v.kind() == N::Postfix;
+            let arm = cx.parents(n).next().is_some_and(|m| word(m, "match")) && v.kind() == N::Postfix;
             if let Some(ctor) = first(v)
                 && let Some(def) = items(root).find(|i| word(*i, "struct") && name(*i) == Some(src(ctor)))
                 && has_derive(def, "Copy").is_none()
@@ -375,8 +293,10 @@ fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, cx: &Cx<'_>, out: &mut Outp
     }
 }
 
-fn vector(root: Node<'_>, n: Node<'_>, s: Node<'_>, out: &mut Output) {
-    let Some(group) = child(n, N::TokenTree) else { return };
+fn vector<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let Some(group) = child(n, N::TokenTree).filter(|_| cx.outer.is_some() && src(n).starts_with("vec![")) else {
+        return;
+    };
     if word(group, ";")
         && let (Some(v), Some(count)) = (first(group), arg(group))
     {
@@ -393,10 +313,13 @@ fn vector(root: Node<'_>, n: Node<'_>, s: Node<'_>, out: &mut Output) {
         } else if src(count) == "0"
             && v.kind() == N::Postfix
             && let Some(callee) = first(v)
-            && let Some(t) = items(root)
+            && let Some(s) = cx
+                .parents(n)
+                .next()
+                .filter(|s| first(*s).is_some_and(|p| src(p) == "_"))
+            && let Some(t) = items(cx.root)
                 .find(|f| name(*f) == Some(src(callee)))
                 .and_then(|f| child(f, N::Type))
-            && first(s).is_some_and(|p| src(p) == "_")
         {
             out.add(
                 "clippy::zero_repeat_side_effects",
@@ -412,79 +335,75 @@ fn vector(root: Node<'_>, n: Node<'_>, s: Node<'_>, out: &mut Output) {
 }
 
 // An array or a vector whose one element is a range. The author can want the values of the range, or a length.
-fn ranges(root: Node<'_>, cx: &Cx<'_>, out: &mut Output) {
-    for n in root.descendants() {
-        let text = src(n);
-        let array = n.kind() == N::Aggregate && text.starts_with('[');
-        if !(array || n.kind() == N::Expression && text.starts_with("vec!")) || !text.contains("..") {
-            continue;
-        }
-        let group = if array { Some(n) } else { child(n, N::TokenTree) };
-        let Some(element) = group.and_then(one) else { continue };
-        let range = bare(element);
-        if range.kind() != N::Range {
-            continue;
-        }
-        let parts: Vec<_> = range.child_nodes().collect();
-        let (start, operator, end) = match parts.as_slice() {
-            [a, o, b] => (Some(*a), src(*o), Some(*b)),
-            [o, b] if o.kind() == N::Operator => (None, src(*o), Some(*b)),
-            [a, o] => (Some(*a), src(*o), None),
-            [o] => (None, src(*o), None),
-            _ => continue,
-        };
-        let name = match (start, operator, end) {
-            (Some(_), "..", Some(_)) => "Range",
-            (Some(_), "..=", Some(_)) => "RangeInclusive",
-            (Some(_), "..", None) => "RangeFrom",
-            (None, "..", Some(_)) => "RangeTo",
-            (None, "..=", Some(_)) => "RangeToInclusive",
-            (None, "..", None) => "RangeFull",
-            _ => continue,
-        };
-        let kind = if array { "an array" } else { "a `Vec`" };
-        let message = format!("{kind} of `{name}` that is only one element");
-        let (Some(start), Some(end)) = (start, end) else {
-            out.add(SINGLE_RANGE, message, n.range());
-            continue;
-        };
-        // Only a range of integers or characters has values to collect.
-        let above = ancestors(root, n);
-        let typed = above.iter().rev().find(|a| function(**a)).and_then(|f| cx.typed(*f));
-        let sides = [start, end].map(|side| step(side, typed));
-        if sides.iter().all(Option::is_none) {
-            continue;
-        }
-        // Nothing else decides the type of the literals in a statement of its own.
-        let alone = above
-            .last()
-            .is_some_and(|s| s.kind() == N::Statement && !word(*s, "let") && word(*s, ";"))
-            && sides.iter().all(|s| s.as_deref() == Some(""));
-        let element_type = sides
-            .into_iter()
-            .flatten()
-            .find(|t| !t.is_empty())
-            .unwrap_or_else(|| if alone { "i32" } else { "_" }.to_owned());
-        let mut choices = Vec::new();
-        if cx.krate.no_std != Some(true) {
-            let (a, b) = (src(start), src(end));
-            // The ranges of this feature are no iterators.
-            let text = if cx.krate.facts.feature("new_range") {
-                format!("std::vec::Vec::<{element_type}>::from_iter({a}{operator}{b})")
-            } else {
-                format!("({a}{operator}{b}).collect::<std::vec::Vec<{element_type}>>()")
-            };
-            choices.push((n.range(), text));
-        }
-        let length = bare(end);
-        if operator == ".."
-            && matches!(length.single_token(), Some(Kind::Literal(Literal::Integer(_))))
-            && matches!(step(length, None).as_deref(), Some("" | "usize"))
-        {
-            choices.push((element.range(), format!("{}; {}", src(start), src(end))));
-        }
-        out.add(SINGLE_RANGE, message, n.range()).alternatives(REVIEW, choices);
+fn ranges<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let text = src(n);
+    let array = n.kind() == N::Aggregate && text.starts_with('[');
+    if !(array || n.kind() == N::Expression && text.starts_with("vec!")) || !text.contains("..") {
+        return;
     }
+    let group = if array { Some(n) } else { child(n, N::TokenTree) };
+    let Some(element) = group.and_then(one) else { return };
+    let range = bare(element);
+    if range.kind() != N::Range {
+        return;
+    }
+    let parts: Vec<_> = range.child_nodes().collect();
+    let (start, operator, end) = match parts.as_slice() {
+        [a, o, b] => (Some(*a), src(*o), Some(*b)),
+        [o, b] if o.kind() == N::Operator => (None, src(*o), Some(*b)),
+        [a, o] => (Some(*a), src(*o), None),
+        [o] => (None, src(*o), None),
+        _ => return,
+    };
+    let name = match (start, operator, end) {
+        (Some(_), "..", Some(_)) => "Range",
+        (Some(_), "..=", Some(_)) => "RangeInclusive",
+        (Some(_), "..", None) => "RangeFrom",
+        (None, "..", Some(_)) => "RangeTo",
+        (None, "..=", Some(_)) => "RangeToInclusive",
+        (None, "..", None) => "RangeFull",
+        _ => return,
+    };
+    let kind = if array { "an array" } else { "a `Vec`" };
+    let message = format!("{kind} of `{name}` that is only one element");
+    let (Some(start), Some(end)) = (start, end) else {
+        out.add(SINGLE_RANGE, message, n.range());
+        return;
+    };
+    // Only a range of integers or characters has values to collect.
+    let typed = cx.inner.and_then(|f| cx.typed(f));
+    let sides = [start, end].map(|side| step(side, typed));
+    if sides.iter().all(Option::is_none) {
+        return;
+    }
+    // Nothing else decides the type of the literals in a statement of its own.
+    let around = cx.parents(n).next();
+    let alone = around.is_some_and(|s| s.kind() == N::Statement && !word(s, "let") && word(s, ";"))
+        && sides.iter().all(|s| s.as_deref() == Some(""));
+    let element_type = sides
+        .into_iter()
+        .flatten()
+        .find(|t| !t.is_empty())
+        .unwrap_or_else(|| if alone { "i32" } else { "_" }.to_owned());
+    let mut choices = Vec::new();
+    if cx.krate.no_std != Some(true) {
+        let (a, b) = (src(start), src(end));
+        // The ranges of this feature are no iterators.
+        let text = if cx.krate.facts.feature("new_range") {
+            format!("std::vec::Vec::<{element_type}>::from_iter({a}{operator}{b})")
+        } else {
+            format!("({a}{operator}{b}).collect::<std::vec::Vec<{element_type}>>()")
+        };
+        choices.push((n.range(), text));
+    }
+    let length = bare(end);
+    if operator == ".."
+        && matches!(length.single_token(), Some(Kind::Literal(Literal::Integer(_))))
+        && matches!(step(length, None).as_deref(), Some("" | "usize"))
+    {
+        choices.push((element.range(), format!("{}; {}", src(start), src(end))));
+    }
+    out.add(SINGLE_RANGE, message, n.range()).alternatives(REVIEW, choices);
 }
 
 // The type of a side of a range that has values to collect: an integer type or `char`. An integer of unknown width has
@@ -581,6 +500,7 @@ fn default_call(root: Node<'_>, owner: &str, f: &str) -> bool {
 }
 
 // The result of the call is used: it is not the whole expression of a statement that ends with `;`.
-fn used(item: Node<'_>, n: Node<'_>) -> bool {
-    !nodes(item, N::Statement).any(|s| src(s).ends_with(';') && one(s).is_some_and(|e| e.range() == n.range()))
+fn used(cx: &Cx<'_>, n: Node<'_>) -> bool {
+    let alone = |s: Node<'_>| s.kind() == N::Statement && src(s).ends_with(';') && one(s).is_some();
+    !cx.parents(n).next().is_some_and(alone)
 }

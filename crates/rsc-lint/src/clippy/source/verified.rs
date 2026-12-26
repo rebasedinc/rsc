@@ -146,7 +146,7 @@ impl Output {
 }
 
 /// A check with the names of the rules that it can report, below `clippy::`. The walk calls it when one of these rules
-/// can be on. A check without a name is a module that has no rows of its own yet. The walk always calls it.
+/// can be on.
 struct Row(&'static str, Check);
 
 impl Row {
@@ -206,8 +206,9 @@ struct File<'a> {
     parents: Vec<u32>,
     // Each item by its first byte, with the types of its body. The first rule that asks for types makes them.
     items: BTreeMap<usize, (Node<'a>, OnceCell<Option<rsc_analysis::Typed<'a>>>)>,
-    // The `use` items, in the order of the source.
+    // The `use` items, in the order of the source, and the names in scope of the marked macros of other crates.
     uses: Vec<Node<'a>>,
+    macros: Vec<(String, &'a str)>,
     scopes: minimum::Scopes,
 }
 
@@ -235,6 +236,7 @@ impl<'a> Krate<'a> {
         };
         let minor = package.config.msrv().filter(|v| v[0] == 1);
         let minor = minor.map_or(package.minor, |v| u32::try_from(v[1]).unwrap_or(u32::MAX));
+        let macro_use: Vec<_> = external.into_iter().filter_map(name).collect();
         let mut files: Vec<File<'a>> = Vec::new();
         for (file, (_, tree)) in facts.files().enumerate() {
             // A file has the version of its `mod` item, which stands in an earlier file.
@@ -244,9 +246,11 @@ impl<'a> Krate<'a> {
             let items: BTreeMap<_, _> = nodes(tree.root(), N::Item)
                 .map(|i| (i.range().start, (i, OnceCell::new())))
                 .collect();
+            let uses: Vec<_> = items.values().map(|i| i.0).filter(|i| form(*i) == Form::Use).collect();
             files.push(File {
                 parents: tree.parents(),
-                uses: items.values().map(|i| i.0).filter(|i| form(*i) == Form::Use).collect(),
+                macros: format::bound(&uses, &macro_use, package.macros),
+                uses,
                 items,
                 scopes: minimum::Scopes::read(tree.root(), around.unwrap_or((minor, patch))),
             });
@@ -258,7 +262,7 @@ impl<'a> Krate<'a> {
             levels,
             files,
             marked: roots.iter().flat_map(|root| marked(*root, false)).collect(),
-            macro_use: external.into_iter().filter_map(name).collect(),
+            macro_use,
             no_std: match (facts.library(), stated.as_slice()) {
                 (Some(library), _) => Some(library == "core"),
                 (None, []) => Some(false),
@@ -847,65 +851,8 @@ fn bound(pattern: Node<'_>) -> Vec<(Span, Node<'_>)> {
         .filter_map(|p| Some((bound_name(p)?, p)))
         .collect()
 }
-// The nodes from `root` down to the parent of `n`. The list is empty when `root` does not hold `n`.
-fn ancestors<'a>(root: Node<'a>, n: Node<'a>) -> Vec<Node<'a>> {
-    let (mut chain, mut at) = (Vec::new(), root);
-    while (at.kind(), at.range()) != (n.kind(), n.range()) {
-        chain.push(at);
-        let Some(next) = at
-            .child_nodes()
-            .find(|c| c.range().start <= n.range().start && n.range().end <= c.range().end)
-        else {
-            return Vec::new();
-        };
-        at = next;
-    }
-    chain
-}
-// The range of a loop with its label, and that label. The label is a token of the node around the loop.
-fn looped(root: Node<'_>, n: Node<'_>) -> (Span, Option<Span>) {
-    let label = ancestors(root, n).last().and_then(|p| {
-        p.children()
-            .take_while(|c| !matches!(c, Element::Node(c) if c.range() == n.range()))
-            .filter_map(|c| match c {
-                Element::Token(Kind::Lifetime | Kind::RawLifetime, r) => Some(r),
-                _ => None,
-            })
-            .last()
-    });
-    let mut span = n.range();
-    if let Some(label) = &label {
-        span.start = label.start;
-    }
-    (span, label)
-}
 fn items(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     n.child_nodes().filter(|c| c.kind() == N::Item)
-}
-// Each function that no other function contains: free functions, methods and functions of inline modules.
-// A scan of a function also reaches each function inside it.
-fn functions(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
-    let mut end = 0;
-    root.descendants().filter(move |n| {
-        let outer = function(*n) && n.range().start >= end;
-        if outer {
-            end = n.range().end;
-        }
-        outer
-    })
-}
-// Each top-level item and each function that another item holds, in the order of the source.
-// The flag tells a top-level item. Clippy skips a method of a trait implementation for several signature rules.
-fn units(root: Node<'_>) -> Vec<(Node<'_>, bool)> {
-    let top: Vec<Span> = items(root).map(|i| i.range()).collect();
-    let mut all: Vec<_> = items(root).map(|i| (i, true)).collect();
-    all.extend(
-        functions(root)
-            .filter(|f| !top.contains(&f.range()))
-            .map(|f| (f, false)),
-    );
-    all.sort_by_key(|(n, _)| n.range().start);
-    all
 }
 fn params(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     n.child_nodes().filter(|c| c.kind() == N::Parameter)
@@ -945,18 +892,6 @@ fn branches(n: Node<'_>) -> Option<(Node<'_>, Node<'_>, Option<Node<'_>>)> {
     }
     let mut it = n.child_nodes();
     Some((one(it.next()?)?, it.next().filter(|b| b.kind() == N::Block)?, it.next()))
-}
-// Each function with its block, and each constant and static with its value.
-fn bodies(root: Node<'_>) -> impl Iterator<Item = (Node<'_>, Node<'_>)> {
-    nodes(root, N::Item).filter_map(|item| {
-        let body = if function(item) {
-            child(item, N::Block)
-        } else {
-            let value = item.child_nodes().last();
-            value.filter(|_| const_context(item) && word(item, "="))
-        };
-        Some((item, body?))
-    })
 }
 // A const function, a constant, a static or a const block. Only const functions can run in them.
 fn const_context(n: Node<'_>) -> bool {
@@ -1080,12 +1015,6 @@ fn two_uses(n: Node<'_>, key: &str) -> Option<(Span, Span)> {
 
 fn function(n: Node<'_>) -> bool {
     n.kind() == N::Item && word(n, "fn")
-}
-// The innermost function of `item` that holds the offset.
-fn holder(item: Node<'_>, at: usize) -> Option<Node<'_>> {
-    item.descendants()
-        .filter(|f| function(*f) && f.range().contains(&at))
-        .last()
 }
 // Whether the evaluation of an expression can have an effect, as the compiler decides for its edits. A call of a
 // constructor such as `Some(x)` has none.

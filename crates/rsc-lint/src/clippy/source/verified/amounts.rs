@@ -2,7 +2,6 @@
 
 use super::*;
 use rsc_analysis::Typed;
-use std::collections::BTreeSet;
 
 /// The methods of a result that the pinned rule goes through.
 const RESULTS: [&str; 9] = [
@@ -17,124 +16,102 @@ const RESULTS: [&str; 9] = [
     "unwrap_or_else",
 ];
 
-pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
+pub(super) const ROWS: &[Row] = &[Row("unused_io_amount", Check::Body(&[Form::Statement], dropped))];
 
-fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
-    let types = cx.krate.types;
-    // An implementation of these traits knows more about its calls.
-    let own: BTreeSet<_> = nodes(root, N::Item)
-        .filter(|i| word(*i, "impl"))
-        .filter(|i| ["io::Read", "io::Write"].iter().any(|t| types.of_trait(cx.file, *i, t)))
-        .flat_map(|i| items(i).map(|m| m.range().start))
-        .collect();
-    for f in nodes(root, N::Item).filter(|f| function(*f) && !own.contains(&f.range().start)) {
-        let calls = |b: &Node<'_>| src(*b).contains(".read") || src(*b).contains(".write");
-        let Some(body) = child(f, N::Block).filter(calls) else {
-            continue;
-        };
-        let Some(typed) = cx.typed(f) else { continue };
-        let calls = Calls { typed };
-        for block in body
-            .descendants_pruned(|k| k == N::Item)
-            .filter(|n| n.kind() == N::Block)
+fn dropped<'a>(body: &Body<'a>, s: Node<'a>, out: &mut Output) {
+    let block = body.parents(s).next().filter(|b| b.kind() == N::Block);
+    let (Some(block), Some(e)) = (block, s.child_nodes().last()) else {
+        return;
+    };
+    // The value of the block can go to its user. Only its branches drop the amount.
+    let last = block.child_nodes().last().is_some_and(|l| l.range() == s.range());
+    if !word(s, "let") && (word(s, ";") || last && matches!(form(unwrapped(e)), Form::If | Form::Match)) {
+        check(body, e, out);
+    }
+}
+
+fn check(body: &Body<'_>, e: Node<'_>, out: &mut Output) {
+    const RULE: &str = "clippy::unused_io_amount";
+    let inner = unwrapped(e);
+    if let Some((condition, _, _)) = branches(inner) {
+        if condition.kind() == N::Let
+            && child(condition, N::Pattern).is_some_and(|p| ignores(body.typed, p))
+            && let Some(message) = condition.child_nodes().last().and_then(|v| amount(body, v))
         {
-            let last = block.child_nodes().last().map(|s| s.range());
-            for s in block
-                .child_nodes()
-                .filter(|s| s.kind() == N::Statement && !word(*s, "let"))
+            out.add(RULE, message, condition.range());
+        }
+    } else if form(inner) == Form::Match {
+        let Some(value) = first(inner) else { return };
+        let Some([a, b]) = maps::arms(inner).and_then(|all| <[_; 2]>::try_from(all).ok()) else {
+            return;
+        };
+        // An arm that panics or that has a guard handles the result.
+        let used = |arm: &maps::Arm<'_>| {
+            arm.guard.is_some() || matches!(called(unblocked(arm.body)), Some("panic" | "unreachable"))
+        };
+        if used(&a) || used(&b) {
+            return;
+        }
+        for (ok, error) in [(a.pattern, b.pattern), (b.pattern, a.pattern)] {
+            if ok.is_some_and(|p| ignores(body.typed, p))
+                && error
+                    .and_then(|p| part(body.typed, p, "Err"))
+                    .is_some_and(|e| src(e) != "..")
+                && let Some(message) = amount(body, value)
             {
-                // The value of the block can go to its user. Only its branches drop the amount.
-                let Some(e) = s.child_nodes().last().filter(|e| {
-                    let e = unwrapped(*e);
-                    word(s, ";") || Some(s.range()) == last && (word(e, "if") || word(e, "match"))
-                }) else {
-                    continue;
-                };
-                calls.check(e, out);
+                out.add(RULE, message, value.range());
             }
         }
+    } else if let Some(message) = amount(body, inner) {
+        out.add(RULE, message, e.range());
     }
 }
 
-struct Calls<'a, 't> {
-    typed: &'a Typed<'t>,
+// `Ok(_)` or `Ok(..)`.
+fn ignores(typed: &Typed<'_>, p: Node<'_>) -> bool {
+    part(typed, p, "Ok").is_some_and(|v| matches!(src(v), "_" | ".."))
 }
 
-impl Calls<'_, '_> {
-    fn check(&self, e: Node<'_>, out: &mut Output) {
-        const RULE: &str = "clippy::unused_io_amount";
-        let inner = unwrapped(e);
-        if let Some((condition, _, _)) = branches(inner) {
-            if condition.kind() == N::Let
-                && child(condition, N::Pattern).is_some_and(|p| self.ignores(p))
-                && let Some(message) = condition.child_nodes().last().and_then(|v| self.amount(v))
-            {
-                out.add(RULE, message, condition.range());
-            }
-        } else if inner.kind() == N::Expression && word(inner, "match") {
-            let Some(value) = first(inner) else { return };
-            let Some([a, b]) = maps::arms(inner).and_then(|all| <[_; 2]>::try_from(all).ok()) else {
-                return;
-            };
-            // An arm that panics or that has a guard handles the result.
-            let used = |arm: &maps::Arm<'_>| {
-                arm.guard.is_some() || matches!(called(unblocked(arm.body)), Some("panic" | "unreachable"))
-            };
-            if used(&a) || used(&b) {
-                return;
-            }
-            for (ok, error) in [(a.pattern, b.pattern), (b.pattern, a.pattern)] {
-                if ok.is_some_and(|p| self.ignores(p))
-                    && error.and_then(|p| self.part(p, "Err")).is_some_and(|e| src(e) != "..")
-                    && let Some(message) = self.amount(value)
-                {
-                    out.add(RULE, message, value.range());
-                }
-            }
-        } else if let Some(message) = self.amount(inner) {
-            out.add(RULE, message, e.range());
-        }
-    }
+// The only part of a pattern of this variant.
+fn part<'p>(typed: &Typed<'_>, p: Node<'p>, variant: &str) -> Option<Node<'p>> {
+    let mut parts = p.child_nodes();
+    let (Some(path), Some(part), None) = (parts.next(), parts.next(), parts.next()) else {
+        return None;
+    };
+    (part.kind() == N::Pattern && typed.variant(path) == Some(variant)).then_some(part)
+}
 
-    // `Ok(_)` or `Ok(..)`.
-    fn ignores(&self, p: Node<'_>) -> bool {
-        self.part(p, "Ok").is_some_and(|v| matches!(src(v), "_" | ".."))
+// The message for an expression that gives only the result of a `read` or a `write`.
+fn amount(body: &Body<'_>, e: Node<'_>) -> Option<&'static str> {
+    let mut e = unwrapped(e);
+    while form(e) == Form::Match {
+        e = unwrapped(first(e)?);
     }
-
-    // The only part of a pattern of this variant.
-    fn part<'p>(&self, p: Node<'p>, variant: &str) -> Option<Node<'p>> {
-        let mut parts = p.child_nodes();
-        let (Some(path), Some(part), None) = (parts.next(), parts.next(), parts.next()) else {
-            return None;
-        };
-        (part.kind() == N::Pattern && self.typed.variant(path) == Some(variant)).then_some(part)
+    if form(e) == Form::Try {
+        e = unwrapped(first(e)?);
+    } else if word(e, "await") {
+        // The pinned rule reads the call of a future only below another call or `?`.
+        return None;
     }
-
-    // The message for an expression that gives only the result of a `read` or a `write`.
-    fn amount(&self, e: Node<'_>) -> Option<&'static str> {
-        let mut e = unwrapped(e);
-        while e.kind() == N::Expression && word(e, "match") {
-            e = unwrapped(first(e)?);
-        }
-        if e.kind() == N::Postfix && src(e).ends_with('?') {
-            e = unwrapped(first(e)?);
-        } else if word(e, "await") {
-            // The pinned rule reads the call of a future only below another call or `?`.
-            return None;
-        }
-        while method_name(e).is_some_and(|m| RESULTS.contains(&m)) {
-            e = unwrapped(e.method_receiver()?);
-        }
-        if e.kind() == N::Postfix && word(e, "await") {
-            e = unwrapped(first(e)?);
-        }
-        let method = method_name(e)?;
-        let (path, message) = match method {
-            "read" | "read_vectored" => ("io::Read", "read amount is not handled"),
-            "write" | "write_vectored" => ("io::Write", "written amount is not handled"),
-            _ => return None,
-        };
-        self.typed.selects(e, &format!("{path}::{method}")).then_some(message)
+    while method_name(e).is_some_and(|m| RESULTS.contains(&m)) {
+        e = unwrapped(e.method_receiver()?);
     }
+    if e.kind() == N::Postfix && word(e, "await") {
+        e = unwrapped(first(e)?);
+    }
+    let method = method_name(e)?;
+    let (path, message) = match method {
+        "read" | "read_vectored" => ("io::Read", "read amount is not handled"),
+        "write" | "write_vectored" => ("io::Write", "written amount is not handled"),
+        _ => return None,
+    };
+    // An implementation of these traits knows more about its calls.
+    let types = body.typed.types();
+    let own = body.cx.parents(body.function).next().filter(|i| form(*i) == Form::Impl);
+    let known = own.is_some_and(|i| {
+        ["io::Read", "io::Write"]
+            .iter()
+            .any(|t| types.of_trait(body.file, i, t))
+    });
+    (!known && body.typed.selects(e, &format!("{path}::{method}"))).then_some(message)
 }

@@ -21,6 +21,65 @@ mod strings;
 mod unwraps;
 mod values;
 
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        "chars_last_cmp chars_next_cmp manual_is_variant_and",
+        Check::Body(&[Form::Binary], |body, n, out| {
+            if binary(n).is_some_and(|[_, o, _]| src(o) == "||") {
+                outcomes::either(body, n, out);
+            } else {
+                strings::compared(body, n, out);
+                outcomes::compared(body, n, out);
+            }
+        }),
+    ),
+    Row(
+        "big_endian_bytes clone_on_copy create_dir exit expect_used from_str_radix_10 host_endian_bytes \
+         io_other_error ip_constant little_endian_bytes manual_c_str_literals mem_forget option_zip_none \
+         size_of_ref str_to_string string_from_utf8_as_bytes swap_with_temporary unnecessary_fallible_conversions \
+         unwrap_used useless_nonzero_new_unchecked",
+        Check::Body(&[Form::Call], |body, n, out| body.path_call(n, out)),
+    ),
+    Row(
+        "big_endian_bytes bind_instead_of_map by_ref_peekable_peek bytes_count_to_len bytes_nth \
+         case_sensitive_file_extension_comparisons chunks_exact_to_as_chunks clear_with_drain clone_on_copy \
+         clone_on_ref_ptr cloned_instead_of_copied collapsible_str_replace const_is_empty \
+         double_ended_iterator_last drain_collect err_expect expect_fun_call expect_used extend_with_drain \
+         filetype_is_file filter_map_bool_then filter_map_identity filter_map_next filter_next flat_map_identity \
+         flat_map_option format_collect get_first get_last_with_len get_unwrap host_endian_bytes implicit_clone \
+         inefficient_to_string inspect_for_each into_iter_on_ref is_digit_ascii_radix iter_cloned_collect \
+         iter_count iter_filter_is_ok iter_filter_is_some iter_kv_map iter_next_slice iter_nth iter_nth_zero \
+         iter_on_empty_collections iter_on_single_items iter_out_of_bounds iter_overeager_cloned iter_skip_next \
+         iter_skip_zero iter_with_drain iterator_step_by_zero join_absolute_paths lines_filter_map_ok \
+         little_endian_bytes manual_c_str_literals manual_clear manual_contains manual_filter_map manual_find_map \
+         manual_inspect manual_is_variant_and manual_next_back manual_ok_or manual_option_zip \
+         manual_pattern_char_comparison manual_repeat_n manual_saturating_arithmetic manual_split_once \
+         manual_str_repeat manual_try_fold map_all_any_identity map_clone map_collect_result_unit map_err_ignore \
+         map_flatten map_identity map_or_identity map_unwrap_or map_with_unused_argument_over_ranges mut_mutex_lock \
+         naive_bytecount needless_as_bytes needless_character_iteration needless_option_as_deref \
+         needless_option_take needless_splitn no_effect_replace nonsensical_open_options obfuscated_if_else \
+         ok_expect option_as_ref_cloned option_as_ref_deref option_filter_map option_map_or_none option_zip_none \
+         or_fun_call or_then_unwrap path_buf_push_overwrite path_ends_with_ext ptr_offset_by_literal \
+         ptr_offset_with_cast range_zip_with_len read_line_without_trim readonly_write_lock redundant_as_str \
+         redundant_iter_cloned repeat_once result_filter_map result_map_or_into_option return_and_then \
+         search_is_some seek_from_current seek_to_start_instead_of_rewind single_char_add_str single_char_pattern \
+         skip_while_next sliced_string_as_bytes some_filter stable_sort_primitive str_split_at_newline \
+         str_to_string string_extend_chars string_lit_as_bytes string_lit_chars_any suspicious_command_arg_space \
+         suspicious_map suspicious_open_options suspicious_splitn suspicious_to_owned to_digit_is_some \
+         trim_split_whitespace unbuffered_bytes uninit_assumed_init unit_hash unnecessary_as_slice \
+         unnecessary_fallible_conversions unnecessary_filter_map unnecessary_find_map unnecessary_first_then_check \
+         unnecessary_fold unnecessary_get_then_check unnecessary_join unnecessary_lazy_evaluations \
+         unnecessary_literal_unwrap unnecessary_min_or_max unnecessary_option_map_or_else \
+         unnecessary_result_map_or_else unnecessary_sort_by unnecessary_to_owned unwrap_or_default unwrap_used \
+         useless_asref vec_resize_to_zero verbose_file_reads waker_clone_wake zst_offset",
+        Check::Body(&[Form::Method], |body, n, out| {
+            if let Some(call) = Call::any(n) {
+                body.check(&call, out);
+            }
+        }),
+    ),
+];
+
 /// A call of a method.
 struct Call<'a> {
     node: Node<'a>,
@@ -572,43 +631,5 @@ impl<'a> Body<'a> {
     fn exclusive(&self, n: Node<'a>) -> bool {
         let kind = || self.typed.receives(&self.typed.ty(n)?, self.next(n)?.name);
         kind() == Some(rsc_analysis::SelfKind::Exclusive)
-    }
-}
-
-pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
-
-fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
-    for (function, body) in bodies(root) {
-        let calls: Vec<_> = body
-            .descendants_pruned(|k| k == N::Item)
-            .filter(|n| match n.kind() {
-                N::Postfix => src(*n).ends_with(')'),
-                N::Binary => binary(*n).is_some_and(|[_, o, _]| matches!(src(o), "==" | "!=" | "||")),
-                _ => false,
-            })
-            .collect();
-        let Some(typed) = cx.typed(function).filter(|_| !calls.is_empty()) else {
-            continue;
-        };
-        let body = Body {
-            cx: *cx,
-            function,
-            typed,
-        };
-        for n in calls {
-            match Call::any(n) {
-                _ if n.kind() == N::Binary => {
-                    if binary(n).is_some_and(|[_, o, _]| src(o) == "||") {
-                        outcomes::either(&body, n, out);
-                    } else {
-                        strings::compared(&body, n, out);
-                        outcomes::compared(&body, n, out);
-                    }
-                }
-                Some(call) => body.check(&call, out),
-                None => body.path_call(n, out),
-            }
-        }
     }
 }

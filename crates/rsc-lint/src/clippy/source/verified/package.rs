@@ -195,12 +195,7 @@ impl Selected {
             nodes: vec![Vec::new(); FORMS],
             bodies: vec![Vec::new(); FORMS],
         };
-        for Row(_, check) in ROWS
-            .iter()
-            .copied()
-            .flatten()
-            .filter(|r| r.0.is_empty() || r.rules().any(&on))
-        {
+        for Row(_, check) in ROWS.iter().copied().flatten().filter(|r| r.rules().any(&on)) {
             match check {
                 Check::File(run) => all.files.push(*run),
                 Check::Node(forms, run) => forms.iter().for_each(|f| all.nodes[*f as usize].push(*run)),

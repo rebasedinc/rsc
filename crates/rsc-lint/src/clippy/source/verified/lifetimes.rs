@@ -1,108 +1,95 @@
 use super::*;
 use rsc_resolve::{Named, PRELUDE};
 
-pub(super) const ROWS: &[Row] = &[Row("", Check::File(run))];
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        "elidable_lifetime_names extra_unused_lifetimes needless_lifetimes",
+        Check::Node(&[Form::Fn], lifetime),
+    ),
+    Row(
+        "elidable_lifetime_names extra_unused_lifetimes needless_lifetimes",
+        Check::Node(&[Form::Impl], impl_lifetimes),
+    ),
+    Row(
+        "extra_unused_type_parameters",
+        Check::Node(&[Form::Fn], parameters::unused),
+    ),
+    Row(
+        "needless_maybe_sized trait_duplication_in_bounds type_repetition_in_bounds",
+        Check::Node(&[Form::Fn], bounds),
+    ),
+    Row("mismatching_type_param_order", Check::Node(&[Form::Impl], order)),
+    Row(
+        "implied_bounds_in_impls unnecessary_literal_bound",
+        Check::Node(&[Form::Fn], results),
+    ),
+];
 
-fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
-    let api = cx.config.boolean("avoid-breaking-exported-api").unwrap_or(true);
-    // A trait fixes the parameters of its methods.
-    let fixed: Vec<usize> = nodes(root, N::Item)
-        .filter(|n| word(*n, "trait") || word(*n, "impl") && word(*n, "for"))
-        .flat_map(items)
-        .map(|m| m.range().start)
-        .collect();
-    // The pinned rule reports no unused lifetime of a method in a trait implementation.
-    let traits: Vec<Span> = nodes(root, N::Item)
-        .filter(|n| word(*n, "impl") && word(*n, "for"))
-        .map(|n| n.range())
-        .collect();
-    // The pinned rules read no function of an `extern` block.
-    let foreign: Vec<usize> = nodes(root, N::Item)
-        .filter(|n| word(*n, "extern") && word(*n, "{"))
-        .flat_map(items)
-        .map(|m| m.range().start)
-        .collect();
-    for i in nodes(root, N::Item).filter(|i| !foreign.contains(&i.range().start)) {
-        if let Some(g) = child(i, N::Generics) {
-            if function(i) {
-                let trait_impl = traits
-                    .iter()
-                    .any(|r| r.start < i.range().start && i.range().end <= r.end);
-                lifetime(i, g, trait_impl, cx, out);
-                // The setting `avoid-breaking-exported-api` keeps the parameters of an exported function.
-                if !fixed.contains(&i.range().start) && (!api || cx.private(i)) {
-                    parameters::unused(i, g, cx, out);
-                }
-                bounds(i, g, out);
-            } else if word(i, "impl") {
-                impl_lifetimes(i, g, out);
-                if let Some(t) = child(i, N::Type)
-                    && let Some((key, _)) = src(t).split_once('<')
-                    && let Some(decl) = items(root)
-                        .find(|s| name(*s) == Some(key))
-                        .and_then(|s| child(s, N::Generics))
-                {
-                    let order = src(decl)
-                        .trim_matches(['<', '>'])
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|p| !p.starts_with('\'') && !p.starts_with("const "))
-                        .map(|p| p.split([':', '=']).next().unwrap_or_default().trim())
-                        .collect::<Vec<_>>();
-                    // Only a direct argument counts. `R` in `FileReader<BufReader<R>>` is no argument (arrow-ipc).
-                    let mut end = 0;
-                    let direct = nodes(t, N::Type).skip(1).filter(|n| {
-                        let outer = n.range().start >= end;
-                        if outer {
-                            end = n.range().end;
-                        }
-                        outer
-                    });
-                    for (idx, n) in direct.enumerate() {
-                        let v = src(n);
-                        if order.contains(&v) && order.get(idx) != Some(&v) {
-                            out.add(
-                                "clippy::mismatching_type_param_order",
-                                format!(
-                                    "`{key}` has a similarly named generic type parameter `{v}` in its declaration, but in a different order"
-                                ),
-                                n.range(),
-                            );
-                        }
-                    }
-                }
-            }
+fn order<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let Some(t) = child(i, N::Type).filter(|_| child(i, N::Generics).is_some()) else {
+        return;
+    };
+    let Some((key, _)) = src(t).split_once('<') else { return };
+    let declared = items(cx.root).find(|s| name(*s) == Some(key));
+    let Some(decl) = declared.and_then(|s| child(s, N::Generics)) else {
+        return;
+    };
+    let order = src(decl)
+        .trim_matches(['<', '>'])
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.starts_with('\'') && !p.starts_with("const "))
+        .map(|p| p.split([':', '=']).next().unwrap_or_default().trim())
+        .collect::<Vec<_>>();
+    // Only a direct argument counts. `R` in `FileReader<BufReader<R>>` is no argument (arrow-ipc).
+    let mut end = 0;
+    let direct = nodes(t, N::Type).skip(1).filter(|n| {
+        let outer = n.range().start >= end;
+        if outer {
+            end = n.range().end;
         }
-        if function(i)
-            && let Some(t) = child(i, N::Type)
-        {
-            if src(t) == "&str" && tail(i).is_some_and(|x| x.kind() == N::Literal && src(x).starts_with('"')) {
-                out.add(
-                    "clippy::unnecessary_literal_bound",
-                    "returning a `str` unnecessarily tied to the lifetime of arguments",
-                    t.range(),
-                )
-                .replace(MACHINE, "&'static str");
-            }
-            if let Some(bound) = src(t)
-                .strip_prefix("impl ")
-                .and_then(|s| s.strip_suffix(" + ExactSizeIterator"))
-                && let Some(generics) = bound.strip_prefix("Iterator")
-                && generics.starts_with("<Item=")
-                && let Some(r) = sub(t, bound)
-            {
-                out.add(
-                    "clippy::implied_bounds_in_impls",
-                    "this bound is already specified as the supertrait of `ExactSizeIterator`",
-                    r.clone(),
-                )
-                .parts(
-                    MACHINE,
-                    vec![(r.start..r.end + 3, String::new()), (end_of(t), generics.into())],
-                );
-            }
+        outer
+    });
+    for (idx, n) in direct.enumerate() {
+        let v = src(n);
+        if order.contains(&v) && order.get(idx) != Some(&v) {
+            out.add(
+                "clippy::mismatching_type_param_order",
+                format!(
+                    "`{key}` has a similarly named generic type parameter `{v}` in its declaration, but in a different order"
+                ),
+                n.range(),
+            );
         }
+    }
+}
+
+fn results<'a>(_: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let Some(t) = child(i, N::Type) else { return };
+    if src(t) == "&str" && tail(i).is_some_and(|x| x.kind() == N::Literal && src(x).starts_with('"')) {
+        out.add(
+            "clippy::unnecessary_literal_bound",
+            "returning a `str` unnecessarily tied to the lifetime of arguments",
+            t.range(),
+        )
+        .replace(MACHINE, "&'static str");
+    }
+    if let Some(bound) = src(t)
+        .strip_prefix("impl ")
+        .and_then(|s| s.strip_suffix(" + ExactSizeIterator"))
+        && let Some(generics) = bound.strip_prefix("Iterator")
+        && generics.starts_with("<Item=")
+        && let Some(r) = sub(t, bound)
+    {
+        out.add(
+            "clippy::implied_bounds_in_impls",
+            "this bound is already specified as the supertrait of `ExactSizeIterator`",
+            r.clone(),
+        )
+        .parts(
+            MACHINE,
+            vec![(r.start..r.end + 3, String::new()), (end_of(t), generics.into())],
+        );
     }
 }
 
@@ -295,7 +282,12 @@ fn parameter(i: Node<'_>, names: &[&str]) -> bool {
 /// Elision is impossible with a lifetime in a bound or a `where` clause, a lifetime of the enclosing item, a trait
 /// object with its own lifetime, an own lifetime in `impl`, `dyn` or `fn(..)`, or a named lifetime in the body.
 /// The edit removes each elidable parameter and its comma, `'a ` after `&`, and turns other uses into `'_`.
-fn lifetime(i: Node<'_>, g: Node<'_>, trait_impl: bool, cx: &Cx<'_>, out: &mut Output) {
+fn lifetime<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    // The pinned rules read no function of an `extern` block.
+    let foreign = cx.item.is_some_and(|o| form(o) == Form::ExternBlock);
+    let Some(g) = child(i, N::Generics).filter(|_| !foreign) else {
+        return;
+    };
     let names: Vec<_> = g.child_nodes().filter(|n| n.kind() == N::LifetimeParameter).collect();
     if names.is_empty() {
         return;
@@ -311,12 +303,14 @@ fn lifetime(i: Node<'_>, g: Node<'_>, trait_impl: bool, cx: &Cx<'_>, out: &mut O
     if bounded {
         return;
     }
-    // The result of an `async fn` captures each lifetime, so none is unused.
+    // The result of an `async fn` captures each lifetime, so none is unused. The pinned rule reports no unused lifetime
+    // of a method in a trait implementation.
+    let explicit = cx.parents(i).any(|p| form(p) == Form::Impl && word(p, "for"));
     let unused: Vec<_> = names
         .iter()
         .filter(|n| {
             let id = src(**n);
-            !trait_impl
+            !explicit
                 && !word(i, "async")
                 && params(i).all(|p| occurrences(p, id).next().is_none())
                 && occurrences(i, id).take(2).count() == 1
@@ -510,7 +504,8 @@ fn report(
 /// The pinned `report_extra_impl_lifetimes` and `report_elidable_impl_lifetimes`. An impl lifetime that the impl uses
 /// once, in its header and outside a bound or a `where` clause, can go (num-bigint-dig: `impl<'a> Not for &'a BigInt`,
 /// fiat-crypto, ron, combine: 230 missed findings). A lifetime that the impl does not use is unused.
-fn impl_lifetimes(i: Node<'_>, g: Node<'_>, out: &mut Output) {
+fn impl_lifetimes<'a>(_: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let Some(g) = child(i, N::Generics) else { return };
     let names: Vec<_> = g.child_nodes().filter(|n| n.kind() == N::LifetimeParameter).collect();
     if names.is_empty() {
         return;
@@ -554,7 +549,8 @@ fn impl_lifetimes(i: Node<'_>, g: Node<'_>, out: &mut Output) {
         report(i, g, &names, &elidable, &uses, true, out);
     }
 }
-fn bounds(i: Node<'_>, g: Node<'_>, out: &mut Output) {
+fn bounds<'a>(_: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let Some(g) = child(i, N::Generics) else { return };
     let Some(param) = child(g, N::TypeParameter) else {
         return;
     };

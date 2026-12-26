@@ -7,124 +7,115 @@ use rsc_analysis::{Ty, Typed};
 
 const RULE: &str = "clippy::unnecessary_map_or";
 
-pub(super) fn run(root: Node<'_>, minor: u32, cx: &Cx<'_>, out: &mut Output) {
-    for f in nodes(root, N::Item).filter(|f| function(*f)) {
-        let Some(body) = child(f, N::Block) else { continue };
-        let calls: Vec<_> = body
-            .descendants_pruned(|k| k == N::Item)
-            .filter_map(|n| Some((n, method_name(n).filter(|m| matches!(*m, "map_or" | "map_or_else"))?)))
-            .collect();
-        if calls.is_empty() {
-            continue;
+pub(super) fn check<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let Some(name) = method_name(n).filter(|m| matches!(*m, "map_or" | "map_or_else")) else {
+        return;
+    };
+    let (typed, minor) = (body.typed, body.minor);
+    let (Some(receiver), Some(member)) = (n.method_receiver(), first(n).and_then(ident)) else {
+        return;
+    };
+    let [default, map] = *n.child_nodes().skip(1).collect::<Vec<_>>().as_slice() else {
+        return;
+    };
+    // The driver gives no finding for a method when a macro writes an operand.
+    if [receiver, default, map].iter().any(|v| called(bare(*v)).is_some()) {
+        return;
+    }
+    let Some(ty) = typed.ty(receiver) else {
+        // An unknown crate gives the receiver, so no edit is safe. A stated type can have its own `map_or`, and
+        // a constant closure can be another finding.
+        let constant = matches!(map.child_nodes().last().map(unblocked).map(src), Some("true" | "false"));
+        let local = typed
+            .locals()
+            .at(receiver.range().start)
+            .filter(|_| identifier(receiver));
+        let stated = local
+            .and_then(|i| typed.locals().get(i))
+            .is_some_and(|l| l.ty.is_some());
+        if name == "map_or" && src(bare(default)) == "false" && !constant && !stated && minor >= 70 {
+            out.add(RULE, "this `map_or` can be simplified", n.range());
         }
-        let Some(typed) = cx.typed(f) else { continue };
-        for (n, name) in calls {
-            let (Some(receiver), Some(member)) = (n.method_receiver(), first(n).and_then(ident)) else {
-                continue;
-            };
-            let [default, map] = *n.child_nodes().skip(1).collect::<Vec<_>>().as_slice() else {
-                continue;
-            };
-            // The driver gives no finding for a method when a macro writes an operand.
-            if [receiver, default, map].iter().any(|v| called(bare(*v)).is_some()) {
-                continue;
-            }
-            let Some(ty) = typed.ty(receiver) else {
-                // An unknown crate gives the receiver, so no edit is safe. A stated type can have its own `map_or`, and
-                // a constant closure can be another finding.
-                let constant = matches!(map.child_nodes().last().map(unblocked).map(src), Some("true" | "false"));
-                let local = typed
-                    .locals()
-                    .at(receiver.range().start)
-                    .filter(|_| identifier(receiver));
-                let stated = local
-                    .and_then(|i| typed.locals().get(i))
-                    .is_some_and(|l| l.ty.is_some());
-                if name == "map_or" && src(bare(default)) == "false" && !constant && !stated && minor >= 70 {
-                    out.add(RULE, "this `map_or` can be simplified", n.range());
-                }
-                continue;
-            };
-            let Some(own) = typed.method(&ty, name).map(|m| m.own) else {
-                continue;
-            };
-            let variant = match own {
-                Ty::Std("Option", _) => "Some",
-                Ty::Std("Result", _) => "Ok",
-                _ => continue,
-            };
-            let constant = |c: Node<'_>| {
-                let body = c.child_nodes().last().filter(|_| params(c).count() == 1)?;
-                typed.truth(body)
-            };
-            let fallback = if name == "map_or" {
-                typed.truth(default)
-            } else {
-                constant(default)
-            };
-            if variant == "Ok"
-                && let (Some(fallback), Some(mapped)) = (fallback, constant(map))
-                && fallback != mapped
-            {
-                // Without the call, the value and the temporaries of its receiver drop later.
-                let kept = typed.ordered_drop(&own) == Some(false)
-                    && temporaries::kept(typed, receiver, temporaries::Kept::Ordered) == Some(false);
-                out.add(RULE, format!("this `{name}` can be simplified"), member.clone())
-                    .edit(
-                        member.start..n.range().end,
-                        if kept { MACHINE } else { REVIEW },
-                        if mapped { "is_ok()" } else { "is_err()" },
-                    );
-                continue;
-            }
-            let default_value = match src(bare(default)) {
-                "false" => false,
-                "true" => true,
-                _ => continue,
-            };
-            if name != "map_or" {
-                continue;
-            }
-            // A receiver behind a reference takes a dereference.
-            let compared = if ty == own {
-                compared(typed, &own, map, default_value)
-            } else {
-                Compared::Never
-            };
-            let method = match (default_value, variant) {
-                (false, "Some") if minor >= 70 => Some("is_some_and"),
-                (false, _) if minor >= 70 => Some("is_ok_and"),
-                (true, "Some") if minor >= 82 => Some("is_none_or"),
-                _ => None,
-            };
-            match (compared, method) {
-                (Compared::With(other), _) => {
-                    let operator = if default_value { "!=" } else { "==" };
-                    let text = format!("{} {operator} {variant}({})", src(receiver), src(other));
-                    let open = ancestors(f, n).last().is_some_and(|p| match p.kind() {
-                        N::Binary => binary(*p).is_some_and(|[_, o, _]| !equal::assigns(o)),
-                        N::Prefix | N::LetChain => true,
-                        N::Postfix => first(*p).is_some_and(|r| r.range() == n.range()),
-                        _ => false,
-                    });
-                    out.add(RULE, "this `map_or` can be simplified", n.range())
-                        .replace(MACHINE, if open { format!("({text})") } else { text });
-                }
-                (compared, Some(method)) => {
-                    let hit = out.add(RULE, "this `map_or` can be simplified", n.range());
-                    if matches!(compared, Compared::Never) {
-                        hit.parts(
-                            MACHINE,
-                            vec![
-                                (member, method.to_owned()),
-                                (default.range().start..map.range().start, String::new()),
-                            ],
-                        );
-                    }
-                }
-                _ => {}
+        return;
+    };
+    let Some(own) = typed.method(&ty, name).map(|m| m.own) else {
+        return;
+    };
+    let variant = match own {
+        Ty::Std("Option", _) => "Some",
+        Ty::Std("Result", _) => "Ok",
+        _ => return,
+    };
+    let constant = |c: Node<'_>| {
+        let body = c.child_nodes().last().filter(|_| params(c).count() == 1)?;
+        typed.truth(body)
+    };
+    let fallback = if name == "map_or" {
+        typed.truth(default)
+    } else {
+        constant(default)
+    };
+    if variant == "Ok"
+        && let (Some(fallback), Some(mapped)) = (fallback, constant(map))
+        && fallback != mapped
+    {
+        // Without the call, the value and the temporaries of its receiver drop later.
+        let kept = typed.ordered_drop(&own) == Some(false)
+            && temporaries::kept(typed, receiver, temporaries::Kept::Ordered) == Some(false);
+        out.add(RULE, format!("this `{name}` can be simplified"), member.clone())
+            .edit(
+                member.start..n.range().end,
+                if kept { MACHINE } else { REVIEW },
+                if mapped { "is_ok()" } else { "is_err()" },
+            );
+        return;
+    }
+    let default_value = match src(bare(default)) {
+        "false" => false,
+        "true" => true,
+        _ => return,
+    };
+    if name != "map_or" {
+        return;
+    }
+    // A receiver behind a reference takes a dereference.
+    let compared = if ty == own {
+        compared(typed, &own, map, default_value)
+    } else {
+        Compared::Never
+    };
+    let method = match (default_value, variant) {
+        (false, "Some") if minor >= 70 => Some("is_some_and"),
+        (false, _) if minor >= 70 => Some("is_ok_and"),
+        (true, "Some") if minor >= 82 => Some("is_none_or"),
+        _ => None,
+    };
+    match (compared, method) {
+        (Compared::With(other), _) => {
+            let operator = if default_value { "!=" } else { "==" };
+            let text = format!("{} {operator} {variant}({})", src(receiver), src(other));
+            let open = body.parents(n).next().is_some_and(|p| match p.kind() {
+                N::Binary => binary(p).is_some_and(|[_, o, _]| !equal::assigns(o)),
+                N::Prefix | N::LetChain => true,
+                N::Postfix => first(p).is_some_and(|r| r.range() == n.range()),
+                _ => false,
+            });
+            out.add(RULE, "this `map_or` can be simplified", n.range())
+                .replace(MACHINE, if open { format!("({text})") } else { text });
+        }
+        (compared, Some(method)) => {
+            let hit = out.add(RULE, "this `map_or` can be simplified", n.range());
+            if matches!(compared, Compared::Never) {
+                hit.parts(
+                    MACHINE,
+                    vec![
+                        (member, method.to_owned()),
+                        (default.range().start..map.range().start, String::new()),
+                    ],
+                );
             }
         }
+        _ => {}
     }
 }
 

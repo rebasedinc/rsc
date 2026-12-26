@@ -19,10 +19,17 @@ pub(super) struct Parameter<'a> {
 /// The pinned `extra_unused_type_parameters`: a function with a body that does not use a type parameter. A bound of the
 /// parameter itself is no use. A trait that is not exported can be a marker for the caller, so its bound keeps the
 /// parameter.
-pub(super) fn unused(f: Node<'_>, list: Node<'_>, cx: &Cx<'_>, out: &mut Output) {
-    let Some(body) = child(f, N::Block).filter(|b| b.child_nodes().any(|n| n.kind() != N::Attribute)) else {
+pub(super) fn unused<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    let body = child(f, N::Block).filter(|b| b.child_nodes().any(|n| n.kind() != N::Attribute));
+    let (Some(list), Some(body)) = (child(f, N::Generics), body) else {
         return;
     };
+    // A trait fixes the parameters of its methods, and a setting keeps the parameters of an exported function.
+    let fixed = |o| form(o) == Form::Trait || form(o) == Form::Impl && word(o, "for");
+    let api = cx.config.boolean("avoid-breaking-exported-api") == Some(true);
+    if cx.item.is_some_and(fixed) || api && !cx.private(f) {
+        return;
+    }
     let mut all = parameters(list);
     let mut declared: Vec<Span> = all.iter().map(|p| p.range.clone()).collect();
     let mut subject = None;
