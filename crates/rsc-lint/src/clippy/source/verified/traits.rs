@@ -1,6 +1,9 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+
+fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
+    let root = cx.root;
     for i in items(root) {
         if word(i, "struct")
             && let Some(r) = has_derive(i, "PartialEq")
@@ -148,8 +151,7 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
                     "clippy::missing_trait_methods",
                     format!("missing trait method provided by default: `{k}`"),
                     signature(i),
-                )
-                .also(signature(m));
+                );
             }
         }
     }
@@ -161,8 +163,7 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
                     "clippy::error_impl_error",
                     "exported type named `Error` that implements `Error`",
                     r,
-                )
-                .also(i.range());
+                );
             }
         }
         "ToString" => {
@@ -173,24 +174,20 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
             );
         }
         t if t.starts_with("From<") => {
-            if let Some(call) = nodes(i, N::Postfix).find(|n| method(*n, "unwrap").is_some()) {
+            if nodes(i, N::Postfix).any(|n| method(n, "unwrap").is_some()) {
                 out.add(
                     "clippy::fallible_impl_from",
                     "consider implementing `TryFrom` instead",
                     i.range(),
-                )
-                .also(call.range());
+                );
             }
         }
-        t if t.starts_with("TryFrom<") => {
-            if let Some(r) = sub(i, "std::convert::Infallible") {
-                out.add(
-                    "clippy::infallible_try_from",
-                    "infallible TryFrom impl; consider implementing From instead",
-                    signature(i),
-                )
-                .also(r);
-            }
+        t if t.starts_with("TryFrom<") && sub(i, "std::convert::Infallible").is_some() => {
+            out.add(
+                "clippy::infallible_try_from",
+                "infallible TryFrom impl; consider implementing From instead",
+                signature(i),
+            );
         }
         _ => {}
     }

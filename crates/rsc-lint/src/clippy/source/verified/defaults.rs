@@ -1,73 +1,61 @@
 use super::*;
-use rsc_analysis::{Ty, Typed};
+use rsc_analysis::Ty;
 use rsc_resolve::{Named, Visibility};
 
 /// The pinned `field_reassign_with_default`: a binding with the value of `Default::default`, and assignments to its
 /// fields in the next statements. The type must be a struct of the crate whose fields this code can name. A struct with
 /// a `Drop` implementation counts only when each field is `Copy`.
-pub(super) fn check(f: Node<'_>, typed: &Typed<'_>, exports: Exports<'_>, out: &mut Output) {
-    let Some(body) = child(f, N::Block) else { return };
-    let types = exports.krate.types;
-    for block in body
-        .descendants_pruned(|k| k == N::Item)
-        .filter(|n| n.kind() == N::Block)
-    {
-        let all: Vec<_> = block
-            .child_nodes()
-            .filter(|s| {
-                matches!(s.kind(), N::Statement | N::Item)
-                    && exports.krate.facts.active(exports.file, &s.range()) != Some(false)
-            })
-            .collect();
-        for (i, s) in all.iter().enumerate() {
-            let Some((pattern, value)) = binding(*s) else { continue };
-            let name = src(pattern);
-            let key = name.strip_prefix("mut ").unwrap_or(name).trim();
-            let default = first(value).filter(|p| {
-                value.kind() == N::Postfix
-                    && arg(value).is_none()
-                    && src(*p).ends_with("::default")
-                    && typed.default_function(*p)
-            });
-            if default.is_none() || word(*s, "else") {
-                continue;
-            }
-            let mut start = None;
-            let mut cancelled = false;
-            for next in all.iter().skip(i + 1) {
-                let Some((base, value)) = assignment(*next, key) else {
-                    break;
-                };
-                cancelled |= options::mentions(value, key);
-                start = start.or(Some((*next, base)));
-            }
-            let Some((next, base)) = start.filter(|_| !cancelled) else {
-                continue;
-            };
-            let Some(ty @ Ty::Local(file, ..)) = typed.ty(base) else {
-                continue;
-            };
-            let Some((_, item)) = types.declaration(&ty).filter(|(_, item)| word(*item, "struct")) else {
-                continue;
-            };
-            let own = exports.item(f).map(|i| i.module);
-            let reachable = fields(item).all(|field| {
-                exports.krate.facts.item(file, field).is_some_and(|i| match i.nominal {
-                    Visibility::Public => true,
-                    Visibility::Restricted(module) => {
-                        std::iter::successors(own, |m| exports.krate.facts.parent(*m)).any(|m| m == module)
-                    }
-                })
-            });
-            if reachable && (!types.implements(&ty, "ops::Drop") || types.fields(&ty).iter().all(|t| typed.copy(t))) {
-                out.add(
-                    "clippy::field_reassign_with_default",
-                    "field assignment outside of initializer for an instance created with Default::default()",
-                    declared(next),
-                )
-                .also(declared(*s));
-            }
+pub(super) fn check<'a>(body: &Body<'a>, s: Node<'a>, out: &mut Output) {
+    let (typed, types, facts) = (body.typed, body.krate.types, body.krate.facts);
+    let Some((pattern, value)) = binding(s).filter(|_| !word(s, "else")) else {
+        return;
+    };
+    let default = |p: Node<'_>| src(p).ends_with("::default") && typed.default_function(p);
+    if value.kind() != N::Postfix || arg(value).is_some() || !first(value).is_some_and(default) {
+        return;
+    }
+    let name = src(pattern);
+    let key = name.strip_prefix("mut ").unwrap_or(name).trim();
+    let later = body
+        .parents(s)
+        .next()
+        .into_iter()
+        .flat_map(|b| b.child_nodes())
+        .filter(|n| {
+            matches!(n.kind(), N::Statement | N::Item)
+                && n.range().start >= s.range().end
+                && facts.active(body.file, &n.range()) != Some(false)
+        });
+    let mut start = None;
+    for next in later {
+        let Some((base, value)) = assignment(next, key) else {
+            break;
+        };
+        if options::mentions(value, key) {
+            return;
         }
+        start = start.or(Some((next, base)));
+    }
+    let Some((next, base)) = start else { return };
+    let Some(ty @ Ty::Local(file, ..)) = typed.ty(base) else {
+        return;
+    };
+    let Some((_, item)) = types.declaration(&ty).filter(|(_, item)| word(*item, "struct")) else {
+        return;
+    };
+    let own = body.facts(body.function).map(|i| i.module);
+    let reachable = fields(item).all(|field| {
+        facts.item(file, field).is_some_and(|i| match i.nominal {
+            Visibility::Public => true,
+            Visibility::Restricted(module) => std::iter::successors(own, |m| facts.parent(*m)).any(|m| m == module),
+        })
+    });
+    if reachable && (!types.implements(&ty, "ops::Drop") || types.fields(&ty).iter().all(|t| typed.copy(t))) {
+        out.add(
+            "clippy::field_reassign_with_default",
+            "field assignment outside of initializer for an instance created with Default::default()",
+            declared(next),
+        );
     }
 }
 
@@ -85,14 +73,13 @@ fn assignment<'a>(s: Node<'a>, key: &str) -> Option<(Node<'a>, Node<'a>)> {
 /// The pinned `default_constructed_unit_structs` on the call `n`: `S::default()` or `<S>::default()` of a unit struct of
 /// the crate or of `PhantomData`, where the function is the one of `Default`. An alias of the type, the form
 /// `<S as Default>::default()`, a `_` in the type and a `#[non_exhaustive]` struct keep the call.
-pub(super) fn unit(n: Node<'_>, typed: &Typed<'_>, exports: Exports<'_>, out: &mut Output) {
-    let Some(path) = one(n).filter(|p| p.kind() == N::Path) else {
+pub(super) fn unit<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let Some(path) = one(n).filter(|p| p.kind() == N::Path && src(*p).ends_with("default")) else {
         return;
     };
-    let types = exports.krate.types;
+    let (typed, types) = (body.typed, body.krate.types);
     let mut names = words(path);
-    if n.kind() != N::Postfix || !src(n).ends_with(')') || names.pop() != Some("default") || token(path, "_").is_some()
-    {
+    if names.pop() != Some("default") || token(path, "_").is_some() {
         return;
     }
     let bracketed = child(path, N::Type);

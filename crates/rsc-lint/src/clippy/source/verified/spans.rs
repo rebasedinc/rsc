@@ -1,73 +1,75 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
-    // The types of each function, in the order of the source.
-    let known: Vec<_> = functions(root).filter_map(|f| Some((f, exports.typed(f)?))).collect();
-    // The function that holds a node, with its types.
-    let around = |n: Node<'_>| {
-        let at = known.partition_point(|(f, _)| f.range().end <= n.range().start);
-        known.get(at).filter(|(f, _)| f.range().start <= n.range().start)
-    };
-    for item in items(root) {
-        for n in item.descendants() {
-            match n.kind() {
-                N::Expression if word(n, "for") => {
-                    if let Some(r) = child(n, N::Range)
-                        && let Some([lo, sep, end]) = binary(r)
-                        && let Some([hi, s, one]) = binary(end)
-                        && src(one) == "1"
-                    {
-                        let (a, b) = (src(lo), src(hi));
-                        match (src(sep), src(s)) {
-                            ("..=", "-") => out
-                                .add(
-                                    "clippy::range_minus_one",
-                                    "an exclusive range would be more readable",
-                                    r.range(),
-                                )
-                                .replace(MACHINE, format!("{a}..{b}")),
-                            ("..", "+") => out
-                                .add(
-                                    "clippy::range_plus_one",
-                                    "an inclusive range would be more readable",
-                                    r.range(),
-                                )
-                                .replace(MACHINE, format!("{a}..={b}")),
-                            _ => {}
-                        }
-                    }
-                }
-                N::Range => {
-                    if let Some((a, b)) = op(n, "..")
-                        && integer(a).zip(integer(b)).is_some_and(|(l, h)| l > h)
-                    {
-                        out.add(
-                            "clippy::reversed_empty_ranges",
-                            "this range is empty so it will yield no values",
-                            n.range(),
-                        )
-                        .replace(REVIEW, format!("({}..{}).rev()", src(b), src(a)));
-                    }
-                }
-                N::Prefix => {
-                    borrow(item, n, out);
-                    let (f, typed) = around(n).map_or((item, None), |(f, typed)| (*f, Some(*typed)));
-                    references::deref_addrof(f, typed, n, exports, out);
-                    if let Some((f, typed)) = around(n) {
-                        references::check(typed, *f, n, false, out);
-                        references::reborrow(typed, *f, n, out);
-                    }
-                }
-                N::Postfix => postfix(root, item, n, exports, out),
-                N::Binary => comparison(item, n, out),
-                _ => {}
-            }
-        }
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        &["clippy::range_minus_one", "clippy::range_plus_one"],
+        Check::Node(&[Form::For], counted),
+    ),
+    Row(
+        &["clippy::reversed_empty_ranges"],
+        Check::Node(&[Form::Range], reversed),
+    ),
+    Row(
+        &[
+            "clippy::byte_char_slices",
+            "clippy::deref_by_slicing",
+            "clippy::redundant_slicing",
+        ],
+        Check::Node(&[Form::Prefix], borrow),
+    ),
+    Row(
+        &[
+            "clippy::cmp_null",
+            "clippy::manual_slice_size_calculation",
+            "clippy::ptr_eq",
+        ],
+        Check::Node(&[Form::Binary], comparison),
+    ),
+    Row(&["clippy::explicit_deref_methods"], Check::Node(&[Form::Method], deref)),
+    Row(&["clippy::unnecessary_mut_passed"], Check::Node(&[Form::Call], passed)),
+];
+
+fn counted<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    if let Some(r) = child(n, N::Range)
+        && let Some([lo, sep, end]) = binary(r)
+        && let Some([hi, s, one]) = binary(end)
+        && src(one) == "1"
+    {
+        let (a, b) = (src(lo), src(hi));
+        let (rule, message, text) = match (src(sep), src(s)) {
+            ("..=", "-") => (
+                "clippy::range_minus_one",
+                "an exclusive range would be more readable",
+                format!("{a}..{b}"),
+            ),
+            ("..", "+") => (
+                "clippy::range_plus_one",
+                "an inclusive range would be more readable",
+                format!("{a}..={b}"),
+            ),
+            _ => return,
+        };
+        out.add(rule, message, r.range()).replace(MACHINE, text);
     }
 }
 
-fn borrow(item: Node<'_>, n: Node<'_>, out: &mut Output) {
-    let Some(x) = arg(n) else { return };
+fn reversed<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    if let Some((a, b)) = op(n, "..")
+        && integer(a).zip(integer(b)).is_some_and(|(l, h)| l > h)
+    {
+        out.add(
+            "clippy::reversed_empty_ranges",
+            "this range is empty so it will yield no values",
+            n.range(),
+        )
+        .replace(REVIEW, format!("({}..{}).rev()", src(b), src(a)));
+    }
+}
+
+fn borrow<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let (Some(item), Some(x)) = (cx.top, arg(n)) else {
+        return;
+    };
     if let Some(v) = src(x).strip_suffix("[..]")
         && src(n).starts_with('&')
     {
@@ -118,7 +120,8 @@ fn borrow(item: Node<'_>, n: Node<'_>, out: &mut Output) {
     }
 }
 
-fn comparison(item: Node<'_>, n: Node<'_>, out: &mut Output) {
+fn comparison<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let Some(item) = cx.top else { return };
     if let Some((a, b)) = op(n, "*")
         && let Some(v) = method(a, "len")
         && let Some(t) = src(b)
@@ -159,9 +162,12 @@ fn comparison(item: Node<'_>, n: Node<'_>, out: &mut Output) {
     }
 }
 
-fn postfix(root: Node<'_>, item: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
+fn deref<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     if let Some(v) = method(n, "deref")
-        && ty(item, src(v)).is_some_and(|t| t.starts_with("&Box<"))
+        && cx
+            .top
+            .and_then(|item| ty(item, src(v)))
+            .is_some_and(|t| t.starts_with("&Box<"))
     {
         out.add(
             "clippy::explicit_deref_methods",
@@ -170,17 +176,15 @@ fn postfix(root: Node<'_>, item: Node<'_>, n: Node<'_>, exports: Exports<'_>, ou
         )
         .replace(MACHINE, format!("&**{}", src(v)));
     }
-    let (Some(v), Some(i)) = (first(n), arg(n)) else { return };
-    if src(n).ends_with(']') {
-        if let Some(typed) = holder(item, n.range().start).and_then(|f| exports.typed(f)) {
-            indexing::check(n, typed, exports, out);
-        }
-    } else if i.kind() == N::Prefix
+}
+
+fn passed<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    if let (Some(v), Some(i)) = (first(n), arg(n))
+        && src(i).starts_with("&mut ")
         && let Some(p) = arg(i)
-        && let Some(f) = items(root).find(|f| name(*f) == Some(src(v)))
+        && let Some(f) = items(cx.root).find(|f| name(*f) == Some(src(v)))
         && let Some(t) = params(f).next().and_then(|a| child(a, N::Type)).map(src)
         && target(t).is_some_and(|(_, mutable)| !mutable)
-        && src(i).starts_with("&mut ")
     {
         out.add(
             "clippy::unnecessary_mut_passed",

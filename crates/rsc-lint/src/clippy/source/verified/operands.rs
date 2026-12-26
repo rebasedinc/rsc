@@ -6,46 +6,46 @@ use rsc_analysis::{Ty, Typed};
 /// The unsigned integer types.
 const UNSIGNED: [&str; 6] = ["u8", "u16", "u32", "u64", "u128", "usize"];
 
-pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
-    for f in nodes(root, N::Item).filter(|f| function(*f)) {
-        let Some(body) = child(f, N::Block) else { continue };
-        for n in body.descendants_pruned(|k| k == N::Item) {
-            if overflows(f, n, exports) {
-                out.add(
-                    "clippy::panicking_overflow_checks",
-                    "you are trying to use classic C overflow conditions that will fail in Rust",
-                    references::spanned(body, n),
-                );
-            }
-            nonzero(root, f, n, exports, out);
-        }
-    }
-}
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        &["clippy::panicking_overflow_checks"],
+        Check::Body(&[Form::Binary], overflows),
+    ),
+    Row(
+        &["clippy::needless_nonzero_get"],
+        Check::Body(&[Form::Binary, Form::Method], nonzero),
+    ),
+];
 
 // `a + b < a` and `a < a - b` of unsigned integers, also with the sides in the other order.
-fn overflows(f: Node<'_>, n: Node<'_>, exports: Exports<'_>) -> bool {
+fn overflows<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let (less, more) = match binary(n).map(|[a, o, b]| (src(o), unwrapped(a), unwrapped(b))) {
         Some(("<", a, b)) => (a, b),
         Some((">", a, b)) => (b, a),
-        _ => return false,
+        _ => return,
     };
     let (a, b, other, sum) = match (op(less, "+"), op(more, "-")) {
         (Some((a, b)), _) => (a, b, more, true),
         (None, Some((a, b))) => (a, b, less, false),
-        _ => return false,
+        _ => return,
     };
     if !(equal::value(a, other) || sum && equal::value(b, other)) {
-        return false;
+        return;
     }
-    let Some(typed) = exports.typed(f) else { return false };
     // A literal without a suffix takes the type of the other operand.
     let mut stated = [a, b, other]
         .into_iter()
         .filter(|e| !numbers::unsuffixed(*e))
-        .map(|e| integer_of(typed, e));
-    match stated.next() {
-        Some(Some(first)) => UNSIGNED.contains(&first) && stated.all(|t| t == Some(first)),
-        _ => false,
+        .map(|e| integer_of(body.typed, e));
+    if let Some(Some(first)) = stated.next()
+        && UNSIGNED.contains(&first)
+        && stated.all(|t| t == Some(first))
+    {
+        out.add(
+            "clippy::panicking_overflow_checks",
+            "you are trying to use classic C overflow conditions that will fail in Rust",
+            body.span(n),
+        );
     }
 }
 
@@ -58,7 +58,7 @@ fn integer_of(typed: &Typed<'_>, e: Node<'_>) -> Option<&'static str> {
 }
 
 // A `get` of a `NonZero` before a method or an operator that `NonZero` has with the same result.
-fn nonzero(root: Node<'_>, f: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
+fn nonzero<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let (operation, left, get) = if let Some([a, o, b]) = binary(n) {
         (src(o), Some(a), unwrapped(b))
     } else if let (Some(name), Some(x), None) = (method_name(n), n.method_receiver(), arg(n)) {
@@ -79,7 +79,7 @@ fn nonzero(root: Node<'_>, f: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: 
     let (Some(x), Some(name)) = (method(get, "get"), first(get)) else {
         return;
     };
-    let Some(typed) = exports.typed(f) else { return };
+    let typed = body.typed;
     let Some(ty) = typed.ty(x) else { return };
     let Some(integer) = nonzero_integer(&ty) else { return };
     if only.is_some_and(|unsigned| UNSIGNED.contains(&integer) != unsigned)
@@ -87,7 +87,7 @@ fn nonzero(root: Node<'_>, f: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: 
             // The operators of `NonZero` take no reference.
             !matches!(ty, Ty::Std("NonZero", _))
                 || !numbers::unsuffixed(a) && integer_of(typed, a) != Some(integer)
-                || minimum::in_constant(root, n.range().start)
+                || minimum::in_constant(body.root, n.range().start)
         })
     {
         return;

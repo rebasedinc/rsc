@@ -8,7 +8,7 @@ const BOOLEAN: &str = "clippy::match_bool";
 /// The operators that bind less tight than `==`, or as tight.
 const COMPARISONS: [&str; 8] = ["==", "!=", "<", "<=", ">", ">=", "&&", "||"];
 
-pub(super) fn check<'a>(body: &Body<'_, 'a>, m: &Match<'a>, on: On<'_>, out: &mut Output) {
+pub(super) fn check<'a>(body: &Body<'a>, m: &Match<'a>, out: &mut Output) {
     let [one, two] = m.arms.as_slice() else { return };
     let (Some(pattern), Some(last)) = (one.pattern, two.pattern) else {
         return;
@@ -20,7 +20,9 @@ pub(super) fn check<'a>(body: &Body<'_, 'a>, m: &Match<'a>, on: On<'_>, out: &mu
     }
     let (inner, borrows) = behind(pattern);
     let test = boolean(src(inner));
-    if own.as_ref().map_or_else(|| test.is_some(), |ty| *ty.peeled() == flag) && on(BOOLEAN, m.scrutinee) {
+    if own.as_ref().map_or_else(|| test.is_some(), |ty| *ty.peeled() == flag)
+        && body.on(BOOLEAN, m.scrutinee.range().start)
+    {
         return;
     }
     if one.guard.is_some()
@@ -116,7 +118,7 @@ pub(super) fn check<'a>(body: &Body<'_, 'a>, m: &Match<'a>, on: On<'_>, out: &mu
 }
 
 /// `match_bool` on a `match` without a binding.
-fn logic<'a>(body: &Body<'_, 'a>, m: &Match<'a>, [one, two]: [&Arm<'a>; 2], out: &mut Output) {
+fn logic<'a>(body: &Body<'a>, m: &Match<'a>, [one, two]: [&Arm<'a>; 2], out: &mut Output) {
     let hit = out.add(BOOLEAN, "`match` on a boolean expression", body.span(m.node));
     let Some(yes) = one.pattern.and_then(|p| boolean(src(held(p)))) else {
         return;
@@ -184,7 +186,7 @@ fn literal(pattern: Node<'_>) -> Option<Literal> {
 
 /// Whether `==` can replace a pattern: a literal, or a path of a type that derives `PartialEq`. The type can be the type
 /// of the value or the type of the path. `None` when it is unknown.
-fn compared<'a>(body: &Body<'_, 'a>, own: Option<&Ty>, pattern: Node<'a>) -> Option<bool> {
+fn compared<'a>(body: &Body<'a>, own: Option<&Ty>, pattern: Node<'a>) -> Option<bool> {
     let path = match shape(pattern) {
         Shape::Literal(p) => return Some(literal(p) != Some(Literal::Float)),
         Shape::Path(path) => path,
@@ -213,7 +215,7 @@ impl Cover {
     }
 
     /// Add a pattern. The answer tells whether the patterns cover each value.
-    fn add<'a>(&mut self, body: &Body<'_, 'a>, pattern: Node<'a>) -> bool {
+    fn add<'a>(&mut self, body: &Body<'a>, pattern: Node<'a>) -> bool {
         match shape(pattern) {
             Shape::Name(_, _, Some(inner)) | Shape::Reference(inner) => return self.add(body, inner),
             Shape::Or(parts) => return parts.into_iter().any(|p| self.add(body, p)),
@@ -236,7 +238,7 @@ impl Cover {
     }
 
     /// A field without a pattern binds its name.
-    fn product<'a>(&mut self, body: &Body<'_, 'a>, mut parts: impl Iterator<Item = Option<Node<'a>>>) -> bool {
+    fn product<'a>(&mut self, body: &Body<'a>, mut parts: impl Iterator<Item = Option<Node<'a>>>) -> bool {
         let all = parts.all(|p| p.is_none_or(|p| Self::Open.add(body, p)));
         if all {
             *self = Self::All;
@@ -244,7 +246,7 @@ impl Cover {
         all
     }
 
-    fn constructor<'a>(&mut self, body: &Body<'_, 'a>, path: Node<'a>, parts: Vec<Option<Node<'a>>>) -> bool {
+    fn constructor<'a>(&mut self, body: &Body<'a>, path: Node<'a>, parts: Vec<Option<Node<'a>>>) -> bool {
         let single = match parts[..] {
             [Some(p)] if src(p) != ".." => Some(p),
             _ => None,
@@ -285,7 +287,7 @@ impl Cover {
 }
 
 /// Whether a path names a constant of a primitive type or a struct without fields.
-fn primitive<'a>(body: &Body<'_, 'a>, path: Node<'a>) -> bool {
+fn primitive<'a>(body: &Body<'a>, path: Node<'a>) -> bool {
     match body.typed.ty(path) {
         Some(Ty::Std(name, _)) => {
             rsc_analysis::INTEGERS.contains(&name) || matches!(name, "bool" | "char" | "str" | "f32" | "f64")

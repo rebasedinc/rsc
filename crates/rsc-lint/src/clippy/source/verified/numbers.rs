@@ -1,97 +1,63 @@
 use super::*;
 use rsc_analysis::{INTEGERS, Ty};
 
-type Branches<'a> = (Node<'a>, Node<'a>, Option<Node<'a>>);
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        &["clippy::approx_constant", "clippy::excessive_precision"],
+        Check::Node(&[Form::Literal], literal),
+    ),
+    Row(
+        &[
+            "clippy::implicit_saturating_add",
+            "clippy::implicit_saturating_sub",
+            "clippy::inverted_saturating_sub",
+            "clippy::manual_abs_diff",
+        ],
+        Check::Body(&[Form::If], conditional),
+    ),
+    Row(
+        &["clippy::manual_clamp", "clippy::min_max"],
+        Check::Node(&[Form::Method], clamped),
+    ),
+    Row(
+        &[
+            "clippy::manual_bit_width",
+            "clippy::manual_bits",
+            "clippy::manual_is_power_of_two",
+            "clippy::manual_rotate",
+            "clippy::neg_multiply",
+            "clippy::suspicious_xor_used_as_pow",
+            "clippy::zero_divided_by_zero",
+        ],
+        Check::Node(&[Form::Binary], arithmetic),
+    ),
+    Row(
+        &["clippy::unnecessary_cast"],
+        Check::Node(&[Form::Binary], literal_cast),
+    ),
+    Row(&["clippy::unnecessary_cast"], Check::Body(&[Form::Binary], recast)),
+    Row(
+        &["clippy::manual_is_finite", "clippy::manual_is_infinite"],
+        Check::Body(&[Form::Binary], infinities),
+    ),
+    Row(&["clippy::manual_rem_euclid"], Check::Body(&[Form::Binary], remainder)),
+    Row(
+        &["clippy::manual_range_contains"],
+        Check::Node(&[Form::Binary], |cx, n, out| {
+            let Some([a, o, b]) = binary(n).filter(|[_, o, _]| matches!(src(*o), "&&" | "||" | "&" | "|")) else {
+                return;
+            };
+            let mut found = Output::default();
+            contains(cx.span(n), a, src(o), b, &mut found);
+            // `contains` is not a const function.
+            if !found.0.is_empty() && !cx.parents(n).any(const_context) {
+                out.0.append(&mut found.0);
+            }
+        }),
+    ),
+];
 
-pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
-    for item in items(root) {
-        // Each `if` that follows `else`.
-        let mut chained = Vec::new();
-        // The innermost function that holds the node.
-        let mut functions: Vec<Node<'_>> = Vec::new();
-        // Preorder visits a const context and a parenthesized group before the nodes in them.
-        let mut consts = Vec::new();
-        let mut group: Option<(Span, Span)> = None;
-        for n in item.descendants() {
-            while functions.last().is_some_and(|f| f.range().end <= n.range().start) {
-                functions.pop();
-            }
-            if function(n) {
-                functions.push(n);
-            }
-            if n.kind() == N::Aggregate
-                && src(n).starts_with('(')
-                && let Some(content) = one(n)
-            {
-                let here = n.range();
-                let outer = group
-                    .filter(|(_, inner)| *inner == here)
-                    .map_or(here, |(outer, _)| outer);
-                group = Some((outer, content.range()));
-            }
-            if const_context(n) {
-                consts.push(n.range());
-            }
-            let here = n.range();
-            let span = group
-                .clone()
-                .filter(|(_, inner)| *inner == here)
-                .map_or(here, |(outer, _)| outer);
-            match n.kind() {
-                N::Literal => literal(n, out),
-                N::Expression => {
-                    if let Some(parts) = branches(n) {
-                        let nested = chained.contains(&n.range().start);
-                        chained.extend(parts.2.map(|next| next.range().start));
-                        if let Some(f) = functions.last() {
-                            conditional(span, parts, nested, (*f, exports), out);
-                        }
-                    }
-                }
-                N::Postfix => {
-                    if let Some(bound) = method(n, "min")
-                        && let Some(v) = method(bound, "max")
-                        && let (Some(lo), Some(hi)) = (arg(bound).and_then(integer), arg(n).and_then(integer))
-                    {
-                        if lo >= hi {
-                            out.add(
-                                "clippy::min_max",
-                                "this `min`/`max` combination leads to constant result",
-                                n.range(),
-                            );
-                        } else {
-                            out.add(
-                                "clippy::manual_clamp",
-                                "clamp-like pattern without using clamp function",
-                                n.range(),
-                            )
-                            .replace(REVIEW, format!("{}.clamp({lo}, {hi})", src(v)));
-                        }
-                    }
-                }
-                N::Binary => {
-                    arithmetic(functions.last().copied().unwrap_or(item), n, out);
-                    literal_cast(n, span.clone(), out);
-                    if let Some(f) = functions.last() {
-                        infinities(*f, n, span.clone(), exports, out);
-                        remainder(*f, n, span.clone(), exports, out);
-                        recast(*f, n, span.clone(), exports, out);
-                    }
-                    // `contains` is not a const function.
-                    if !consts.iter().any(|r| r.contains(&n.range().start))
-                        && let Some([a, o, b]) = binary(n)
-                        && matches!(src(o), "&&" | "||" | "&" | "|")
-                    {
-                        contains(span, a, src(o), b, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-fn literal(n: Node<'_>, out: &mut Output) {
+fn literal<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let s = src(n);
     if let Some(value) = s.strip_suffix("f64")
         && value.len() >= 5
@@ -125,17 +91,34 @@ fn literal(n: Node<'_>, out: &mut Output) {
     }
 }
 
+fn clamped<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let Some(bound) = method(n, "min") else { return };
+    let Some(v) = method(bound, "max") else { return };
+    let (Some(lo), Some(hi)) = (arg(bound).and_then(integer), arg(n).and_then(integer)) else {
+        return;
+    };
+    if lo >= hi {
+        out.add(
+            "clippy::min_max",
+            "this `min`/`max` combination leads to constant result",
+            n.range(),
+        );
+    } else {
+        out.add(
+            "clippy::manual_clamp",
+            "clamp-like pattern without using clamp function",
+            n.range(),
+        )
+        .replace(REVIEW, format!("{}.clamp({lo}, {hi})", src(v)));
+    }
+}
+
 // An `if` that compares two numbers.
-fn conditional(
-    span: Span,
-    (test, yes, no): Branches<'_>,
-    nested: bool,
-    (f, exports): (Node<'_>, Exports<'_>),
-    out: &mut Output,
-) {
+fn conditional<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let Some((test, yes, no)) = branches(n) else { return };
     let Some([x, cmp, y]) = binary(bare(test)) else { return };
     let Some(no) = no else {
-        return step(span, [x, cmp, y], yes, nested, (f, exports), out);
+        return step(body, n, [x, cmp, y], yes, out);
     };
     let (big, little) = match src(cmp) {
         ">" | ">=" => (x, y),
@@ -147,16 +130,13 @@ fn conditional(
         op(v, "-").is_some_and(|(l, r)| equal::value(l, a) && equal::value(r, b))
     };
     // Both operands have one type, so a literal has the type of the other one.
-    let shared = || {
-        let typed = exports.typed(f)?;
-        typed.ty(x).or_else(|| typed.ty(y))
-    };
+    let shared = || body.typed.ty(x).or_else(|| body.typed.ty(y));
     let (up, down, to) = match (op(yes, "as"), op(no, "as")) {
         (Some((a, t)), Some((b, u))) if src(t) == src(u) => (unblocked(a), unblocked(b), Some(src(t))),
         _ => (yes, no, None),
     };
     if minus(up, big, little) && minus(down, little, big) {
-        difference([big, little], shared(), to, span, out);
+        difference([big, little], shared(), to, body.span(n), out);
         return;
     }
     // The branch without the subtraction gives 0.
@@ -179,7 +159,6 @@ fn conditional(
             "inverted arithmetic check before subtraction",
             cmp.range(),
         )
-        .also(rest.range())
         .edit(rest.range(), REVIEW, subtraction(big, little));
         return;
     }
@@ -189,8 +168,13 @@ fn conditional(
         receiver(big)
     };
     let text = format!("{from}.saturating_sub({})", written(little));
-    out.add("clippy::implicit_saturating_sub", "manual arithmetic check found", span)
-        .replace(MACHINE, if nested { format!("{{ {text} }}") } else { text });
+    let chained = body.chained(n).is_some();
+    out.add(
+        "clippy::implicit_saturating_sub",
+        "manual arithmetic check found",
+        body.span(n),
+    )
+    .replace(MACHINE, if chained { format!("{{ {text} }}") } else { text });
 }
 
 fn unsigned(ty: &str) -> bool {
@@ -254,14 +238,7 @@ fn difference([a, b]: [Node<'_>; 2], ty: Option<Ty>, to: Option<&str>, span: Spa
 }
 
 // `if x > 0 { x -= 1; }` and `if x < u8::MAX { x += 1; }`.
-fn step(
-    span: Span,
-    [x, cmp, y]: [Node<'_>; 3],
-    yes: Node<'_>,
-    nested: bool,
-    (f, exports): (Node<'_>, Exports<'_>),
-    out: &mut Output,
-) {
+fn step<'a>(body: &Body<'a>, n: Node<'a>, [x, cmp, y]: [Node<'a>; 3], yes: Node<'a>, out: &mut Output) {
     let Some(statement) = one(yes) else { return };
     let Some([target, by, amount]) = one(statement).and_then(binary) else {
         return;
@@ -287,7 +264,7 @@ fn step(
             .and_then(|t| t.strip_suffix("::"))
             .is_some_and(|t| INTEGERS.contains(&t))
     };
-    let ty = || match exports.typed(f).and_then(|t| t.ty(target)) {
+    let ty = || match body.typed.ty(target) {
         Some(Ty::Std(t, _)) if INTEGERS.contains(&t) => Some(t),
         _ => None,
     };
@@ -314,12 +291,13 @@ fn step(
     };
     let text = format!("{text} = {text}.{call}(1);");
     // The body of an `else` keeps its braces.
-    out.add(rule, message, span)
-        .replace(MACHINE, if nested { format!("{{{text} }}") } else { text });
+    let chained = body.chained(n).is_some();
+    out.add(rule, message, body.span(n))
+        .replace(MACHINE, if chained { format!("{{{text} }}") } else { text });
 }
 
 // `(x % c + c) % c`, where `x` is a parameter or a local that states its type.
-fn remainder(f: Node<'_>, n: Node<'_>, span: Span, exports: Exports<'_>, out: &mut Output) {
+fn remainder<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let number = |v: Node<'_>| value(v).filter(|v| *v > 0);
     let Some((sum, by)) = op(n, "%") else { return };
     let (Some(by), Some((l, r))) = (number(by), op(sum, "+")) else {
@@ -331,36 +309,36 @@ fn remainder(f: Node<'_>, n: Node<'_>, span: Span, exports: Exports<'_>, out: &m
     if number(other) != Some(by) || number(last) != Some(by) || !identifier(bare(x)) {
         return;
     }
-    let Some(typed) = exports.typed(f) else { return };
-    let locals = typed.locals();
+    let locals = body.typed.locals();
     let Some(local) = locals.at(bare(x).range().start).and_then(|i| locals.get(i)) else {
         return;
     };
+    // Each parameter of the function and of the closures in it.
     let parameter = || {
-        params_of(f).any(|p| {
+        nodes(body.function, N::Parameter).any(|p| {
             child(p, N::Pattern).is_some_and(
                 |p| matches!(bound(p).as_slice(), [(name, at)] if *name == local.name && at.range() == p.range()),
             )
         })
     };
-    if local.ty.clone().is_some_and(|t| slice(f, t) != "_") || parameter() {
-        out.add("clippy::manual_rem_euclid", "manual `rem_euclid` implementation", span)
-            .replace(MACHINE, format!("{}.rem_euclid({by})", src(x)));
+    if local.ty.clone().is_some_and(|t| slice(n, t) != "_") || parameter() {
+        out.add(
+            "clippy::manual_rem_euclid",
+            "manual `rem_euclid` implementation",
+            body.span(n),
+        )
+        .replace(MACHINE, format!("{}.rem_euclid({by})", src(x)));
     }
 }
 
-// Each parameter of a function and of the closures in it.
-fn params_of(f: Node<'_>) -> impl Iterator<Item = Node<'_>> {
-    nodes(f, N::Parameter)
-}
-
-fn arithmetic(item: Node<'_>, n: Node<'_>, out: &mut Output) {
+fn arithmetic<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let Some([a, s, b]) = binary(n) else { return };
+    let ty = |key| cx.inner.and_then(|f| ty(f, key));
     let (x, y) = (src(a), src(b));
     match src(s) {
         "-" if x.ends_with("::BITS") => {
             if let Some(v) = method(b, "leading_zeros")
-                && ty(item, src(v)) == x.strip_suffix("::BITS")
+                && ty(src(v)) == x.strip_suffix("::BITS")
             {
                 out.add(
                     "clippy::manual_bit_width",
@@ -372,10 +350,7 @@ fn arithmetic(item: Node<'_>, n: Node<'_>, out: &mut Output) {
         }
         "*" if y == "8" => {
             if let Some(t) = x.strip_prefix("size_of::<").and_then(|v| v.strip_suffix(">()"))
-                && matches!(
-                    t,
-                    "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
-                )
+                && integer_type(t)
             {
                 out.add(
                     "clippy::manual_bits",
@@ -399,7 +374,7 @@ fn arithmetic(item: Node<'_>, n: Node<'_>, out: &mut Output) {
             if let (Some((v, l)), Some((w, r))) = (op(a, "<<"), op(b, ">>"))
                 && v.text() == w.text()
                 && let (Some(left), Some(right)) = (integer(l), integer(r))
-                && let Some(width) = ty(item, src(v))
+                && let Some(width) = ty(src(v))
                     .and_then(|t| t.strip_prefix('u'))
                     .and_then(|t| t.parse::<u64>().ok())
                 && left > 0
@@ -424,7 +399,7 @@ fn arithmetic(item: Node<'_>, n: Node<'_>, out: &mut Output) {
         // The pinned rule needs a primitive number. Another type can define `Mul` in its own way (fraction).
         "*" if y == "-1"
             && a.kind() == N::Path
-            && ty(item, x).is_some_and(|t| integer_type(t) || matches!(t, "f32" | "f64")) =>
+            && ty(x).is_some_and(|t| integer_type(t) || matches!(t, "f32" | "f64")) =>
         {
             out.add(
                 "clippy::neg_multiply",
@@ -445,7 +420,7 @@ fn arithmetic(item: Node<'_>, n: Node<'_>, out: &mut Output) {
 }
 
 // One local that is compared with both infinities. The constants can stand on each side.
-fn infinities(f: Node<'_>, n: Node<'_>, span: Span, exports: Exports<'_>, out: &mut Output) {
+fn infinities<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let Some([a, o, b]) = binary(n) else { return };
     let (Some([v, l, lo]), Some([w, r, hi])) = (binary(unwrapped(a)), binary(unwrapped(b))) else {
         return;
@@ -466,10 +441,9 @@ fn infinities(f: Node<'_>, n: Node<'_>, span: Span, exports: Exports<'_>, out: &
     if first == second {
         return;
     }
-    let Some(typed) = exports.typed(f) else { return };
     let local = |e| {
         identifier(unwrapped(e))
-            .then(|| typed.locals().at(unwrapped(e).range().start))
+            .then(|| body.typed.locals().at(unwrapped(e).range().start))
             .flatten()
     };
     if local(x).is_none() || local(x) != local(y) {
@@ -480,7 +454,7 @@ fn infinities(f: Node<'_>, n: Node<'_>, span: Span, exports: Exports<'_>, out: &
         out.add(
             "clippy::manual_is_infinite",
             "manually checking if a float is infinite",
-            span,
+            body.span(n),
         )
         .replace(MACHINE, format!("{x}.is_infinite()"));
     } else {
@@ -488,7 +462,7 @@ fn infinities(f: Node<'_>, n: Node<'_>, span: Span, exports: Exports<'_>, out: &
         out.add(
             "clippy::manual_is_finite",
             "manually checking if a float is finite",
-            span,
+            body.span(n),
         )
         .replace(REVIEW, format!("!{x}.is_infinite()"));
     }
@@ -618,12 +592,7 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
         Some("0b") => (s.get(2..)?, 2),
         _ => (s.as_str(), 10),
     };
-    let int = [
-        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
-    ]
-    .iter()
-    .find_map(|t| digits.strip_suffix(t))
-    .unwrap_or(digits);
+    let int = INTEGERS.iter().find_map(|t| digits.strip_suffix(t)).unwrap_or(digits);
     if let Ok(v) = u128::from_str_radix(int, radix) {
         // Only the order of the two bounds matters.
         return Some((v as f64, false));
@@ -639,7 +608,7 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
 }
 
 // The pinned `unnecessary_cast` to the type of the value.
-fn recast(f: Node<'_>, n: Node<'_>, span: Span, exports: Exports<'_>, out: &mut Output) {
+fn recast<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let Some([a, o, b]) = binary(n) else { return };
     // The literal form of `unnecessary_cast` owns a numeric literal, also a negated one. A byte literal is not one.
     let numeric = |x: Node<'_>| {
@@ -655,25 +624,13 @@ fn recast(f: Node<'_>, n: Node<'_>, span: Span, exports: Exports<'_>, out: &mut 
     if src(o) != "as" || !INTEGERS.contains(&to) && !matches!(to, "f32" | "f64" | "char" | "bool") || numeric(a) {
         return;
     }
-    let Some(typed) = exports
-        .typed(f)
-        .filter(|t| matches!(t.ty(a), Some(Ty::Std(own, _)) if own == to))
-    else {
+    if body.standard(a) != Some(to) {
         return;
-    };
-    // The parent in the compiler's tree, which has no parentheses.
-    let parent = ancestors(f, n)
-        .into_iter()
-        .rev()
-        .find(|x| !(x.kind() == N::Aggregate && src(*x).starts_with('(') && one(*x).is_some()));
+    }
+    let parent = body.around(n).next();
     // Removing a cast that holds an unsuffixed literal can change the inference of a method receiver.
-    let unsuffixed = nodes(a, N::Literal).any(|l| {
-        let text = src(l);
-        text.starts_with(|c: char| c.is_ascii_digit())
-            && !INTEGERS.iter().chain(&["f32", "f64"]).any(|t| text.ends_with(t))
-    });
     let above = parent.map(|p| p.kind());
-    if unsuffixed && above == Some(N::Postfix) || typed.aliased(a) {
+    if above == Some(N::Postfix) && nodes(a, N::Literal).any(unsuffixed) || body.typed.aliased(a) {
         return;
     }
     let inner = bare(a);
@@ -690,7 +647,7 @@ fn recast(f: Node<'_>, n: Node<'_>, span: Span, exports: Exports<'_>, out: &mut 
     out.add(
         "clippy::unnecessary_cast",
         format!("casting to the same type is unnecessary (`{to}` -> `{to}`)"),
-        span,
+        body.span(n),
     )
     .replace(MACHINE, edit);
 }
@@ -705,10 +662,7 @@ fn value(n: Node<'_>) -> Option<i128> {
         return None;
     }
     let text = src(n).replace('_', "");
-    let text = rsc_analysis::INTEGERS
-        .iter()
-        .find_map(|s| text.strip_suffix(s))
-        .unwrap_or(&text);
+    let text = INTEGERS.iter().find_map(|s| text.strip_suffix(s)).unwrap_or(&text);
     let (digits, radix) = match text.get(..2) {
         Some("0x") => (text.get(2..)?, 16),
         Some("0o") => (text.get(2..)?, 8),
@@ -721,7 +675,7 @@ fn value(n: Node<'_>) -> Option<i128> {
 // The pinned `unnecessary_cast` for a literal, which needs no type: an unsuffixed integer or float literal cast to a
 // primitive of its kind, a decimal integer that the float holds exactly, and an integer suffixed with the target.
 // A negative integer cast to a float and a suffixed float stay silent: the pinned edit drops the sign or fraction.
-fn literal_cast(n: Node<'_>, span: Span, out: &mut Output) {
+fn literal_cast<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let Some([v, o, t]) = binary(n) else { return };
     let to = src(t);
     let float_to = matches!(to, "f32" | "f64");
@@ -736,11 +690,10 @@ fn literal_cast(n: Node<'_>, span: Span, out: &mut Output) {
     };
     let text = src(lit);
     let decimal = !matches!(text.get(..2), Some("0x" | "0o" | "0b"));
-    let suffix = [
-        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64",
-    ]
-    .into_iter()
-    .find(|s| text.ends_with(s) && (decimal || !s.starts_with('f')));
+    let suffix = INTEGERS
+        .into_iter()
+        .chain(["f32", "f64"])
+        .find(|s| text.ends_with(s) && (decimal || !s.starts_with('f')));
     if !text.starts_with(|c: char| c.is_ascii_digit()) {
         return;
     }
@@ -770,6 +723,7 @@ fn literal_cast(n: Node<'_>, span: Span, out: &mut Output) {
         return;
     };
     // A method call on a negated literal keeps its parentheses. The span holds the parentheses of the cast.
+    let span = cx.span(n);
     let method = slice(n, span.end..n.source().len())
         .trim_start()
         .strip_prefix('.')

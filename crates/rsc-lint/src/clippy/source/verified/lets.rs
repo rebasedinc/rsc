@@ -8,30 +8,28 @@ const LATE: &str = "clippy::needless_late_init";
 /// The most `let` values that one answer follows.
 const STEPS: usize = 16;
 
-/// Check the blocks of one function. `grouped` is the setting `check-grouped-late-init`.
-pub(super) fn check(f: Node<'_>, typed: &Typed<'_>, grouped: bool, out: &mut Output) {
-    let Some(body) = child(f, N::Block) else { return };
-    if typed.locals().partial() {
-        return;
-    }
-    let lets = Lets { f, typed };
-    for block in body
-        .descendants_pruned(|k| k == N::Item)
-        .filter(|n| n.kind() == N::Block)
-    {
-        let statements: Vec<_> = block.child_nodes().filter(|s| s.kind() == N::Statement).collect();
-        let mut groups: Vec<Group<'_>> = Vec::new();
-        for (i, s) in statements.iter().enumerate().filter(|(_, s)| word(**s, "let")) {
-            if word(*s, "=") {
-                lets.redundant(*s, out);
-            } else if let Some(rest) = statements.get(i + 1..) {
-                lets.late(*s, rest, &mut groups, out);
-            }
+pub(super) const ROWS: &[Row] = &[Row(
+    &[LATE, "clippy::redundant_locals"],
+    Check::Body(&[Form::Block], check),
+)];
+
+fn check<'a>(body: &Body<'a>, block: Node<'a>, out: &mut Output) {
+    let lets = Lets {
+        f: body.function,
+        typed: body.typed,
+    };
+    let statements: Vec<_> = block.child_nodes().filter(|s| s.kind() == N::Statement).collect();
+    let mut groups: Vec<Group<'_>> = Vec::new();
+    for (i, s) in statements.iter().enumerate().filter(|(_, s)| word(**s, "let")) {
+        if word(*s, "=") {
+            lets.redundant(*s, out);
+        } else if let Some(rest) = statements.get(i + 1..) {
+            lets.late(*s, rest, &mut groups, out);
         }
-        if grouped {
-            for group in &groups {
-                together(group, out);
-            }
+    }
+    if body.config.boolean("check-grouped-late-init") == Some(true) {
+        for group in &groups {
+            together(group, out);
         }
     }
 }
@@ -102,17 +100,11 @@ impl<'x> Lets<'x, '_> {
         {
             return;
         }
-        let prior = nodes(self.f, N::Pattern)
-            .filter(|p| p.range().start <= local.name.start && local.name.end <= p.range().end)
-            .last()
-            .filter(|p| bound(*p).len() == 1)
-            .map_or_else(|| local.name.clone(), |p| p.range());
         out.add(
             "clippy::redundant_locals",
             format!("redundant redefinition of a binding `{name}`"),
             declared(s),
-        )
-        .also(prior);
+        );
     }
 
     // Whether the time of the drop of a value cannot matter. A literal has no type here.
@@ -200,7 +192,6 @@ impl<'x> Lets<'x, '_> {
             let (span, text) = (a.span.clone(), format!("{head} = {}", src(a.value)));
             if self.moves(local, &[vec![a]], between) {
                 out.add(LATE, "unneeded late initialization", declared(s))
-                    .also(span.clone())
                     .parts(MACHINE, vec![(declared(s), String::new()), (span, text)]);
             }
             return;

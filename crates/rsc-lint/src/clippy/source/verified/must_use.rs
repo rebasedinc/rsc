@@ -165,7 +165,7 @@ struct Mark {
 }
 
 // The attribute that the configuration keeps.
-fn mark(item: Node<'_>, exports: Exports<'_>) -> Option<Mark> {
+fn mark(item: Node<'_>, cx: &Cx<'_>) -> Option<Mark> {
     let mut attributes = item.child_nodes().filter(|a| a.kind() == N::Attribute);
     attributes.find_map(|a| {
         let alone = match src(child(a, N::Path)?) {
@@ -190,31 +190,31 @@ fn mark(item: Node<'_>, exports: Exports<'_>) -> Option<Mark> {
         } else {
             parts[at].0.start..last.0.end
         };
-        exports.active(a).then_some(Mark { range, reason, alone })
+        cx.active(a).then_some(Mark { range, reason, alone })
     })
 }
 
 /// The rule that asks for a reason in the attribute.
 pub(super) const REASON: &str = "clippy::must_use_without_reason";
+const CANDIDATE: &str = "clippy::must_use_candidate";
 
-/// The findings of one function. `holder` is the item whose body holds the function, `reason` tells that
-/// `must_use_without_reason` is on, and `candidate` that `must_use_candidate` is.
-pub(super) fn check<'a>(
-    f: Node<'a>,
-    holder: Option<Node<'a>>,
-    exports: Exports<'a>,
-    [reason, candidate]: [bool; 2],
-    out: &mut Output,
-) {
-    let holder = holder.filter(|h| !word(*h, "mod"));
+pub(super) const ROWS: &[Row] = &[Row(
+    &["clippy::double_must_use", CANDIDATE, "clippy::must_use_unit", REASON],
+    Check::Node(&[super::Form::Fn], check),
+)];
+
+fn check<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    // The item whose body holds the function.
+    let holder = cx.parents(f).next();
+    let holder = holder.filter(|h| h.kind() == N::Item && !word(*h, "mod"));
     let method = holder.is_some_and(|h| word(h, "impl") || word(h, "trait"));
     // Another language defines the functions of an `extern` block.
     if holder.is_some() && !method {
         return;
     }
-    let mark = mark(f, exports);
+    let mark = mark(f, cx);
     // The compiler warns about each unused future.
-    if mark.is_none() && !(candidate && exports.public(f) && !word(f, "async")) {
+    if mark.is_none() && !(cx.public(f) && !word(f, "async") && cx.on(CANDIDATE, f.range().start)) {
         return;
     }
     let output = child(f, N::Type);
@@ -224,26 +224,26 @@ pub(super) fn check<'a>(
             Some(Some(Form::Tuple(all))) => all.is_empty(),
             _ => false,
         };
-    let mut reader = Reader::new(f, holder, exports);
+    let mut reader = Reader::new(f, holder, cx);
     let start = declared(f).start;
     let Some(mark) = mark else {
         if !nothing
             && output.and_then(|t| reader.used(t, 0)) == Some(false)
             && !params(f).any(|p| reader.passes(p) != Some(false))
-            && pure(f, holder, exports)
+            && pure(f, holder, cx)
         {
             let Some(id) = ident(f) else { return };
             let kind = if method { "method" } else { "function" };
             let line = slice(f, 0..start).rsplit('\n').next().unwrap_or_default();
             let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
             // An attribute without a reason is a finding of the other rule.
-            let (mode, text) = if exports.on(REASON, start).unwrap_or(reason) {
+            let (mode, text) = if cx.on(REASON, start) {
                 (PLACEHOLDERS, "#[must_use = \"<REASON>\"]")
             } else {
                 (MACHINE, "#[must_use]")
             };
             out.add(
-                "clippy::must_use_candidate",
+                CANDIDATE,
                 format!("this {kind} could have a `#[must_use]` attribute"),
                 id,
             )
@@ -284,7 +284,7 @@ pub(super) fn check<'a>(
 }
 
 // Whether a caller has a use for the attribute: no foreign code calls the function, and nothing outside it changes.
-fn pure(f: Node<'_>, holder: Option<Node<'_>>, exports: Exports<'_>) -> bool {
+fn pure(f: Node<'_>, holder: Option<Node<'_>>, cx: &Cx<'_>) -> bool {
     let Some(body) = child(f, N::Block) else { return false };
     // A trait fixes the attributes of its functions.
     if holder.is_some_and(|h| word(h, "impl") && word(h, "for")) {
@@ -295,14 +295,14 @@ fn pure(f: Node<'_>, holder: Option<Node<'_>>, exports: Exports<'_>) -> bool {
     if attributes.any(|a| called.iter().any(|name| token(a, name).is_some())) {
         return false;
     }
-    let entry = exports.file == 0 && name(f) == Some("main") && holder.is_none();
-    !entry && !outside(f, body, exports)
+    let entry = cx.file == 0 && name(f) == Some("main") && holder.is_none();
+    !entry && !outside(f, body, cx)
 }
 
 // Whether the body can change a value that is not a local: it assigns to a static, borrows one as mutable, or passes
 // one that can change to a call. A function counts as such an argument. The pinned rule does not read closures.
-fn outside(f: Node<'_>, body: Node<'_>, exports: Exports<'_>) -> bool {
-    let typed = exports.typed(f);
+fn outside(f: Node<'_>, body: Node<'_>, cx: &Cx<'_>) -> bool {
+    let typed = cx.typed(f);
     let own = |path: Node<'_>| {
         let start = path.range().start;
         typed.is_some_and(|t| t.locals().at(start).is_some())
@@ -406,7 +406,7 @@ impl<'a> Form<'a> {
 /// The names that a written type can use.
 #[derive(Clone, Copy)]
 struct Scope<'a> {
-    exports: Exports<'a>,
+    cx: Cx<'a>,
     /// The item whose scope binds the names, with its generic parameters.
     item: Node<'a>,
     /// The implementation or the trait around a function.
@@ -437,9 +437,9 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(f: Node<'a>, holder: Option<Node<'a>>, exports: Exports<'a>) -> Self {
+    fn new(f: Node<'a>, holder: Option<Node<'a>>, cx: &Cx<'a>) -> Self {
         let scope = Scope {
-            exports,
+            cx: *cx,
             item: f,
             holder,
             by: None,
@@ -455,12 +455,7 @@ impl<'a> Reader<'a> {
 
     fn target(&mut self, path: Node<'a>, at: usize) -> Option<Target<'a>> {
         let scope = *self.scopes.get(at)?;
-        let Scope {
-            exports,
-            item,
-            holder,
-            by,
-        } = scope;
+        let Scope { cx, item, holder, by } = scope;
         let names = defaults::words(path);
         // A path such as `<T as Trait>::Name` has no plain name.
         let (&head, rest) = names.split_first().filter(|_| !word(path, "<"))?;
@@ -485,15 +480,11 @@ impl<'a> Reader<'a> {
                 _ => None,
             };
         }
-        match exports
-            .krate
-            .facts
-            .named(exports.file, item.range().start, &names, false)?
-        {
+        match cx.krate.facts.named(cx.file, item.range().start, &names, false)? {
             Named::Local(file, start) => {
-                let item = exports.definition(file, start)?;
+                let item = cx.definition(file, start)?;
                 let scope = Scope {
-                    exports: Exports { file, ..exports },
+                    cx: Cx { file, ..cx },
                     item,
                     holder: None,
                     by: Some((path, at)),
@@ -582,13 +573,13 @@ impl<'a> Reader<'a> {
 
     // Whether an item of the crate has the attribute. An attribute that the host cannot decide gives no answer.
     fn marked(&self, own: usize) -> Option<bool> {
-        let Scope { exports, item, .. } = *self.scopes.get(own)?;
+        let Scope { cx, item, .. } = *self.scopes.get(own)?;
         let undecided = |a: Node<'_>| {
             a.kind() == N::Attribute
                 && token(a, "must_use").is_some()
-                && exports.krate.facts.active(exports.file, &a.range()).is_none()
+                && cx.krate.facts.active(cx.file, &a.range()).is_none()
         };
-        if mark(item, exports).is_some() {
+        if mark(item, &cx).is_some() {
             return Some(true);
         }
         (!item.child_nodes().any(undecided)).then_some(false)
@@ -687,8 +678,8 @@ impl<'a> Reader<'a> {
 
     // The active fields or variants of a definition.
     fn parts(&self, n: Node<'a>, at: usize) -> Vec<Node<'a>> {
-        let exports = self.scopes.get(at).map(|s| s.exports);
-        fields(n).filter(|x| exports.is_some_and(|e| e.active(*x))).collect()
+        let cx = self.scopes.get(at).map(|s| s.cx);
+        fields(n).filter(|x| cx.is_some_and(|e| e.active(*x))).collect()
     }
 
     /// Whether a function can change a value of its caller through a parameter. A parameter `_` has no use.

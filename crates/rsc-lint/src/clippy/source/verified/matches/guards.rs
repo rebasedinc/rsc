@@ -10,7 +10,7 @@ struct Name<'a> {
 }
 
 impl<'a> Name<'a> {
-    fn of(body: &Body<'_, 'a>, arm: &Arm<'a>, n: Node<'a>) -> Option<Self> {
+    fn of(body: &Body<'a>, arm: &Arm<'a>, n: Node<'a>) -> Option<Self> {
         let (n, pattern) = (unwrapped(n), arm.pattern?);
         let locals = body.typed.locals();
         let index = locals.at(n.range().start).filter(|_| identifier(n))?;
@@ -39,7 +39,7 @@ impl<'a> Name<'a> {
     }
 
     /// The edit that puts the value in the place of the name.
-    fn replaced(&self, pattern: Node<'a>, text: String) -> (Span, String) {
+    fn replaced(&self, body: &Body<'a>, text: String) -> (Span, String) {
         let name = slice(self.part, self.at.clone());
         if self.part.kind() == N::PatternField {
             return if word(self.part, "ref") || word(self.part, "mut") {
@@ -50,7 +50,7 @@ impl<'a> Name<'a> {
         }
         (
             self.part.range(),
-            if self.opens(pattern, &text) {
+            if self.opens(body, &text) {
                 format!("({text})")
             } else {
                 text
@@ -59,13 +59,13 @@ impl<'a> Name<'a> {
     }
 
     // Whether a `&` stands before the name, and the text holds alternatives or a range.
-    fn opens(&self, pattern: Node<'a>, text: &str) -> bool {
-        let above = ancestors(pattern, self.part).last().copied();
+    fn opens(&self, body: &Body<'a>, text: &str) -> bool {
+        let above = body.parents(self.part).next();
         above.is_some_and(|p| matches!(shape(p), Shape::Reference(_))) && [" | ", ".."].iter().any(|o| text.contains(o))
     }
 }
 
-pub(super) fn check<'a>(body: &Body<'_, 'a>, m: &Match<'a>, out: &mut Output) {
+pub(super) fn check<'a>(body: &Body<'a>, m: &Match<'a>, out: &mut Output) {
     for arm in &m.arms {
         let (Some(pattern), Some(guard)) = (arm.pattern, arm.guard.and_then(one)) else {
             continue;
@@ -84,7 +84,7 @@ pub(super) fn check<'a>(body: &Body<'_, 'a>, m: &Match<'a>, out: &mut Output) {
             .parts(
                 REVIEW,
                 vec![
-                    name.replaced(pattern, text),
+                    name.replaced(body, text),
                     (pattern.range().end..guard.range().end, rest),
                 ],
             );
@@ -92,7 +92,7 @@ pub(super) fn check<'a>(body: &Body<'_, 'a>, m: &Match<'a>, out: &mut Output) {
 }
 
 /// The name that a guard compares, the pattern that takes its place, and the rest of the guard.
-fn redundant<'a>(body: &Body<'_, 'a>, arm: &Arm<'a>, test: Node<'a>) -> Option<(Name<'a>, String, Option<Node<'a>>)> {
+fn redundant<'a>(body: &Body<'a>, arm: &Arm<'a>, test: Node<'a>) -> Option<(Name<'a>, String, Option<Node<'a>>)> {
     let named = |n| Name::of(body, arm, n);
     if called(test) == Some("matches") {
         let mut parts = child(test, N::TokenTree)?.child_nodes();
@@ -151,7 +151,7 @@ fn redundant<'a>(body: &Body<'_, 'a>, arm: &Arm<'a>, test: Node<'a>) -> Option<(
 
 /// Whether a pattern can hold a value and matches what `==` finds equal: a literal, or a constructor of a type that derives
 /// `PartialEq` with such parts.
-fn literal<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> bool {
+fn literal<'a>(body: &Body<'a>, n: Node<'a>) -> bool {
     let n = unwrapped(n);
     let parts = |skip| n.child_nodes().skip(skip).all(|v| literal(body, v));
     let constructor = |path: Node<'a>| path.kind() == N::Path && body.typed.structural(path);

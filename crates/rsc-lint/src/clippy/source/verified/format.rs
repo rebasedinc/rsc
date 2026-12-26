@@ -88,7 +88,7 @@ struct Marks<'m, 'x> {
 }
 
 impl<'m, 'x> Marks<'m, 'x> {
-    fn new(root: Node<'_>, macros: &'m [&'m str], exports: Exports<'x>) -> Self {
+    fn new(root: Node<'_>, macros: &'m [&'m str], cx: &Cx<'x>) -> Self {
         // A glob and a `#[macro_use] extern crate` bind each macro under the path by its own name.
         let under = |prefix: &str| {
             macros
@@ -102,7 +102,7 @@ impl<'m, 'x> Marks<'m, 'x> {
                 })
                 .collect::<Vec<_>>()
         };
-        let mut bound: Vec<_> = exports.krate.macro_use.iter().copied().flat_map(under).collect();
+        let mut bound: Vec<_> = cx.krate.macro_use.iter().copied().flat_map(under).collect();
         for item in nodes(root, N::Item).filter(|i| word(*i, "use")) {
             for (path, _, name) in crate::check::imports::leaves(item, root.source()) {
                 let full = path
@@ -121,7 +121,7 @@ impl<'m, 'x> Marks<'m, 'x> {
         }
         Self {
             macros,
-            local: &exports.krate.marked,
+            local: &cx.krate.marked,
             bound,
         }
     }
@@ -248,7 +248,7 @@ fn arguments(
     borrow: Option<Node<'_>>,
     (minor, mixed): (u32, bool),
     marks: &Marks<'_, '_>,
-    exports: Exports<'_>,
+    cx: &Cx<'_>,
     out: &mut Output,
 ) {
     let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
@@ -295,7 +295,7 @@ fn arguments(
         list,
     };
     let mut borrowed = Vec::new();
-    let typed = holder(root, n.range().start).and_then(|f| exports.typed(f));
+    let typed = holder(root, n.range().start).and_then(|f| cx.typed(f));
     for p in &call.list {
         specs(&call, p, typed, out);
         if !matches!(&*p.format, "" | "?") {
@@ -451,8 +451,14 @@ fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Ou
     .parts(MACHINE, fixes);
 }
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool, macros: &[&str], exports: Exports<'_>) {
-    let marks = Marks::new(root, macros, exports);
+pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+
+fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
+    let root = cx.root;
+    let minor = cx.minor;
+    let mixed = cx.config.boolean("allow-mixed-uninlined-format-args").unwrap_or(true);
+    let macros = cx.krate.package.macros;
+    let marks = Marks::new(root, macros, cx);
     for f in items(root) {
         // Each shared borrow `&value` by the range of its value. HIR has no parentheses.
         let refs: Vec<_> = f
@@ -466,7 +472,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool, mac
             .collect();
         for n in f.descendants().filter(|n| n.kind() == N::Expression) {
             let borrow = refs.iter().find(|(r, _)| *r == n.range()).map(|(_, p)| *p);
-            arguments(root, n, borrow, (minor, mixed), &marks, exports, out);
+            arguments(root, n, borrow, (minor, mixed), &marks, cx, out);
             let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
                 continue;
             };

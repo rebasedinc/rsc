@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     /// The pinned `is_expr_identity_function`: `identity`, or a closure that gives back its parameter. The answer tells
     /// whether the function states its type. `input` is the type of the parameter.
     pub(super) fn identity(&self, f: Node<'a>, input: &Ty) -> Option<bool> {
@@ -103,7 +103,7 @@ impl<'a> Body<'_, 'a> {
 }
 
 /// The pinned `map_identity`, `flat_map_identity` and `filter_map_identity`.
-pub(super) fn adapter<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn adapter<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let own = body.typed.ty(call.receiver);
     let input = match &own {
         Some(Ty::Std("Option", args)) if call.name == "map" => args.first(),
@@ -146,7 +146,7 @@ pub(super) fn adapter<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out
 
 /// The pinned `map_or_identity`, `unnecessary_option_map_or_else` and `unnecessary_result_map_or_else`: a default value
 /// and a function that gives back the value.
-pub(super) fn default<'a>(body: &Body<'_, 'a>, call: &Call<'a>, [other, f]: [Node<'a>; 2], out: &mut Output) {
+pub(super) fn default<'a>(body: &Body<'a>, call: &Call<'a>, [other, f]: [Node<'a>; 2], out: &mut Output) {
     let ty = body.typed.ty(call.receiver);
     let Some(Ty::Std(owner @ ("Option" | "Result"), args)) = ty.as_ref().map(Ty::peeled) else {
         return;

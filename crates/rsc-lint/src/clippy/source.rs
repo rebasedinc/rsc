@@ -309,8 +309,8 @@ impl SourceChecks {
     }
 
     // The pinned `single_component_path_imports` skips each module below a `mod` item written `pub`.
-    fn exports(mut self, exports: verified::Exports<'_>) -> Self {
-        self.items.public = exports.public_module();
+    fn exports(mut self, public: bool) -> Self {
+        self.items.public = public;
         self
     }
 

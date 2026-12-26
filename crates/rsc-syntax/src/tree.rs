@@ -256,6 +256,23 @@ impl<'s> SyntaxTree<'s> {
         Some(self.part(self.offset(close), leaves, crate::parser::Grammar::Items))
     }
 
+    /// The parent of each node, by the positions of the nodes. The root has itself.
+    pub fn parents(&self) -> Vec<u32> {
+        let nodes = &self.tables.nodes;
+        let mut parents = Vec::with_capacity(nodes.len());
+        let mut at = 0;
+        for (id, node) in (0..).zip(nodes.iter()) {
+            while nodes[at as usize].edge <= id {
+                at = parents[at as usize];
+            }
+            parents.push(at);
+            if node.edge > id + 1 {
+                at = id;
+            }
+        }
+        parents
+    }
+
     /// Returns the diagnostics in source order, including required unstable features.
     pub fn diagnostics(&self) -> &[ParseDiagnostic] {
         &self.tables.errors
@@ -312,6 +329,25 @@ impl<'a> SyntaxNode<'a> {
     pub fn range(self) -> Range<usize> {
         let r = self.record();
         self.tree.offset(r.first)..self.tree.offset(r.end)
+    }
+
+    /// The position of the node in its tree, in source order, up to the position behind its last descendant.
+    #[inline]
+    pub fn positions(self) -> Range<u32> {
+        self.id..self.record().edge
+    }
+
+    /// The node around this one, from [`SyntaxTree::parents`] of the same tree.
+    #[inline]
+    pub fn parent(self, parents: &[u32]) -> Option<Self> {
+        let id = parents[self.id as usize];
+        (id != self.id).then_some(Self { tree: self.tree, id })
+    }
+
+    /// Whether both nodes stand in one tree.
+    #[inline]
+    pub fn shares_tree(self, other: SyntaxNode<'_>) -> bool {
+        core::ptr::eq(self.tree, other.tree)
     }
 
     /// The edition of this node's source file.

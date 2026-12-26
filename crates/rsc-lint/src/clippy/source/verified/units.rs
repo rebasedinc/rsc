@@ -1,63 +1,66 @@
 use super::*;
-use rsc_analysis::{Ty, Typed};
+use rsc_analysis::Ty;
+
+pub(super) const ROWS: &[Row] = &[Row(
+    &["clippy::let_unit_value"],
+    Check::Body(&[Form::Binary, Form::Statement], check),
+)];
 
 /// The pinned `let_unit_value`: a `let` of a value of the unit type, or an assignment of one to `_`. The type of the
 /// value must be known. A `cfg` in the statement can change that type in another build, so the rule skips it.
-pub(super) fn check(f: Node<'_>, typed: &Typed<'_>, out: &mut Output) {
-    let Some(body) = child(f, N::Block) else { return };
-    for n in body.descendants_pruned(|k| k == N::Item) {
-        let (name, value) = match n.kind() {
-            N::Statement if !word(n, "else") && child(n, N::Type).is_none_or(|t| src(t) == "_") => {
-                let Some((pattern, value)) = binding(n) else { continue };
-                if src(pattern).starts_with('(') {
-                    continue;
-                }
-                let name = typed.locals().within(pattern.range()).next();
-                (name.map(|(_, index)| (index, pattern.range())), value)
-            }
-            N::Binary => match op(n, "=") {
-                Some((place, value)) if src(place) == "_" => (None, value),
-                _ => continue,
-            },
-            _ => continue,
+fn check<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let Some(block) = child(body.function, N::Block) else {
+        return;
+    };
+    let (name, value) = if n.kind() == N::Statement {
+        let declared = binding(n).filter(|_| !word(n, "else") && child(n, N::Type).is_none_or(|t| src(t) == "_"));
+        let Some((pattern, value)) = declared.filter(|(p, _)| !src(*p).starts_with('(')) else {
+            return;
         };
-        if src(bare(value)) == "()" || conditional(n) || typed.ty(value) != Some(Ty::Tuple(Vec::new())) {
-            continue;
-        }
-        let whole = declared(n);
-        let head = whole.start..value.range().start;
-        let hit = out.add(
-            "clippy::let_unit_value",
-            "this let-binding has unit value",
-            whole.clone(),
-        );
-        let Some((index, pattern)) = name else {
-            hit.edit(head, MACHINE, "");
-            continue;
+        let name = body.typed.locals().within(pattern.range()).next();
+        (name.map(|(_, index)| (index, pattern.range())), value)
+    } else {
+        let Some((_, value)) = op(n, "=").filter(|(place, _)| src(*place) == "_") else {
+            return;
         };
-        // Each use of the binding becomes `()`. A name in a format string needs the binding, so its `let` stays.
-        let mut parts = Vec::new();
-        let mut captured = false;
-        let mut known = true;
-        for name in typed.locals().names(index).filter(|r| !pattern.contains(&r.start)) {
-            match usage(body, whole.start, &name) {
-                Some(Usage::Plain) => parts.push((name, "()".to_owned())),
-                Some(Usage::Shorthand) => parts.push((name.end..name.end, ": ()".to_owned())),
-                Some(Usage::Captured) => captured = true,
-                None => known = false,
-            }
-        }
-        if !known {
-            continue;
-        }
-        let first = if captured {
-            (value.range().start..value.range().start, format!("();\n{}", indent(n)))
-        } else {
-            (head, String::new())
-        };
-        parts.insert(0, first);
-        hit.parts(MACHINE, parts);
+        (None, value)
+    };
+    if src(bare(value)) == "()" || body.typed.ty(value) != Some(Ty::Tuple(Vec::new())) || conditional(n) {
+        return;
     }
+    let whole = declared(n);
+    let head = whole.start..value.range().start;
+    let hit = out.add(
+        "clippy::let_unit_value",
+        "this let-binding has unit value",
+        whole.clone(),
+    );
+    let Some((index, pattern)) = name else {
+        hit.edit(head, MACHINE, "");
+        return;
+    };
+    // Each use of the binding becomes `()`. A name in a format string needs the binding, so its `let` stays.
+    let mut parts = Vec::new();
+    let mut captured = false;
+    let mut known = true;
+    for name in body.typed.locals().names(index).filter(|r| !pattern.contains(&r.start)) {
+        match usage(block, whole.start, &name) {
+            Some(Usage::Plain) => parts.push((name, "()".to_owned())),
+            Some(Usage::Shorthand) => parts.push((name.end..name.end, ": ()".to_owned())),
+            Some(Usage::Captured) => captured = true,
+            None => known = false,
+        }
+    }
+    if !known {
+        return;
+    }
+    let first = if captured {
+        (value.range().start..value.range().start, format!("();\n{}", indent(n)))
+    } else {
+        (head, String::new())
+    };
+    parts.insert(0, first);
+    hit.parts(MACHINE, parts);
 }
 
 // Whether a node holds a `cfg` or a `cfg_attr` attribute, also in the tokens of a macro.

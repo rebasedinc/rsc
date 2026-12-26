@@ -5,7 +5,7 @@ use super::*;
 use references::prefix;
 
 /// The pinned `iter_kv_map`: a closure that takes only the key or only the value of each entry of a map.
-pub(super) fn entries<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn entries<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let Some(iter) = Call::of(call.receiver).filter(|c| matches!(c.name, "iter" | "into_iter") && c.args.is_empty())
     else {
         return;
@@ -62,7 +62,7 @@ pub(super) fn entries<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out
 }
 
 /// The pinned `unnecessary_fold`: a `fold` with the meaning of a shorter method.
-pub(super) fn fold<'a>(body: &Body<'_, 'a>, call: &Call<'a>, args: [Node<'a>; 2], out: &mut Output) {
+pub(super) fn fold<'a>(body: &Body<'a>, call: &Call<'a>, args: [Node<'a>; 2], out: &mut Output) {
     if body.iterates(call) && !reduced(body, call, args, out) {
         optional(body, call, args, out);
     }
@@ -74,7 +74,7 @@ const FOLD: (&str, &str) = (
 );
 
 // A fold that `any`, `all`, `sum` or `product` states.
-fn reduced<'a>(body: &Body<'_, 'a>, call: &Call<'a>, [init, f]: [Node<'a>; 2], out: &mut Output) -> bool {
+fn reduced<'a>(body: &Body<'a>, call: &Call<'a>, [init, f]: [Node<'a>; 2], out: &mut Output) -> bool {
     let start = body.typed.value(init).filter(|_| init.kind() == N::Literal);
     let (method, operator, function) = match (src(init), start) {
         ("false", _) => ("any", "||", None),
@@ -115,7 +115,7 @@ fn reduced<'a>(body: &Body<'_, 'a>, call: &Call<'a>, [init, f]: [Node<'a>; 2], o
 }
 
 // A fold over the items of an `Option`, which `map_or` states.
-fn optional<'a>(body: &Body<'_, 'a>, call: &Call<'a>, [init, f]: [Node<'a>; 2], out: &mut Output) {
+fn optional<'a>(body: &Body<'a>, call: &Call<'a>, [init, f]: [Node<'a>; 2], out: &mut Output) {
     if !(init.kind() == N::Literal || init.kind() == N::Path && body.copied(init) && !body.argument(init)) {
         return;
     }
@@ -165,7 +165,7 @@ pub(super) fn referent(pattern: Node<'_>) -> Node<'_> {
 
 /// The pinned `filter_map` checks: `filter` or `find` with a test, and a `map` that takes the value of that test.
 pub(super) fn filtered<'a>(
-    body: &Body<'_, 'a>,
+    body: &Body<'a>,
     call: &Call<'a>,
     filter: &Call<'a>,
     [test, f]: [Node<'a>; 2],
@@ -267,7 +267,7 @@ fn destructured(test: &Closure<'_>, map: &Closure<'_>, x: &str, y: &str) -> Opti
     })
 }
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     /// Whether a call selects the method of `Iterator` with its name.
     pub(super) fn iterates(&self, call: &Call<'a>) -> bool {
         self.typed.selects(call.node, &format!("iter::Iterator::{}", call.name))
@@ -368,7 +368,7 @@ impl<'a> Body<'_, 'a> {
     // Whether the parameter of the function of the crate that takes an argument has a generic parameter as its type.
     fn generic(&self, call: Node<'a>, argument: Node<'a>) -> Option<bool> {
         let (file, start) = self.typed.function(first(call)?)?;
-        let item = self.exports.definition(file, start)?;
+        let item = self.cx.definition(file, start)?;
         let index = call
             .child_nodes()
             .skip(1)
@@ -446,7 +446,7 @@ impl<'a> Body<'_, 'a> {
 }
 
 /// The pinned `iter_filter_is_some` and `iter_filter_is_ok`: a filter that `flatten` contains.
-pub(super) fn kept<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn kept<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let (rule, message, own, test) = match body.typed.ty(call.receiver).as_ref().and_then(|ty| ty.peeled().items()) {
         Some(Ty::Std("Option", _)) => (
             "clippy::iter_filter_is_some",
@@ -494,7 +494,7 @@ pub(super) fn kept<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &
 
 /// The pinned `iter_on_single_items` and `iter_on_empty_collections`: `once` or `empty` gives the same iterator. The
 /// check stays silent where the place of the iterator can need its type.
-pub(super) fn alone<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn alone<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let list = unwrapped(call.receiver);
     let item = if list.kind() == N::Aggregate && src(list).starts_with('[') && !word(list, ";") {
         let items: Vec<_> = list.child_nodes().collect();
@@ -532,7 +532,7 @@ pub(super) fn alone<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) 
 }
 
 /// The pinned `naive_bytecount`: a filter that counts one byte.
-pub(super) fn bytes<'a>(body: &Body<'_, 'a>, call: &Call<'a>, filter: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn bytes<'a>(body: &Body<'a>, call: &Call<'a>, filter: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let (Some(closure), Some(iter)) = (Closure::of(f), Call::any(filter.receiver).filter(|c| c.name == "iter")) else {
         return;
     };
@@ -573,7 +573,7 @@ fn named_behind(pattern: Node<'_>) -> Option<&str> {
     plain_binding(text.strip_prefix("ref ").unwrap_or(text)).map(symbol)
 }
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     // Whether the place of an expression can need its type: another branch, a call, or the result of the function.
     fn unified(&self, n: Node<'a>) -> bool {
         let mut at = n;

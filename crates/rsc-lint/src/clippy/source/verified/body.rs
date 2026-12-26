@@ -6,15 +6,19 @@ use rsc_analysis::{Ty, Typed};
 use rsc_resolve::Named;
 
 /// The function, the constant or the static around an expression.
-pub(super) struct Body<'f, 'a> {
-    /// The file.
-    pub(super) root: Node<'a>,
+#[derive(Clone, Copy)]
+pub(super) struct Body<'a> {
+    pub(super) cx: Cx<'a>,
     pub(super) function: Node<'a>,
-    pub(super) typed: &'f Typed<'a>,
-    pub(super) exports: Exports<'a>,
-    pub(super) config: &'f ClippyConfig,
-    /// The minor version of the minimum supported Rust 1.x release.
-    pub(super) minor: u32,
+    pub(super) typed: &'a Typed<'a>,
+}
+
+impl<'a> std::ops::Deref for Body<'a> {
+    type Target = Cx<'a>;
+
+    fn deref(&self) -> &Cx<'a> {
+        &self.cx
+    }
 }
 
 /// A value that `Some`, `None`, `Ok` or `Err` constructs.
@@ -25,11 +29,25 @@ pub(super) struct Constructed<'a> {
     pub(super) stated: bool,
 }
 
-impl<'a> Body<'_, 'a> {
-    /// The nodes around an expression, the innermost first, without parentheses.
-    pub(super) fn around(&self, n: Node<'a>) -> impl Iterator<Item = Node<'a>> + use<'a> {
-        let above = ancestors(self.function, n).into_iter().rev();
-        above.filter(|p| bare(*p).range() == p.range())
+impl<'a> Body<'a> {
+    /// The body of an item. Code without facts has none.
+    pub(super) fn of(cx: &Cx<'a>, function: Node<'a>) -> Option<Self> {
+        let typed = cx.typed(function)?;
+        Some(Self {
+            cx: *cx,
+            function,
+            typed,
+        })
+    }
+
+    /// The nodes around an expression up to the item of the body, the innermost first.
+    pub(super) fn parents<'n>(&self, n: Node<'n>) -> impl Iterator<Item = Node<'n>> + use<'n, 'a> {
+        self.between(self.function, n)
+    }
+
+    /// The same nodes without parentheses.
+    pub(super) fn around<'n>(&self, n: Node<'n>) -> impl Iterator<Item = Node<'n>> + use<'n, 'a> {
+        self.parents(n).filter(|p| bare(*p).range() == p.range())
     }
 
     /// The constant, the static, the `const` block or the constant function around an expression, when no closure there
@@ -89,17 +107,6 @@ impl<'a> Body<'_, 'a> {
             }
     }
 
-    /// The range of an expression as the driver reports it, with the parentheses around it.
-    pub(super) fn span(&self, n: Node<'a>) -> Span {
-        let around = ancestors(self.function, n);
-        let last = around
-            .iter()
-            .rev()
-            .take_while(|p| bare(**p).range() != p.range())
-            .last();
-        last.map_or_else(|| n.range(), |p| p.range())
-    }
-
     /// The type of the elements of a slice, an array or a `Vec`, also behind references.
     pub(super) fn sliced(&self, n: Node<'a>) -> Option<Ty> {
         match self.typed.ty(n)?.peeled() {
@@ -135,7 +142,7 @@ impl<'a> Body<'_, 'a> {
         };
         let declared = locals.get(index).map_or(0, |l| l.name.start);
         // A loop and a closure can run the use again.
-        let again = ancestors(self.function, n).into_iter().any(|p| {
+        let again = self.parents(n).any(|p| {
             let repeats = closure(p) || ["loop", "while", "for"].iter().any(|w| word(p, w));
             p.kind() == N::Expression && repeats && !p.range().contains(&declared)
         });

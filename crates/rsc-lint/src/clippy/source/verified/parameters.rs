@@ -19,7 +19,7 @@ pub(super) struct Parameter<'a> {
 /// The pinned `extra_unused_type_parameters`: a function with a body that does not use a type parameter. A bound of the
 /// parameter itself is no use. A trait that is not exported can be a marker for the caller, so its bound keeps the
 /// parameter.
-pub(super) fn unused(f: Node<'_>, list: Node<'_>, exports: Exports<'_>, out: &mut Output) {
+pub(super) fn unused(f: Node<'_>, list: Node<'_>, cx: &Cx<'_>, out: &mut Output) {
     let Some(body) = child(f, N::Block).filter(|b| b.child_nodes().any(|n| n.kind() != N::Attribute)) else {
         return;
     };
@@ -56,7 +56,7 @@ pub(super) fn unused(f: Node<'_>, list: Node<'_>, exports: Exports<'_>, out: &mu
     let extra: Vec<usize> = (0..all.len())
         .filter(|i| {
             let p = &all[*i];
-            p.ty && !used(p) && p.bounds.iter().all(|b| exported(*b, f, exports))
+            p.ty && !used(p) && p.bounds.iter().all(|b| exported(*b, f, cx))
         })
         .collect();
     let Some(&first) = extra.first() else { return };
@@ -95,9 +95,6 @@ pub(super) fn unused(f: Node<'_>, list: Node<'_>, exports: Exports<'_>, out: &mu
         ranges
     };
     let hit = out.add("clippy::extra_unused_type_parameters", message, spans[0].clone());
-    for other in spans.iter().skip(1) {
-        hit.also(other.clone());
-    }
     if edit {
         hit.parts(REVIEW, spans.into_iter().map(|r| (r, String::new())).collect());
     }
@@ -154,13 +151,13 @@ pub(super) fn parameters(list: Node<'_>) -> Vec<Parameter<'_>> {
 }
 
 // Whether the trait of a bound is of another crate or exported. A trait that the facts do not know counts as private.
-fn exported(bound: Node<'_>, f: Node<'_>, exports: Exports<'_>) -> bool {
+fn exported(bound: Node<'_>, f: Node<'_>, cx: &Cx<'_>) -> bool {
     let names = defaults::words(bound);
-    match exports.krate.facts.named(exports.file, f.range().start, &names, false) {
+    match cx.krate.facts.named(cx.file, f.range().start, &names, false) {
         None => false,
-        Some(Named::Local(file, start)) => exports
+        Some(Named::Local(file, start)) => cx
             .definition(file, start)
-            .and_then(|t| exports.krate.facts.item(file, t)?.effective)
+            .and_then(|t| cx.krate.facts.item(file, t)?.effective)
             .is_some_and(|e| e.reexported == Visibility::Public),
         Some(_) => true,
     }

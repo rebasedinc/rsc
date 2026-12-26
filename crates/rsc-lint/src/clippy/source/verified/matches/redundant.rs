@@ -31,7 +31,7 @@ const PAIRS: [[Variant; 2]; 4] = [
 ];
 
 /// The variant that a path names, and the other variant of its type.
-fn named<'a>(body: &Body<'_, 'a>, path: Node<'a>) -> Option<[&'static Variant; 2]> {
+fn named<'a>(body: &Body<'a>, path: Node<'a>) -> Option<[&'static Variant; 2]> {
     let name = leaf(path)?;
     let [a, b] = PAIRS.iter().find(|pair| pair.iter().any(|v| v.name == name))?;
     let pair = if a.name == name { [a, b] } else { [b, a] };
@@ -60,7 +60,7 @@ pub(super) struct Side<'a> {
 
 /// Check a `match` with the bodies `true` and `false`, or a call of `matches!`, which has no second pattern.
 pub(super) fn matched<'a>(
-    body: &Body<'_, 'a>,
+    body: &Body<'a>,
     n: Node<'a>,
     value: Node<'a>,
     (first, second): (&Side<'a>, Option<&Side<'a>>),
@@ -137,7 +137,7 @@ fn condition(value: Node<'_>, pattern: Node<'_>, span: Span, form: &str, out: &m
 }
 
 /// Check the `let` of an `if` or a `while`.
-pub(super) fn tested<'a>(body: &Body<'_, 'a>, n: Node<'a>, test: Node<'a>, out: &mut Output) {
+pub(super) fn tested<'a>(body: &Body<'a>, n: Node<'a>, test: Node<'a>, out: &mut Output) {
     let (Some(pattern), Some(value)) = (first(test), arg(test)) else {
         return;
     };

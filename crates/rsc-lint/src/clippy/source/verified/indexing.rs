@@ -13,9 +13,19 @@ enum Index {
     Variable,
 }
 
-/// Compare the index expression `n` of the function with these types.
-pub(super) fn check(n: Node<'_>, typed: &Typed<'_>, exports: Exports<'_>, out: &mut Output) {
-    let (Some(value), Some(at)) = (first(n), n.child_nodes().last()) else {
+pub(super) const ROWS: &[Row] = &[Row(
+    &[
+        "clippy::indexing_slicing",
+        "clippy::out_of_bounds_indexing",
+        "clippy::string_slice",
+    ],
+    Check::Body(&[Form::Index], check),
+)];
+
+fn check<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let typed = body.typed;
+    // The rule does not read constants yet.
+    let (Some(value), Some(at), true) = (first(n), n.child_nodes().last(), function(body.function)) else {
         return;
     };
     let Some(ty) = typed.ty(value) else { return };
@@ -31,7 +41,7 @@ pub(super) fn check(n: Node<'_>, typed: &Typed<'_>, exports: Exports<'_>, out: &
     // The pinned rule needs a slice, an array, or an inherent `get` that gives an option of a type parameter.
     let checked = match own {
         Ty::Std("HashMap" | "BTreeMap", _) => true,
-        Ty::Local(..) if getter(own, exports) => true,
+        Ty::Local(..) if getter(own, body) => true,
         _ => typed.first_element(&ty).is_some(),
     };
     if !checked {
@@ -110,8 +120,8 @@ fn index(n: Node<'_>, typed: &Typed<'_>) -> Index {
 }
 
 // Whether the type of the crate has an inherent `get` whose result is an option of a type parameter.
-fn getter(own: &Ty, exports: Exports<'_>) -> bool {
-    let types = exports.krate.types;
+fn getter(own: &Ty, cx: &Cx<'_>) -> bool {
+    let types = cx.krate.types;
     let [(_, get)] = types.associated(own, "get")[..] else {
         return false;
     };

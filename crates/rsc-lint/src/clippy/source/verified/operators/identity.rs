@@ -2,14 +2,14 @@
 
 use super::*;
 
-pub(super) fn check<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn check<'a>(body: &Body<'a>, o: &Operation<'a>, out: &mut Output) {
     let ([a, b], typed) = ([o.left, o.right], body.typed);
     // `Default::default()` takes its type from the place of the operation.
     let elided = |n: Node<'a>| {
         let owner = first(peeled(n)).map(defaults::words).filter(|names| names.len() == 2);
         owner.is_some_and(|names| match typed.named(n.range().start, &names[..1], false) {
             Some(rsc_resolve::Named::Local(file, start)) => {
-                body.exports.definition(file, start).is_some_and(|i| word(i, "trait"))
+                body.definition(file, start).is_some_and(|i| word(i, "trait"))
             }
             Some(rsc_resolve::Named::Free) => names[0] == "Default",
             _ => false,
@@ -51,7 +51,7 @@ pub(super) fn check<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output
         ""
     };
     let text = format!("{star}{}", src(operand));
-    out.add("clippy::identity_op", "this operation has no effect", o.span.clone())
+    out.add("clippy::identity_op", "this operation has no effect", body.span(o.node))
         .replace(
             MACHINE,
             if o.sign != "%" && grouped(body, o.node, kept) {
@@ -73,7 +73,7 @@ pub(super) fn peeled(n: Node<'_>) -> Node<'_> {
 
 /// Whether the kept operand needs parentheses in the place of the operation. A block, an `if`, a `match` or a loop at the
 /// start of a statement would end the statement.
-fn grouped<'a>(body: &Body<'_, 'a>, n: Node<'a>, kept: Node<'a>) -> bool {
+fn grouped<'a>(body: &Body<'a>, n: Node<'a>, kept: Node<'a>) -> bool {
     let statement = |p: Node<'a>| p.kind() == N::Statement && !word(p, "let");
     let mut at = unwrapped(kept);
     if at.kind() == N::Binary {

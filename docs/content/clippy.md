@@ -23,13 +23,13 @@ driver does in one build. A host calls it once for each build of a crate.
 3. Supply a `Package` with the minimum Rust minor version, `clippy.toml` settings, external crates and format macros.
 4. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
 
-The check runs each group, `SourceChecks`, `AttributeChecks` and `types::Limits` on each module file.
+One walk of each module file calls each rule that can be on. `SourceChecks`, `AttributeChecks` and `types::Limits` then read the file.
 It also gives the rustc lint [`unreachable_pub`](#unreachable-public-items).
 The attributes of the crate root, of each `mod` item above a file and of the file then decide each level.
 An attribute names a Clippy rule, a rustc lint, or a group of either, such as `clippy::style`, `unused` or `warnings`.
 After expansion, the check skips inactive code. A `#[test]` function is active when the host `cfg` sets `test`.
 Rules that run before expansion, such as `non_minimal_cfg`, can report removed code.
-`question_mark` reads the level of `question_mark_used` for the whole file. Another such pair of rules reads the level at the finding.
+A rule that depends on another rule, such as `question_mark` on `question_mark_used`, reads its level at the finding.
 `#[clippy::msrv]` sets the minimum version for its item. A rule stays silent where that version lacks its proposal.
 An `allow-*-in-tests` setting applies below `#[cfg(test)]`.
 A file with a syntax error gives its error and no finding. Syntax that only needs a nightly feature is no error.
@@ -202,7 +202,7 @@ The [import checks](../../crates/rsc-lint/src/clippy/source/items/imports.rs) sh
 The single-component rule first indexes the complete file for later references. Start at the file node.
 Supply all active siblings and paths. Exclude incomplete modules and unresolved conditions.
 The single-component rule skips public modules and their children. A restricted visibility such as `pub(crate)` keeps the check active.
-A module file below a `pub` module of another file needs the module facts. Pass them with `SourceChecks::exports`.
+A module file below a `pub` module of another file needs the module facts. `check_crate` supplies them.
 The other two rules can check an individual import. Resolve each name in a group separately.
 
 Keep the note about the possible change in meaning when removing `::{self}`.
@@ -359,9 +359,8 @@ On the crates.io corpus, each package with complete facts gives the findings, ra
 A glob path in macro tokens, an item-level `include!` or a module file that a macro declares makes the facts partial.
 A name in the tokens of an unexpanded macro, such as a method that `options!` defines, gives no report. The expansion of local `macro_rules!` macros would supply these findings.
 
-The rules that depend on exports read the same facts. `check_crate` supplies them. With `verified::check_with`, supply `Exports::new` for each file of the crate.
+The rules that depend on exports read the same facts.
 A rule for an exported item reports only when the source proves the export. A rule for a private item reports only when no macro output can export the item.
-`verified::check` reads the file alone as the root of a crate. Each module file that it declares then counts as empty.
 A method of a type that an unexpanded macro defines, such as a `bitflags!` type, gives no report. Its levels need the expansion.
 
 ## Disallowed items
@@ -457,10 +456,8 @@ The host reads the file. No rule reads a file.
    Warn about `Located::ignored`, as the driver does.
 2. Supply the bytes of the file to `ClippyConfig::read`. It checks the 98 keys and the 3 deprecated names of the pinned driver.
    Show each `ConfigProblem` at its byte range. An `Error` fails the check, as in the driver. A `Warning` does not.
-3. Pass the `ClippyConfig` to `verified::check_configured`. A group reads its threshold with the pinned default.
-   A threshold that the file sets replaces the value of the group, such as `cognitive-complexity-threshold`,
-   `array-size-threshold` or `absolute-paths-max-segments`. The `msrv` of the file wins over `rust-version` of the package.
-   The list settings of the groups, such as `allowed-idents-below-min-chars`, still come from the host.
+3. Pass the `ClippyConfig` in the `Package`. A rule reads its setting there, or the pinned default.
+   The `msrv` of the file wins over `rust-version` of the package.
 
 The reader follows TOML 1.0 without dates and times. It has no third-party dependency, and it accepts at most 1 MiB.
 An unknown key is an error with the nearest key name, also in a table of a list. A deprecated key is a warning, and its value applies under the current name.
@@ -504,79 +501,22 @@ Distinguish occurrences by compiler syntax context within one invocation. A synt
 Repeated visits to one occurrence count once. Distinct contexts can have identical source and call ranges.
 A conditional attribute can report the payload alone. An inert native expectation never changes Clippy policy.
 
-## Compare resolved source groups
+## Compare the fixtures
 
-The [source groups](../../crates/rsc-lint/src/clippy/source/verified.rs) below compare direct forms.
-Use only the pinned driver, active authored syntax and one effective policy per input.
-The [tests](../../crates/rsc-lint/tests/clippy/verified.rs) use the declarations in each source to establish the required facts.
-These comparisons cannot decide a project result or authorize an edit.
+The [source groups](../../crates/rsc-lint/tests/fixtures/stock) hold direct forms of the rules with their controls.
+The [configured groups](../../crates/rsc-lint/tests/fixtures/stock/groups) add a `clippy.toml` or more files.
+The driver and `check_crate` read the same source, settings and levels. These comparisons cannot decide a project result or authorize an edit.
 
-1. Select the group that has all its inputs. Use `Group::Unknown` if resolution fails.
-2. Verify the standard items, local names, types, adjustments and effects. Exclude expansions and incomplete input.
-3. Pass the complete parsed source and effective levels to `verified::check`.
-4. Check the primary range, additional locations, file identity and ordered proposals against the [reference cases](../../crates/rsc-lint/tests/fixtures/corpus.rs).
-5. Run `cargo xtask compare-lint clippy::manual_unwrap_or clippy::string_add` to check both groups and their controls.
+1. Add the form and a near miss to the group of the rule. Write the expected finding by hand in the [source cases](../../crates/rsc-lint/tests/fixtures/corpus.rs) or the [configured cases](../../crates/rsc-lint/tests/fixtures/cases.rs).
+2. Run the [source tests](../../crates/rsc-lint/tests/clippy/verified.rs) and the [configured tests](../../crates/rsc-lint/tests/clippy/remaining.rs). Each group runs with all its rules, with each rule alone and with no rule.
+3. Run `cargo xtask compare-lint clippy::RULE`. It compares the messages, the [locations](../../xtask/src/compare/configured.rs) and the ordered proposals with the driver.
+4. Check each proposed edit separately. Withhold alternatives, placeholders and changes that need more evidence.
 
-| Group | Required facts and limits |
-| --- | --- |
-| [Signatures](../../crates/rsc-lint/tests/fixtures/stock/signatures.rs) | Resolve exports, trait declarations, return types, pointer uses and the default size and count limits. |
-| [Bindings](../../crates/rsc-lint/tests/fixtures/stock/bindings.rs) | Supply `single-char-binding-names-threshold`. Count visible parameters and direct bindings once. Restore the names on block exit. |
-| [Patterns](../../crates/rsc-lint/tests/fixtures/stock/patterns.rs) | Supply the minimum Rust minor version. Check variant coverage, binding modes, guards and destructor order. |
-| [Loops](../../crates/rsc-lint/tests/fixtures/stock/loops.rs) | Resolve iterator methods, element types, index uses, mutation and all exits. |
-| [Formatting](../../crates/rsc-lint/tests/fixtures/stock/format.rs) | Resolve the outer and nested macros and the formatting traits. Translate group offsets to file bytes. |
-| [Documentation](../../crates/rsc-lint/tests/fixtures/stock/docs.rs) | Supply the resolved include path and contents. Check Markdown links, code blocks and the public signature. |
-| [Numbers](../../crates/rsc-lint/tests/fixtures/stock/numbers.rs) | Verify integer widths, shift counts, signed remainders and floating constants. |
-| [Booleans](../../crates/rsc-lint/tests/fixtures/stock/booleans.rs) | Verify pure conditions, eager values and default integer types. |
-| [Ranges and references](../../crates/rsc-lint/tests/fixtures/stock/spans.rs) | Verify the use of each range, slice element type, pointer target and borrow adjustment. |
-| [Statements](../../crates/rsc-lint/tests/fixtures/stock/statements.rs) | Resolve flat local scopes, uses, call results, return positions and effects. |
-| [Storage](../../crates/rsc-lint/tests/fixtures/stock/storage.rs) | Verify allocation methods, capacity, destructors, later uses and the required result type. |
-| [Definitions](../../crates/rsc-lint/tests/fixtures/stock/definitions.rs) | Supply the minimum Rust minor version. Resolve module ownership, effective visibility, field order, defaults and local implementations. |
-| [Strings](../../crates/rsc-lint/tests/fixtures/stock/strings.rs) | Verify operands, conversions, coercions and formatting contexts. |
-
-The group can change the warning or the proposal.
+A rule that is on can change the finding of another rule.
 `manual_unwrap_or_default` takes the zero fallback from `manual_unwrap_or`.
 `string_add_assign` takes the assignment from `string_add`.
 `must_use_without_reason` changes the attribute that `must_use_candidate` proposes.
-
-A `Report` with `included` set uses offsets in the included file.
-The [documentation case](../../crates/rsc-lint/tests/fixtures/stock/docs.rs) includes a Rust source file.
-Four proposals compile as documentation and fail when Rust compiles that file directly.
-Keep the warnings and withhold the edits. The host must check all uses of each source revision.
-
-## Compare configured source groups
-
-The [configured cases](../../crates/rsc-lint/tests/fixtures/cases.rs) add groups that need package settings or more files.
-Each group covers direct forms with verified facts. Use `Group::Unknown` when the facts are incomplete.
-
-1. Compile the entire group under the active package settings. Keep the original source bytes.
-2. Supply the inputs below to `verified::check`. Use only the resolved operations and forms in the linked source.
-3. Run the [native checks](../../crates/rsc-lint/tests/clippy/remaining.rs) together, separately and with all selectors disabled.
-4. Compare the [locations](../../crates/rsc-lint/tests/fixtures/locations.rs), messages and ordered proposals with the [driver](../../xtask/src/compare/configured.rs).
-5. Check each proposed edit separately. Withhold alternatives, placeholders and changes that need more evidence.
-
-| Group | Required facts and limits |
-| --- | --- |
-| [Imports](../../crates/rsc-lint/tests/fixtures/stock/groups/imports/lib.rs) | Verify crate origins, visible exports, alias requirements and the maximum path length. |
-| [Spelling](../../crates/rsc-lint/tests/fixtures/stock/groups/spelling/lib.rs) | Use the Latin script policy, direct text and the supplied identifier and nesting limits. Resolve the child module separately. |
-| [Lifetimes](../../crates/rsc-lint/tests/fixtures/stock/groups/lifetimes/lib.rs) | Verify input and output ties, generic uses, supertraits, parameter order and lifetime capture. |
-| [Traits](../../crates/rsc-lint/tests/fixtures/stock/groups/traits/lib.rs) | Identify local derives, trait defaults, implementations and conversion results. Verify type eligibility for each derive. |
-| [Members](../../crates/rsc-lint/tests/fixtures/stock/groups/members/lib.rs) | Resolve the public API, member declarations, receiver uses, documentation and local initialization order. |
-| [Branches](../../crates/rsc-lint/tests/fixtures/stock/groups/branches/lib.rs) | Check pattern coverage, binding modes, primitive comparisons, effects, repeated calls and exits. |
-| [Options](../../crates/rsc-lint/tests/fixtures/stock/groups/options/lib.rs) | Resolve the standard variants and methods. Verify return types, panic paths, closures and the effective question mark policy. |
-| [Arithmetic](../../crates/rsc-lint/tests/fixtures/stock/groups/arithmetic/lib.rs) | Establish widths, inferred scalar types, precision, overflow rules, relative order and repeated evaluation. |
-| [Expressions](../../crates/rsc-lint/tests/fixtures/stock/groups/expressions/lib.rs) | Verify assignment order, closure captures, unit returns, autoderef and statement boundaries. |
-| [Collections](../../crates/rsc-lint/tests/fixtures/stock/groups/collections/lib.rs) | Resolve standard collection types, key identity, iterator order, later reads and repeated effects. |
-| [Modules](../../crates/rsc-lint/tests/fixtures/stock/groups/modules/lib.rs) | Use test mode. Supply active module files, directory ownership, include contents, byte limit, ordering and brace settings. |
-| [Macros](../../crates/rsc-lint/tests/fixtures/stock/groups/macros/lib.rs) | Supply the external macros in resolution order, including implicit references. Unrelated expansions can suppress this check. |
-| [Settings](../../crates/rsc-lint/tests/fixtures/stock/groups/settings/lib.rs) | Supply the complexity limit and the [`disallowed-*` lists](#disallowed-items) of `clippy.toml`. |
-| [Futures](../../crates/rsc-lint/tests/fixtures/stock/groups/async/lib.rs) | Verify guard lifetimes, live captures, drop order, auto traits and future sizes. The size limit includes equality. |
-| [Iterators](../../crates/rsc-lint/tests/fixtures/stock/groups/iterators/lib.rs) | Supply the minimum Rust minor version. Check iterator trait selection, termination, hasher identity, receiver types and later iterator uses. |
-| [Layout](../../crates/rsc-lint/tests/fixtures/stock/groups/layout/lib.rs) | Use compiler frame sizes from this revision. Verify byte array sizes, variant layout, representation and argument limits. |
-| [Control flow](../../crates/rsc-lint/tests/fixtures/stock/groups/flow/lib.rs) | Resolve calls, constant expressions, mutation and panic paths. Supply macro definition ranges. Count direct function values in first-use order. Exclude exports and test functions. |
-| [Borrows](../../crates/rsc-lint/tests/fixtures/stock/groups/borrows/lib.rs) | Verify last uses, adjustment and binding modes, aliasing, mutability and capture. |
-| [Platform](../../crates/rsc-lint/tests/fixtures/stock/groups/platform/lib.rs) | Use x86 Linux. Verify operand types, pointer provenance, ABI, expansion, unsafe operations and safety documentation. |
-| [Dependencies](../../crates/rsc-lint/tests/fixtures/stock/groups/external/lib.rs) | Use the selected regex and Serde definitions. Resolve derive origins, literal contents and the active methods. |
-| [Standard library](../../crates/rsc-lint/tests/fixtures/stock/groups/standard/lib.rs) | Verify Unix permissions, method resolution, duration units, process ownership, receiver adjustments and I/O effects. |
+`question_mark_used` suppresses one `question_mark` suggestion. A local allowance restores that suggestion.
 
 The driver uses Rust 2021 for branches and futures. It uses Rust 2024 for the other groups.
 The native tests run both editions. Rust 2024 removes `block_scrutinee` and `if_let_mutex` on these inputs.
@@ -590,13 +530,9 @@ Check the integer payload and the operator before replacing the conditional. A f
 For `strlen_on_c_strings`, verify `libc::strlen`, the direct `CStr` receiver and the availability of `count_bytes`.
 Remove an unsafe block only when it contains just the length expression. Keep safety comments and statements that discard the result.
 
-`question_mark_used` suppresses one `question_mark` suggestion. A local allowance restores that suggestion.
-
 The driver compiles metadata only. It uses installed compiler libraries for dependency cases.
 The gate checks supported driver inputs and reports unavailable targets. Explicit selections require the complete requested input.
 The [driver records](../../xtask/src/compare/configured.rs) preserve expansion chains, file identities and span roles.
-The native result keeps the primary and related locations. The caller must retain each source identity, including external definition sites.
-These comparisons cannot authorize a project edit.
 
 ### Check a proposed replacement
 
@@ -677,7 +613,7 @@ The pinned driver treats a call of a macro that `#[clippy::format_args]` marks a
 [`verified::format_macros`](../../crates/rsc-lint/src/clippy/source/verified.rs) reads the marked `#[macro_export]`
 macros of one source file of a dependency. It parses only a file that names the attribute, so a host can cache the
 result for each package version. The host passes the macros of the resolved dependencies as `log::info` in
-`Group::Format { macros }`. A local marked macro needs no input. A call resolves through its path, a `use` item of its
+`Package::macros`. A local marked macro needs no input. A call resolves through its path, a `use` item of its
 file (also renamed or by a glob) or a `#[macro_use] extern crate` of the crate root.
 The driver finds the format string in the expansion. The native rules take the one string literal whose arguments
 match its placeholders, and stay silent when no literal or more than one literal fits.
@@ -755,7 +691,7 @@ The check also stays silent or withholds the edit where it needs one of these fa
 
 - a [type](#types-of-the-crate) of another crate, when the store holds no record of it
 - the expansion of a macro other than a standard format macro
-- the file of an `include!`
+- the file of an `include!`, or the document that a `doc` attribute includes
 
 ## Release condition
 

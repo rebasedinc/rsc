@@ -2,52 +2,59 @@
 //! `partialeq_to_none`. Each needs the type of the other side. A side without a known type gives no finding.
 
 use super::*;
-use references::{prefix, spanned};
+use references::prefix;
 use rsc_analysis::{Ty, Typed};
 use text::Text;
 
 const EMPTY: &str = "clippy::comparison_to_empty";
 
-/// Check one node of `item` in the function `f` that holds it.
-pub(super) fn check(item: Node<'_>, f: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
-    match n.kind() {
-        N::Binary => {
-            let Some([a, o, b]) = binary(n) else { return };
-            if matches!(src(o), "==" | "!=" | "<" | ">" | "<=" | ">=")
-                && let Some(typed) = exports.typed(f)
-            {
-                lengths(f, n, [a, o, b], typed, out);
-                truths(item, n, [a, o, b], typed, out);
-                absent(item, n, [a, o, b], typed, out);
-            }
-        }
-        N::Let => {
-            if let Some(pattern) = child(n, N::Pattern)
-                && let Some(value) = n.child_nodes().last()
-                && !word(pattern, "&")
-                && (nothing(pattern) || one(pattern).is_some_and(nothing))
-                && let Some(typed) = exports.typed(f)
-            {
-                let message = "comparison to empty slice using `if let`";
-                empty(typed, n.range(), value, message, Some(""), out);
-            }
-        }
-        N::Postfix => {
-            let not = match method_name(n) {
-                Some("eq") => "",
-                Some("ne") => "!",
-                _ => return,
-            };
-            if let Some(value) = n.method_receiver()
-                && let Some(typed) = exports.typed(f)
-                && arg(n).is_some_and(|other| nothing(bare(dereferenced(typed, other))))
-                && typed.ty(value).is_some_and(|ty| !matches!(ty.peeled(), Ty::Local(..)))
-            {
-                let whole = spanned(item, n);
-                empty(typed, whole, value, "comparison to empty slice", Some(not), out);
-            }
-        }
-        _ => {}
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        &[
+            "clippy::bool_comparison",
+            EMPTY,
+            "clippy::len_zero",
+            "clippy::partialeq_to_none",
+        ],
+        Check::Body(&[Form::Binary], operator),
+    ),
+    Row(&[EMPTY], Check::Body(&[Form::Let], pattern)),
+    Row(&[EMPTY], Check::Body(&[Form::Method], call)),
+];
+
+fn operator<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    if let Some([a, o, b]) = binary(n)
+        && matches!(src(o), "==" | "!=" | "<" | ">" | "<=" | ">=")
+    {
+        lengths(body, n, [a, o, b], out);
+        truths(body, n, [a, o, b], out);
+        absent(body, n, [a, o, b], out);
+    }
+}
+
+fn pattern<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    if let Some(pattern) = child(n, N::Pattern)
+        && let Some(value) = n.child_nodes().last()
+        && !word(pattern, "&")
+        && (nothing(pattern) || one(pattern).is_some_and(nothing))
+    {
+        let message = "comparison to empty slice using `if let`";
+        empty(body.typed, n.range(), value, message, Some(""), out);
+    }
+}
+
+fn call<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let not = match method_name(n) {
+        Some("eq") => "",
+        Some("ne") => "!",
+        _ => return,
+    };
+    let typed = body.typed;
+    if let Some(value) = n.method_receiver()
+        && arg(n).is_some_and(|other| nothing(bare(dereferenced(typed, other))))
+        && typed.ty(value).is_some_and(|ty| !matches!(ty.peeled(), Ty::Local(..)))
+    {
+        empty(typed, body.span(n), value, "comparison to empty slice", Some(not), out);
     }
 }
 
@@ -73,7 +80,8 @@ pub(super) fn dereferenced<'a>(typed: &Typed<'_>, n: Node<'a>) -> Node<'a> {
 
 // The pinned `len_zero` and the operators of `comparison_to_empty`. The body of an `is_empty` method can compare its
 // length.
-fn lengths(f: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'_>, out: &mut Output) {
+fn lengths<'a>(body: &Body<'a>, n: Node<'a>, [a, o, b]: [Node<'a>; 3], out: &mut Output) {
+    let typed = body.typed;
     // For each operator: whether the value stands on the left, the negation, and the number.
     let forms: &[(bool, &str, u64)] = match src(o) {
         "==" => &[(true, "", 0), (false, "", 0)],
@@ -99,7 +107,7 @@ fn lengths(f: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'_>
         if constant.kind() == N::Literal
             && typed.value(constant) == Some(number.into())
             && let Some(receiver) = queried.filter(|_| method_name(call) == Some("len"))
-            && name(f) != Some("is_empty")
+            && name(body.function) != Some("is_empty")
             && typed.ty(receiver).is_some_and(|t| typed.has_is_empty(&t))
         {
             out.add(
@@ -134,7 +142,8 @@ pub(super) fn truth(n: Node<'_>) -> Option<bool> {
 }
 
 // The pinned `bool_comparison`. Another type can compare with `true` through `PartialEq<bool>`.
-fn truths(item: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'_>, out: &mut Output) {
+fn truths<'a>(body: &Body<'a>, n: Node<'a>, [a, o, b]: [Node<'a>; 3], out: &mut Output) {
+    let typed = body.typed;
     let constants = (truth(a), truth(b));
     let boolean = |v| typed.ty(v).is_some_and(|ty| matches!(ty, Ty::Std("bool", _)));
     let known = |v, constant: Option<bool>| constant.is_some() || boolean(v);
@@ -186,9 +195,9 @@ fn truths(item: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'
     let text = Text::of(value, Some(typed));
     let text = if negative { text.not() } else { text };
     // `(a || b) == true && c` must keep its groups. Clippy writes `a || b && c`.
-    let conjunction = |p: &Node<'_>| binary(*p).is_some_and(|[_, o, _]| src(o) == "&&");
+    let conjunction = |p| binary(p).is_some_and(|[_, o, _]| src(o) == "&&");
     let grouped =
-        matches!(text, Text::Operation([_, _, "||", ..], _)) && ancestors(item, n).last().is_some_and(conjunction);
+        matches!(text, Text::Operation([_, _, "||", ..], _)) && body.parents(n).next().is_some_and(conjunction);
     let text = if grouped {
         text.enclosed().into_owned()
     } else {
@@ -199,7 +208,8 @@ fn truths(item: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'
 }
 
 // The pinned `partialeq_to_none`: an `Option` or a reference to one against the literal `None`.
-fn absent(item: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'_>, out: &mut Output) {
+fn absent<'a>(body: &Body<'a>, n: Node<'a>, [a, o, b]: [Node<'a>; 3], out: &mut Output) {
+    let typed = body.typed;
     let query = match src(o) {
         "==" => "is_none()",
         "!=" => "is_some()",
@@ -225,7 +235,7 @@ fn absent(item: Node<'_>, n: Node<'_>, [a, o, b]: [Node<'_>; 3], typed: &Typed<'
         out.add(
             "clippy::partialeq_to_none",
             "binary comparison to literal `Option::None`",
-            spanned(item, n),
+            body.span(n),
         )
         .replace(MACHINE, format!("{text}.{query}"));
     }

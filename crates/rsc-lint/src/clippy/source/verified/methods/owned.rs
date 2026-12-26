@@ -24,7 +24,7 @@ fn stated(path: Node<'_>) -> Option<&'static str> {
         .or_else(|| text.starts_with('[').then_some("[T]"))
 }
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     /// Whether a type implements `AsRef` for an unsized type.
     fn viewed(&self, ty: &Ty, target: &str) -> bool {
         match ty {
@@ -65,7 +65,7 @@ impl<'a> Body<'_, 'a> {
 }
 
 /// The calls that make an owned copy.
-pub(super) fn copy<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn copy<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     if matches!(call.name, "cloned" | "copied") {
         if call.args.is_empty() && body.iterates(call) {
             looped_by_reference(body, call, call.node, false, out);
@@ -117,7 +117,7 @@ pub(super) fn copy<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
 }
 
 // `&x.to_owned()` where the place takes a reference to the borrowed type.
-fn coerced<'a>(body: &Body<'_, 'a>, call: &Call<'a>, ty: &Ty, whole: Node<'a>, out: &mut Output) -> bool {
+fn coerced<'a>(body: &Body<'a>, call: &Call<'a>, ty: &Ty, whole: Node<'a>, out: &mut Output) -> bool {
     let Some(place) = body.typed.expected(whole).map(|e| e.ty) else {
         return false;
     };
@@ -159,7 +159,7 @@ fn coerced<'a>(body: &Body<'_, 'a>, call: &Call<'a>, ty: &Ty, whole: Node<'a>, o
 }
 
 // An iterator over the elements of a copy, as `x.to_vec().into_iter()` and `for y in x.to_vec()`.
-fn iterated<'a>(body: &Body<'_, 'a>, call: &Call<'a>, ty: &Ty, whole: Node<'a>, out: &mut Output) {
+fn iterated<'a>(body: &Body<'a>, call: &Call<'a>, ty: &Ty, whole: Node<'a>, out: &mut Output) {
     let sequence = matches!(
         ty.peeled(),
         Ty::Slice(_) | Ty::Array(..) | Ty::Std("Vec" | "VecDeque" | "HashSet" | "BTreeSet", _)
@@ -192,7 +192,7 @@ fn iterated<'a>(body: &Body<'_, 'a>, call: &Call<'a>, ty: &Ty, whole: Node<'a>, 
 // expression is no iterator of a loop, or when the loop needs the items. `Some(true)` after a report. `None` when the
 // function does not show how the loop uses an item.
 fn looped_by_reference<'a>(
-    body: &Body<'_, 'a>,
+    body: &Body<'a>,
     call: &Call<'a>,
     whole: Node<'a>,
     owned: bool,
@@ -281,7 +281,7 @@ fn looped_by_reference<'a>(
 }
 
 // `&String::from_utf8(x.to_vec()).unwrap()` as a `&str`.
-fn decoded<'a>(body: &Body<'_, 'a>, call: &Call<'a>, ty: &Ty, around: &[Node<'a>], out: &mut Output) -> bool {
+fn decoded<'a>(body: &Body<'a>, call: &Call<'a>, ty: &Ty, around: &[Node<'a>], out: &mut Output) -> bool {
     let mut above = around.iter().rev().filter(|p| bare(**p).range() == p.range()).copied();
     let mut argument = call.node;
     let Some(from) = above.find(|p| match prefix(*p).filter(|(sign, _)| *sign == "&") {
@@ -328,7 +328,7 @@ fn decoded<'a>(body: &Body<'_, 'a>, call: &Call<'a>, ty: &Ty, around: &[Node<'a>
 }
 
 // An argument of a function of the crate with one bound, `AsRef` or `Deref`.
-fn passed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, ty: &Ty, around: &[Node<'a>], out: &mut Output) {
+fn passed<'a>(body: &Body<'a>, call: &Call<'a>, ty: &Ty, around: &[Node<'a>], out: &mut Output) {
     let above = around.iter().rev().filter(|p| bare(**p).range() == p.range()).copied();
     let mut argument = call.node;
     let mut function = None;
@@ -353,7 +353,7 @@ fn passed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, ty: &Ty, around: &[Node<'a>]
         }
         None => {
             let (file, start) = body.typed.function(first(f)?)?;
-            Some((body.exports.definition(file, start)?, index.checked_sub(1)?))
+            Some((body.definition(file, start)?, index.checked_sub(1)?))
         }
     });
     let Some((item, index)) = item else { return };
@@ -405,7 +405,7 @@ fn passed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, ty: &Ty, around: &[Node<'a>]
 }
 
 /// `list.contains(&x.to_string())`, and a getter of a map or a set with an owned copy as its key.
-pub(super) fn key<'a>(body: &Body<'_, 'a>, call: &Call<'a>, argument: Node<'a>, out: &mut Output) {
+pub(super) fn key<'a>(body: &Body<'a>, call: &Call<'a>, argument: Node<'a>, out: &mut Output) {
     let Some(copy) = prefix(argument)
         .filter(|(sign, _)| *sign == "&")
         .and_then(|(_, v)| Call::any(v))

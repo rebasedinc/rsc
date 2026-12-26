@@ -1,9 +1,41 @@
 use super::*;
 use comparisons::truth;
-use references::{enclosed, spanned};
 use returns::block_like_left;
 use rsc_analysis::{INTEGERS, Ty, Typed};
 use text::Text;
+
+const NEEDLESS_BOOL: &str = "clippy::needless_bool";
+const COMPLEX: &str = "clippy::overly_complex_bool_expr";
+const SIMPLE: &str = "clippy::nonminimal_bool";
+
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        &[NEEDLESS_BOOL],
+        Check::Node(&[Form::Fn, Form::Closure, Form::Async], return_guards),
+    ),
+    Row(&["clippy::needless_ifs"], Check::Node(&[Form::If], needless)),
+    Row(
+        &["clippy::if_same_then_else", "clippy::ifs_same_cond"],
+        Check::Node(&[Form::If], repeated),
+    ),
+    Row(
+        &[
+            "clippy::bool_to_int_with_if",
+            "clippy::collapsible_else_if",
+            "clippy::collapsible_if",
+            "clippy::comparison_chain",
+            "clippy::if_not_else",
+            "clippy::if_then_some_else_none",
+            "clippy::ifs_as_logical_ops",
+            "clippy::manual_assert",
+            NEEDLESS_BOOL,
+            "clippy::needless_bool_assign",
+        ],
+        Check::Node(&[Form::If], conditional),
+    ),
+    Row(&[COMPLEX], Check::Node(&[Form::Binary], complex)),
+    Row(&[SIMPLE], Check::Node(&[Form::Prefix], negated)),
+];
 
 fn disjunction(n: Node<'_>) -> bool {
     binary(n).is_some_and(|[_, op, _]| op.text() == b"||")
@@ -11,8 +43,11 @@ fn disjunction(n: Node<'_>) -> bool {
 
 // The sides of `a != b` for two values with the stated type `bool`.
 fn unequal<'a>(item: Node<'_>, test: Node<'a>) -> Option<(Node<'a>, Node<'a>)> {
-    let [a, op, b] = binary(test)?;
-    (src(op) == "!=" && ty(item, src(a)) == Some("bool") && ty(item, src(b)) == Some("bool")).then_some((a, b))
+    let (a, b) = op(test, "!=")?;
+    [a, b]
+        .iter()
+        .all(|v| ty(item, src(*v)) == Some("bool"))
+        .then_some((a, b))
 }
 
 // Replacing an if expression can change precedence or leave a bare expression after else.
@@ -26,13 +61,14 @@ enum Place {
 }
 
 impl Place {
-    // The place of an `if` that is no statement and no initializer.
-    fn of(item: Node<'_>, n: Node<'_>) -> Self {
-        let above = ancestors(item, n);
-        let (whole, above) = enclosed(&above, n);
-        match above.last() {
+    fn of(cx: &Cx<'_>, n: Node<'_>) -> Self {
+        let whole = cx.enclosed(n);
+        let last = |p: Node<'_>| p.child_nodes().last().is_some_and(|v| v.range() == n.range());
+        match cx.parents(whole).next() {
+            Some(p) if form(p) == Form::If && last(p) => Self::Else,
+            Some(p) if p.kind() == N::Statement && last(p) && one(p).is_some() => Self::Statement,
             Some(p) if matches!(p.kind(), N::Binary | N::LetChain | N::Range | N::Prefix) => Self::Operand,
-            Some(p) if p.kind() == N::Postfix && first(*p).is_some_and(|v| v.range() == whole.range()) => Self::Operand,
+            Some(p) if p.kind() == N::Postfix && first(p).is_some_and(|v| v.range() == whole.range()) => Self::Operand,
             _ => Self::Value,
         }
     }
@@ -53,8 +89,6 @@ impl Place {
         }
     }
 }
-
-const NEEDLESS_BOOL: &str = "clippy::needless_bool";
 
 // Before Rust 2024 a nested call such as `n.borrow()` can outlive `n` in a tail expression.
 // Each operand of a short-circuit operator already has its own temporary scope.
@@ -132,19 +166,13 @@ fn final_blocks(owner: Node<'_>) -> Vec<Node<'_>> {
 }
 
 // Only a function, closure or async block returns its last value to the same caller as `return`.
-fn return_guards(owner: Node<'_>, typed: Option<&Typed<'_>>, exports: Exports<'_>, found: &mut Vec<Report>) {
-    match owner.kind() {
-        N::Item if word(owner, "fn") => {}
-        N::Expression if word(owner, "|") || word(owner, "async") => {}
-        _ => return,
-    }
-    let guards = final_blocks(owner)
-        .into_iter()
-        .filter_map(|b| return_guard(b, typed, exports));
-    found.extend(guards);
+fn return_guards<'a>(cx: &Cx<'a>, owner: Node<'a>, out: &mut Output) {
+    let typed = if function(owner) { Some(owner) } else { cx.inner }.and_then(|f| cx.typed(f));
+    let blocks = final_blocks(owner).into_iter();
+    out.0.extend(blocks.filter_map(|b| return_guard(b, typed, cx)));
 }
 
-fn return_guard(block: Node<'_>, typed: Option<&Typed<'_>>, exports: Exports<'_>) -> Option<Report> {
+fn return_guard(block: Node<'_>, typed: Option<&Typed<'_>>, cx: &Cx<'_>) -> Option<Report> {
     let [before, Some(guard), Some(tail)] = block.child_nodes().fold([None; 3], |[_, a, b], c| [a, b, Some(c)]) else {
         return None;
     };
@@ -159,7 +187,7 @@ fn return_guard(block: Node<'_>, typed: Option<&Typed<'_>>, exports: Exports<'_>
         }
         match typed.named(path.range().start, &defaults::words(path), false)? {
             rsc_resolve::Named::Local(file, start) => {
-                let item = exports.definition(file, start)?;
+                let item = cx.definition(file, start)?;
                 Some(word(item, "struct") && word(item, "("))
             }
             _ => None,
@@ -198,114 +226,32 @@ fn return_guard(block: Node<'_>, typed: Option<&Typed<'_>>, exports: Exports<'_>
     Some(hit)
 }
 
-pub(super) fn run(
-    root: Node<'_>,
-    out: &mut Output,
-    enabled: &impl Fn(&'static str) -> bool,
-    minor: u32,
-    exports: Exports<'_>,
-    config: &ClippyConfig,
-) {
-    // Let chains need Rust 2024 and Rust 1.88.
-    let chains = root.edition() >= rsc_syntax::Edition::E2024 && minor >= 88;
-    const COMPLEX: &str = "clippy::overly_complex_bool_expr";
-    const SIMPLE: &str = "clippy::nonminimal_bool";
-    let complex = enabled(COMPLEX);
-    let simple = enabled(SIMPLE);
-    let guards = enabled(NEEDLESS_BOOL);
-    let mut priority = Output::default();
-    let mut pending: Vec<Report> = Vec::new();
-    for item in items(root) {
-        let start = out.0.len();
-        let mut statement = None;
-        // The functions around the current node.
-        let mut around: Vec<Node<'_>> = Vec::new();
-        // Preorder visits the entire then block before its else branch. Nested chains finish first.
-        let mut alternatives = Vec::new();
-        for n in item.descendants() {
-            while around.pop_if(|f| f.range().end <= n.range().start).is_some() {}
-            if function(n) {
-                around.push(n);
-            }
-            let holder = around.last().copied();
-            if guards {
-                return_guards(n, holder.and_then(|f| exports.typed(f)), exports, &mut pending);
-            }
-            if let Some(f) = holder {
-                comparisons::check(item, f, n, exports, out);
-            }
-            if n.kind() == N::Statement {
-                statement = Some(n);
-            } else if let Some(parts @ (_, _, no)) = branches(n) {
-                // Earlier statements can contain a closure with its own guard.
-                if let Some(i) = pending.iter().position(|r| r.finding.range.start == n.range().start) {
-                    out.0.push(pending.swap_remove(i));
-                    continue;
-                }
-                let place = if alternatives.pop_if(|start| *start == n.range().start).is_some() {
-                    Place::Else
-                } else if let Some(stmt) =
-                    statement.filter(|s| s.child_nodes().last().is_some_and(|v| v.range() == n.range()))
-                {
-                    if one(stmt).is_some() {
-                        Place::Statement
-                    } else {
-                        Place::Value
-                    }
-                } else {
-                    Place::of(item, n)
-                };
-                if let Some(other) = no.filter(|v| v.kind() == N::Expression) {
-                    alternatives.push(other.range().start);
-                }
-                if no.is_none() {
-                    needless(item, n, parts, statement, out);
-                } else if !matches!(place, Place::Else) {
-                    repeated(item, n, exports, config, out);
-                }
-                conditional(
-                    item,
-                    n,
-                    parts,
-                    place,
-                    chains,
-                    holder.and_then(|f| exports.typed(f)),
-                    out,
-                );
-            } else if n.kind() == N::Binary
-                && complex
-                && let Some([a, symbol, b]) = binary(n)
-                && symbol.text() == b"||"
-                && let Some((v, w)) = op(b, "&&")
-                && a.text() == v.text()
-            {
-                priority
-                    .add(COMPLEX, "this boolean expression contains a logic bug", n.range())
-                    .also(w.range())
-                    .replace(UNSPECIFIED, src(a).to_owned());
-            } else if simple
-                && n.kind() == N::Prefix
-                && n.text().starts_with(b"!")
-                && let Some(v) = arg(n)
-            {
-                if let Some(x) = src(v).strip_prefix('!') {
-                    out.add(SIMPLE, "this boolean expression can be simplified", n.range())
-                        .replace(UNSPECIFIED, x.to_owned());
-                } else if let Some(x) = method(v, "is_some") {
-                    out.add(SIMPLE, "this boolean expression can be simplified", n.range())
-                        .replace(MACHINE, format!("{}.is_none()", src(x)));
-                }
-            }
-        }
-        // Clippy reports logic bugs before the other findings in the same item.
-        if !priority.0.is_empty() {
-            out.0.splice(start..start, priority.0.drain(..));
-        }
+fn complex<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    if let Some([a, symbol, b]) = binary(n)
+        && symbol.text() == b"||"
+        && let Some((v, _)) = op(b, "&&")
+        && a.text() == v.text()
+    {
+        out.add(COMPLEX, "this boolean expression contains a logic bug", n.range())
+            .replace(UNSPECIFIED, src(a).to_owned());
+    }
+}
+
+fn negated<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let Some(v) = arg(n).filter(|_| n.text().starts_with(b"!")) else {
+        return;
+    };
+    if let Some(x) = src(v).strip_prefix('!') {
+        out.add(SIMPLE, "this boolean expression can be simplified", n.range())
+            .replace(UNSPECIFIED, x.to_owned());
+    } else if let Some(x) = method(v, "is_some") {
+        out.add(SIMPLE, "this boolean expression can be simplified", n.range())
+            .replace(MACHINE, format!("{}.is_none()", src(x)));
     }
 }
 
 // `Some(value)` ends the first block. The second block is `None`.
-fn optional(item: Node<'_>, n: Node<'_>, (test, yes, other): (Node<'_>, Node<'_>, Node<'_>), out: &mut Output) {
+fn optional(cx: &Cx<'_>, n: Node<'_>, (test, yes, other): (Node<'_>, Node<'_>, Node<'_>), out: &mut Output) {
     let (Some(last), Some((none, true))) = (yes.child_nodes().last(), branch(other)) else {
         return;
     };
@@ -337,7 +283,7 @@ fn optional(item: Node<'_>, n: Node<'_>, (test, yes, other): (Node<'_>, Node<'_>
     let hit = out.add(
         "clippy::if_then_some_else_none",
         format!("this could be simplified with `bool::{name}`"),
-        spanned(item, n),
+        cx.span(n),
     );
     let (block, call) = (yes.range(), some.range());
     let (open, close) = if single {
@@ -358,28 +304,21 @@ fn branch(block: Node<'_>) -> Option<(Node<'_>, bool)> {
 
 // The pinned `needless_ifs`: a statement `if test {}` without a semicolon that is not the value of its block. The block
 // holds only braces and whitespace: a comment keeps the branch. The condition stays when it can have an effect.
-fn needless(
-    item: Node<'_>,
-    n: Node<'_>,
-    (test, yes, _): (Node<'_>, Node<'_>, Option<Node<'_>>),
-    statement: Option<Node<'_>>,
-    out: &mut Output,
-) {
+fn needless<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let Some((test, yes, None)) = branches(n) else { return };
     let empty = src(yes)
         .bytes()
         .all(|b| matches!(b, b'{' | b'}' | b'\x0b') || b.is_ascii_whitespace());
-    let whole = |s: &Node<'_>| {
-        s.child_nodes().last().is_some_and(|v| v.range() == n.range())
-            && s.child_nodes()
-                .all(|c| c.kind() == N::Attribute || c.range() == n.range())
-            && !word(*s, ";")
-            && !word(*s, "let")
-    };
-    let Some(stmt) = statement.filter(|s| empty && !matches!(test.kind(), N::Let | N::LetChain) && whole(s)) else {
+    if !empty || matches!(test.kind(), N::Let | N::LetChain) {
+        return;
+    }
+    let mut around = cx.parents(n);
+    let whole = |s: &Node<'_>| s.kind() == N::Statement && !word(*s, ";") && !word(*s, "let");
+    let Some(stmt) = around.next().filter(whole) else {
         return;
     };
-    let block = ancestors(item, stmt).pop();
-    if block
+    if around
+        .next()
         .and_then(|b| b.child_nodes().last())
         .is_none_or(|last| last.range() == stmt.range())
     {
@@ -397,22 +336,24 @@ fn needless(
 }
 
 // The pinned `ifs_same_cond` and `if_same_then_else` read a whole `if` chain from its first `if`.
-fn repeated(item: Node<'_>, n: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, out: &mut Output) {
+fn repeated<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    if !matches!(branches(n), Some((_, _, Some(_)))) || matches!(Place::of(cx, n), Place::Else) {
+        return;
+    }
     let (tests, blocks) = equal::chain(n);
     // The same method call can give another value when its receiver can change.
     let equal = |a: Node<'_>, b: Node<'_>| match a.method_receiver() {
-        Some(receiver) => equal::code(a, b) && stable(item, receiver, exports, config),
+        Some(receiver) => equal::code(a, b) && stable(receiver, cx),
         None => equal::value(a, b),
     };
     for group in equal::groups(&tests, equal) {
-        let mut spans = group.iter().map(|n| n.range());
-        let Some(first) = spans.next() else { continue };
-        let hit = out.add(
-            "clippy::ifs_same_cond",
-            "these `if` branches have the same condition",
-            first,
-        );
-        hit.locations.extend(spans);
+        if let Some(first) = group.first() {
+            out.add(
+                "clippy::ifs_same_cond",
+                "these `if` branches have the same condition",
+                first.range(),
+            );
+        }
     }
     let binds = |i: usize| tests.get(i).is_some_and(|t| matches!(t.kind(), N::Let | N::LetChain));
     for (i, pair) in blocks.windows(2).enumerate() {
@@ -421,15 +362,14 @@ fn repeated(item: Node<'_>, n: Node<'_>, exports: Exports<'_>, config: &ClippyCo
             && !binds(i + 1)
             && equal::blocks(a, b)
         {
-            out.add("clippy::if_same_then_else", "this `if` has identical blocks", a.range())
-                .also(b.range());
+            out.add("clippy::if_same_then_else", "this `if` has identical blocks", a.range());
         }
     }
 }
 
 // A local of a plain `let x = value`, with a type that holds no cell and is no mutable pointer. The setting can name a
 // cell that counts as none.
-fn stable(item: Node<'_>, receiver: Node<'_>, exports: Exports<'_>, config: &ClippyConfig) -> bool {
+fn stable(receiver: Node<'_>, cx: &Cx<'_>) -> bool {
     fn frozen(ty: &rsc_analysis::Ty, ignored: &[&str]) -> bool {
         use rsc_analysis::Ty;
         let cell = |module: &str, name: &str| {
@@ -445,30 +385,26 @@ fn stable(item: Node<'_>, receiver: Node<'_>, exports: Exports<'_>, config: &Cli
             Ty::Tuple(parts) | Ty::Std(_, parts) => parts.iter().all(|p| frozen(p, ignored)),
         }
     }
-    let ignored = config.strings("ignore-interior-mutability");
+    let ignored = cx.config.strings("ignore-interior-mutability");
     let at = receiver.range().start;
-    let Some(typed) = holder(item, at)
-        .filter(|_| identifier(receiver))
-        .and_then(|f| exports.typed(f))
-    else {
+    let Some(typed) = cx.inner.filter(|_| identifier(receiver)).and_then(|f| cx.typed(f)) else {
         return false;
     };
     let locals = typed.locals();
     let fixed =
-        |l: &rsc_analysis::Local| l.value.is_some() && !slice(item, 0..l.name.start).trim_end().ends_with("mut");
+        |l: &rsc_analysis::Local| l.value.is_some() && !slice(receiver, 0..l.name.start).trim_end().ends_with("mut");
     locals.at(at).and_then(|i| locals.get(i)).is_some_and(fixed)
         && typed.ty(receiver).is_some_and(|t| frozen(&t, &ignored))
 }
 
-fn conditional(
-    item: Node<'_>,
-    n: Node<'_>,
-    (test, yes, no): (Node<'_>, Node<'_>, Option<Node<'_>>),
-    place: Place,
-    chains: bool,
-    typed: Option<&Typed<'_>>,
-    out: &mut Output,
-) {
+fn conditional<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let (Some((test, yes, no)), Some(item)) = (branches(n), cx.top) else {
+        return;
+    };
+    let place = Place::of(cx, n);
+    let typed = cx.inner.and_then(|f| cx.typed(f));
+    // Let chains need Rust 2024 and Rust 1.88.
+    let chains = n.edition() >= rsc_syntax::Edition::E2024 && cx.minor >= 88;
     let binding = matches!(test.kind(), N::Let | N::LetChain);
     let c = src(test);
     let Some(other) = no else {
@@ -553,7 +489,7 @@ fn conditional(
         return;
     }
     let mut invert = |message: &'static str, positive: &str| {
-        out.add("clippy::if_not_else", message, spanned(item, n))
+        out.add("clippy::if_not_else", message, cx.span(n))
             .replace(MACHINE, format!("if {positive} {} else {}", src(other), src(yes)));
     };
     if test.kind() == N::Prefix
@@ -565,10 +501,10 @@ fn conditional(
     }
     // Clippy reports only the first `if` of a chain.
     if !binding && !matches!(place, Place::Else) {
-        optional(item, n, (test, yes, other), out);
+        optional(cx, n, (test, yes, other), out);
     }
     if !binding && !comment(n, n.range()) {
-        literals(item, n, (test, yes, other), place, typed, out);
+        literals(cx, n, (test, yes, other), place, typed, out);
     }
     let (Some((a, then_value)), Some((b, else_value))) = (branch(yes), branch(other)) else {
         return;
@@ -603,7 +539,7 @@ fn conditional(
             let hit = out.add(
                 "clippy::bool_to_int_with_if",
                 "boolean to int conversion using if",
-                spanned(item, n),
+                cx.span(n),
             );
             if let Some(Ty::Std(name, _)) = typed.and_then(|t| t.ty(a))
                 && INTEGERS.contains(&name)
@@ -620,7 +556,7 @@ fn conditional(
             out.add(
                 "clippy::ifs_as_logical_ops",
                 "`if` expression that could be written as a logical && expression",
-                spanned(item, n),
+                cx.span(n),
             )
             .replace(MACHINE, text);
         }
@@ -630,7 +566,7 @@ fn conditional(
 
 // The pinned `needless_bool` and `needless_bool_assign`: both branches give, return or assign `true` or `false`.
 fn literals(
-    item: Node<'_>,
+    cx: &Cx<'_>,
     n: Node<'_>,
     (test, yes, other): (Node<'_>, Node<'_>, Node<'_>),
     place: Place,
@@ -641,7 +577,7 @@ fn literals(
         let text = Text::of(test, typed);
         if positive { text } else { text.not() }
     };
-    let span = || spanned(item, n);
+    let span = || cx.span(n);
     // Whether the branch returns, and its value.
     let form = |block: Node<'_>| {
         let value = only(block);

@@ -21,14 +21,7 @@ struct Pair<'a> {
 }
 
 /// Check the arms of a `match`, or the branches of an `if let`.
-pub(super) fn check<'a>(
-    body: &Body<'_, 'a>,
-    node: Node<'a>,
-    scrutinee: Node<'a>,
-    arms: &[Arm<'a>],
-    on: On<'_>,
-    out: &mut Output,
-) {
+pub(super) fn check<'a>(body: &Body<'a>, node: Node<'a>, scrutinee: Node<'a>, arms: &[Arm<'a>], out: &mut Output) {
     let [a, b] = arms else { return };
     // The methods of `Option` and `Result` are not `const`.
     if a.guard.is_some() || b.guard.is_some() || body.constant(node).is_some() {
@@ -52,7 +45,7 @@ pub(super) fn check<'a>(
                 other: Arm { ..*other },
                 last,
             };
-            pair.replaced(body, on, out);
+            pair.replaced(body, out);
             pair.converted(body, out);
         }
     }
@@ -60,14 +53,14 @@ pub(super) fn check<'a>(
 
 impl<'a> Pair<'a> {
     /// Whether an expression is the name that the pattern binds.
-    fn named(&self, body: &Body<'_, 'a>, n: Node<'a>) -> bool {
+    fn named(&self, body: &Body<'a>, n: Node<'a>) -> bool {
         let locals = body.typed.locals();
         let local = locals.at(n.range().start).filter(|_| identifier(n));
         local.is_some() && local == locals.at(self.name.start)
     }
 
     /// Whether a method can take the value: it is `Copy` or a temporary, or nothing uses its local after the `match`.
-    fn movable(&self, body: &Body<'_, 'a>) -> bool {
+    fn movable(&self, body: &Body<'a>) -> bool {
         let field = |n: Node<'a>| n.kind() == N::Postfix && !src(n).ends_with([')', ']', '?']) && !word(n, "await");
         let mut at = unwrapped(self.scrutinee);
         let place = match at.kind() {
@@ -91,16 +84,19 @@ impl<'a> Pair<'a> {
     }
 
     /// The text in the place of the `match`. The `else` part of another `if` needs a block.
-    fn placed(&self, body: &Body<'_, 'a>, text: String) -> String {
-        let around = ancestors(body.function, self.node);
-        match around.last().filter(|_| maps::otherwise(body.function, self.node)) {
-            Some(parent) => reindent(&format!("{{\n    {text}\n}}"), indent(*parent).len()),
+    fn placed(&self, body: &Body<'a>, text: String) -> String {
+        match body
+            .parents(self.node)
+            .next()
+            .filter(|_| maps::otherwise(body, self.node))
+        {
+            Some(parent) => reindent(&format!("{{\n    {text}\n}}"), indent(parent).len()),
             None => text,
         }
     }
 
     /// `manual_unwrap_or` and `manual_unwrap_or_default`.
-    fn replaced(&self, body: &Body<'_, 'a>, on: On<'_>, out: &mut Output) {
+    fn replaced(&self, body: &Body<'a>, out: &mut Output) {
         let typed = body.typed;
         let owner = match self.variant {
             "Some" => "Option",
@@ -123,7 +119,7 @@ impl<'a> Pair<'a> {
         }
         let span = body.span(self.node);
         let value_text = receiver(self.scrutinee);
-        if on(DEFAULT, self.node) && default(body, other) {
+        if body.on(DEFAULT, self.node.range().start) && default(body, other) {
             let kind = if self.other.pattern.is_some() {
                 "match"
             } else {
@@ -168,7 +164,7 @@ impl<'a> Pair<'a> {
 
     /// Whether both bodies have one type and the pattern takes the value by itself. The compiler can adjust a reference or
     /// a pointer to the type of the other body.
-    fn agree(&self, body: &Body<'_, 'a>, value: Node<'a>, other: Node<'a>) -> bool {
+    fn agree(&self, body: &Body<'a>, value: Node<'a>, other: Node<'a>) -> bool {
         let fixed = |ty: &Ty| {
             !matches!(
                 ty,
@@ -184,7 +180,7 @@ impl<'a> Pair<'a> {
     }
 
     /// `manual_ok_err`.
-    fn converted(&self, body: &Body<'_, 'a>, out: &mut Output) {
+    fn converted(&self, body: &Body<'a>, out: &mut Output) {
         let typed = body.typed;
         let (method, opposite) = match self.variant {
             "Ok" => ("ok", "Err"),
@@ -231,7 +227,7 @@ impl<'a> Pair<'a> {
     }
 
     /// Whether a pattern takes each value with the other variant.
-    fn rest(&self, body: &Body<'_, 'a>, pattern: Node<'a>, variant: &str) -> bool {
+    fn rest(&self, body: &Body<'a>, pattern: Node<'a>, variant: &str) -> bool {
         match shape(pattern) {
             Shape::Wild | Shape::Path(_) | Shape::Name(_, _, None) => self.last,
             Shape::Variant(path, _) => body.typed.variant(path) == Some(variant),
@@ -242,7 +238,7 @@ impl<'a> Pair<'a> {
 }
 
 /// Whether an expression gives the default value of its type, as the pinned `is_default_equivalent` reads it.
-fn default<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> bool {
+fn default<'a>(body: &Body<'a>, n: Node<'a>) -> bool {
     let n = maps::plain(n);
     let typed = body.typed;
     let empty = |n: Node<'a>| n.kind() == N::Aggregate && src(n).starts_with('[') && n.child_nodes().next().is_none();
@@ -277,7 +273,7 @@ fn default<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> bool {
 }
 
 /// Whether the `Default` implementation of a type of the crate only calls the function that the expression calls.
-fn implemented<'a>(body: &Body<'_, 'a>, own: &Ty, call: Node<'a>, name: &str) -> bool {
+fn implemented<'a>(body: &Body<'a>, own: &Ty, call: Node<'a>, name: &str) -> bool {
     let types = body.typed.types();
     let item = types.declaration(own).map(|(_, i)| i.range());
     let gives = body
@@ -304,7 +300,7 @@ fn implemented<'a>(body: &Body<'_, 'a>, own: &Ty, call: Node<'a>, name: &str) ->
 }
 
 /// `match_wild_err_arm`: an arm `Err(_)` that only panics.
-pub(super) fn panics<'a>(body: &Body<'_, 'a>, arms: &[Arm<'a>], out: &mut Output) {
+pub(super) fn panics<'a>(body: &Body<'a>, arms: &[Arm<'a>], out: &mut Output) {
     let locals = body.typed.locals();
     for arm in arms {
         let Some((pattern, Shape::Variant(path, parts))) = arm.pattern.map(|p| (held(p), shape(p))) else {

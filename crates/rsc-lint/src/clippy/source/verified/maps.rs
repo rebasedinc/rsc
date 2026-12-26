@@ -2,7 +2,7 @@
 //! `match_as_ref`, `needless_match`, `manual_map` and `manual_filter`.
 
 use super::body::Body;
-use super::references::{prefix, spanned};
+use super::references::prefix;
 use super::*;
 use rsc_analysis::{SelfKind, Ty, Typed};
 
@@ -65,7 +65,7 @@ struct Test<'a> {
 }
 
 /// Check a `match` expression.
-pub(super) fn matched<'a>(view: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn matched<'a>(view: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let (Some(scrutinee), Some(arms)) = (first(n), arms(n)) else {
         return;
     };
@@ -86,7 +86,7 @@ pub(super) fn matched<'a>(view: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
         out.add(
             "clippy::needless_match",
             "this match expression is unnecessary",
-            spanned(view.function, n),
+            view.span(n),
         )
         .replace(MACHINE, src(scrutinee).to_owned());
     }
@@ -94,7 +94,7 @@ pub(super) fn matched<'a>(view: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
 }
 
 /// Check an `if let` with an `else` branch.
-pub(super) fn tested<'a>(view: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn tested<'a>(view: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let Some((test, yes, Some(no))) = branches(n) else {
         return;
     };
@@ -108,18 +108,18 @@ pub(super) fn tested<'a>(view: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
         marked: false,
     };
     rebuilt(view, n, scrutinee, &[arm(Some(pattern), yes), arm(None, no)], out);
-    if !otherwise(view.function, n) && branched(view.typed, n) && unchanged(view, n, scrutinee) {
+    if !otherwise(view, n) && branched(view.typed, n) && unchanged(view, n, scrutinee) {
         out.add(
             "clippy::needless_match",
             "this if-let expression is unnecessary",
-            spanned(view.function, n),
+            view.span(n),
         )
         .replace(MACHINE, src(scrutinee).to_owned());
     }
 }
 
 /// Check `option.and_then(|x| if test { Some(x) } else { None })`.
-pub(super) fn chained<'a>(view: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn chained<'a>(view: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let typed = view.typed;
     let (Some(receiver), Some(taken), None) = (method(n, "and_then"), arg(n), n.child_nodes().nth(2)) else {
         return;
@@ -283,7 +283,7 @@ fn option(ty: Option<&Ty>) -> Option<&Ty> {
 }
 
 // `None => None` with `Some(ref x) => Some(x)`.
-fn borrowed<'a>(view: &Body<'_, 'a>, n: Node<'a>, scrutinee: Node<'a>, arms: &[Arm<'a>], out: &mut Output) {
+fn borrowed<'a>(view: &Body<'a>, n: Node<'a>, scrutinee: Node<'a>, arms: &[Arm<'a>], out: &mut Output) {
     let typed = view.typed;
     let Some(choice) = choice(typed, arms).filter(|c| !c.wild && c.references == 0) else {
         return;
@@ -317,7 +317,7 @@ fn borrowed<'a>(view: &Body<'_, 'a>, n: Node<'a>, scrutinee: Node<'a>, arms: &[A
         Some(_) => return,
         None => (typed.coerces(value) == Some(false)).then(|| text(exclusive, "")),
     };
-    let hit = out.add(rule, message, spanned(view.function, n));
+    let hit = out.add(rule, message, view.span(n));
     if let Some(edit) = edit {
         hit.replace(MACHINE, edit);
     }
@@ -394,12 +394,12 @@ fn branched(typed: &Typed<'_>, n: Node<'_>) -> bool {
 }
 
 // Whether the value of `n` reaches a `let` or the result of a free function with the type of the scrutinee.
-fn unchanged<'a>(view: &Body<'_, 'a>, n: Node<'a>, scrutinee: Node<'a>) -> bool {
+fn unchanged<'a>(view: &Body<'a>, n: Node<'a>, scrutinee: Node<'a>) -> bool {
     let typed = view.typed;
     let own = typed.ty(scrutinee).filter(certain);
     let same = |place: Option<Ty>| own.is_some() && place == own;
     let mut at = n;
-    for parent in ancestors(view.function, n).into_iter().rev() {
+    for parent in view.parents(n) {
         match parent.kind() {
             N::Statement if word(parent, "let") => {
                 return same(match child(parent, N::Type) {
@@ -414,9 +414,11 @@ fn unchanged<'a>(view: &Body<'_, 'a>, n: Node<'a>, scrutinee: Node<'a>) -> bool 
                 }
             }
             N::Item => {
-                let free = ancestors(view.root, parent)
-                    .last()
-                    .is_none_or(|p| !word(*p, "impl") && !word(*p, "trait"));
+                let free = view
+                    .cx
+                    .parents(parent)
+                    .next()
+                    .is_none_or(|p| !matches!(form(p), Form::Impl | Form::Trait));
                 return free && !word(parent, "async") && same(Some(typed.result()));
             }
             // The body of an arm has no type of its own in the pinned rule.
@@ -444,15 +446,15 @@ fn unchanged<'a>(view: &Body<'_, 'a>, n: Node<'a>, scrutinee: Node<'a>) -> bool 
 }
 
 /// Whether `n` is the `else` part of an `if`.
-pub(super) fn otherwise(function: Node<'_>, n: Node<'_>) -> bool {
-    ancestors(function, n)
-        .last()
-        .and_then(|p| branches(*p))
+pub(super) fn otherwise(cx: &Cx<'_>, n: Node<'_>) -> bool {
+    cx.parents(n)
+        .next()
+        .and_then(branches)
         .is_some_and(|(_, _, no)| no.is_some_and(|no| no.range() == n.range()))
 }
 
 // Report `manual_map` or `manual_filter`.
-fn rebuilt<'a>(view: &Body<'_, 'a>, n: Node<'a>, scrutinee: Node<'a>, arms: &[Arm<'a>], out: &mut Output) {
+fn rebuilt<'a>(view: &Body<'a>, n: Node<'a>, scrutinee: Node<'a>, arms: &[Arm<'a>], out: &mut Output) {
     let typed = view.typed;
     // The methods of `Option` are not `const`.
     let Some(choice) = choice(typed, arms).filter(|_| view.constant(n).is_none()) else {
@@ -523,13 +525,13 @@ fn rebuilt<'a>(view: &Body<'_, 'a>, n: Node<'a>, scrutinee: Node<'a>, arms: &[Ar
     } else {
         return;
     };
-    if adjusted(view, n) || !movable(view, value) || conflict(typed, scrutinee, value, mode) {
+    if adjusted(view, n) || !movable(view, value) || conflict(view, scrutinee, value, mode) {
         return;
     }
-    let hit = out.add(rule.0, rule.1, spanned(view.function, n));
+    let hit = out.add(rule.0, rule.1, view.span(n));
     if let (Some(mode), Some(body)) = (mode, body) {
         let edit = format!("{}.{body}", source(scrutinee, mode));
-        let nested = otherwise(view.function, n);
+        let nested = otherwise(view, n);
         hit.replace(MACHINE, if nested { format!("{{ {edit} }}") } else { edit });
     }
 }
@@ -664,7 +666,7 @@ fn unit(typed: &Typed<'_>, value: Node<'_>) -> bool {
 
 // The condition of `if test { Some(x) } else { None }` or of its reverse for the binding `x` of the pattern. A condition
 // that can change the value gives none, because `Option::filter` lends it.
-fn filtered<'a>(view: &Body<'_, '_>, pattern: Node<'a>, body: Node<'a>, scrutinee: Node<'_>) -> Option<Test<'a>> {
+fn filtered<'a>(view: &Body<'_>, pattern: Node<'a>, body: Node<'a>, scrutinee: Node<'_>) -> Option<Test<'a>> {
     let typed = view.typed;
     let (name, mode, _) = named(pattern)?;
     let (condition, yes, no) = branches(bare(layer(body).unwrap_or(body)))?;
@@ -689,7 +691,7 @@ fn filtered<'a>(view: &Body<'_, '_>, pattern: Node<'a>, body: Node<'a>, scrutine
             .locals()
             .within(condition.range())
             .filter(|(_, index)| *index == local)
-            .any(|(at, _)| matches!(usage(typed, condition, &at), Use::Exclusive | Use::Unknown))
+            .any(|(at, _)| matches!(usage(view, condition, &at), Use::Exclusive | Use::Unknown))
     };
     (fixed || !changes()).then(|| Test {
         condition,
@@ -702,7 +704,7 @@ fn filtered<'a>(view: &Body<'_, '_>, pattern: Node<'a>, body: Node<'a>, scrutine
 
 // The parameter of the closure for `Option::filter`, which gets a reference to the value. `None` when the condition can
 // need another text for that reference.
-fn parameter(view: &Body<'_, '_>, test: &Test<'_>, scrutinee: Node<'_>, mode: Mode) -> Option<String> {
+fn parameter(view: &Body<'_>, test: &Test<'_>, scrutinee: Node<'_>, mode: Mode) -> Option<String> {
     let typed = view.typed;
     if matches!(test.condition.kind(), N::Let | N::LetChain) {
         return None;
@@ -734,7 +736,7 @@ fn parameter(view: &Body<'_, '_>, test: &Test<'_>, scrutinee: Node<'_>, mode: Mo
 }
 
 // Whether the value in the `Option` that the scrutinee gives is `Copy`.
-fn copies(view: &Body<'_, '_>, scrutinee: Node<'_>) -> Option<bool> {
+fn copies(view: &Body<'_>, scrutinee: Node<'_>) -> Option<bool> {
     let typed = view.typed;
     let ty = typed.ty(scrutinee)?;
     typed.holds(option(Some(ty.peeled()))?, "marker::Copy")
@@ -753,16 +755,14 @@ fn accessed(n: Node<'_>) -> Option<Node<'_>> {
 
 // Whether the compiler adjusts the whole expression at its place: the receiver of a method that borrows it, or an
 // operand of a comparison.
-fn adjusted(view: &Body<'_, '_>, n: Node<'_>) -> bool {
-    let chain = ancestors(view.function, n);
-    let mut above = chain.iter().rev().skip_while(|p| bare(**p).range() != p.range());
-    match above.next() {
+fn adjusted(view: &Body<'_>, n: Node<'_>) -> bool {
+    match view.around(n).next() {
         Some(p) if p.kind() == N::Binary => {
-            binary(*p).is_some_and(|[_, o, _]| matches!(src(o), "==" | "!=" | "<" | ">" | "<=" | ">="))
+            binary(p).is_some_and(|[_, o, _]| matches!(src(o), "==" | "!=" | "<" | ">" | "<=" | ">="))
         }
-        Some(p) if accessed(*p).is_some_and(|v| v.range().contains(&n.range().start)) => {
+        Some(p) if accessed(p).is_some_and(|v| v.range().contains(&n.range().start)) => {
             let own = Ty::Std("Option", vec![Ty::Unknown]);
-            let name = ident_of(*p).map_or("", |r| slice(*p, r));
+            let name = ident_of(p).map_or("", |r| slice(p, r));
             view.typed.inherent(&own, name) != Some(SelfKind::Value)
         }
         _ => false,
@@ -771,7 +771,7 @@ fn adjusted(view: &Body<'_, '_>, n: Node<'_>) -> bool {
 
 // Whether a closure can hold the expression, as the pinned `can_move_expr_to_closure` decides: no jump leaves it, and it
 // moves no part out of a local. A macro with an unknown expansion can hold a jump.
-fn movable(view: &Body<'_, '_>, value: Node<'_>) -> bool {
+fn movable(view: &Body<'_>, value: Node<'_>) -> bool {
     let mut stack = vec![value];
     while let Some(n) = stack.pop() {
         match n.kind() {
@@ -779,7 +779,7 @@ fn movable(view: &Body<'_, '_>, value: Node<'_>) -> bool {
             N::Expression if closure(n) => continue,
             N::Expression if word(n, "return") || word(n, "yield") => return false,
             N::Expression if word(n, "break") || word(n, "continue") => {
-                if !stays(view.function, value, n) {
+                if !stays(view, value, n) {
                     return false;
                 }
             }
@@ -815,15 +815,14 @@ fn movable(view: &Body<'_, '_>, value: Node<'_>) -> bool {
 }
 
 // Whether a `break` or a `continue` ends a loop inside the value.
-fn stays(function: Node<'_>, value: Node<'_>, jump: Node<'_>) -> bool {
+fn stays(view: &Body<'_>, value: Node<'_>, jump: Node<'_>) -> bool {
     let label = jump.children().find_map(|c| match c {
         Element::Token(Kind::Lifetime | Kind::RawLifetime, r) => Some(slice(jump, r)),
         _ => None,
     });
-    ancestors(value, jump)
-        .into_iter()
-        .filter(|l| l.kind() == N::Expression && ["loop", "while", "for"].iter().any(|w| word(*l, w)))
-        .any(|l| label.is_none_or(|label| looped(function, l).1.is_some_and(|r| slice(jump, r) == label)))
+    view.between(value, jump)
+        .filter(|l| matches!(form(*l), Form::Loop | Form::While | Form::For))
+        .any(|l| label.is_none_or(|label| view.looped(l).1.is_some_and(|r| slice(jump, r) == label)))
 }
 
 // Whether the name at the offset is a local that the value does not declare.
@@ -836,7 +835,7 @@ fn outside(typed: &Typed<'_>, value: Node<'_>, at: usize) -> bool {
 }
 
 // Whether a macro group reads a field of a local that the code can move in parts.
-fn fields_in(view: &Body<'_, '_>, call: Node<'_>) -> bool {
+fn fields_in(view: &Body<'_>, call: Node<'_>) -> bool {
     let tokens: Vec<_> = call
         .tokens()
         .filter(|(k, _)| *k != Kind::Whitespace)
@@ -853,7 +852,7 @@ fn fields_in(view: &Body<'_, '_>, call: Node<'_>) -> bool {
 
 // Whether the code can move a field out of the local at the offset, as the pinned `can_partially_move_ty` decides. A type
 // that is not known can lose a part.
-fn parted(view: &Body<'_, '_>, at: usize, name: &str) -> bool {
+fn parted(view: &Body<'_>, at: usize, name: &str) -> bool {
     let Some(ty) = view.typed.place(at, name, &[]) else {
         return true;
     };
@@ -865,7 +864,7 @@ fn parted(view: &Body<'_, '_>, at: usize, name: &str) -> bool {
         Ty::Param(_) | Ty::Std("Box" | "Rc" | "Arc" | "Vec", _) => false,
         Ty::Std(_, args) => !args.iter().all(|a| view.typed.copy(a)),
         Ty::Local(..) => {
-            let types = view.exports.krate.types;
+            let types = view.cx.krate.types;
             !types.implements(&ty, "ops::Drop") && types.fields(&ty).iter().any(|f| !view.typed.copy(f))
         }
         _ => true,
@@ -873,7 +872,7 @@ fn parted(view: &Body<'_, '_>, at: usize, name: &str) -> bool {
 }
 
 // Whether the closure would use the local that the scrutinee borrows, although the borrow excludes that use.
-fn conflict(typed: &Typed<'_>, scrutinee: Node<'_>, value: Node<'_>, mode: Option<Mode>) -> bool {
+fn conflict(view: &Body<'_>, scrutinee: Node<'_>, value: Node<'_>, mode: Option<Mode>) -> bool {
     if mode == Some(Mode::Value) {
         return false;
     }
@@ -883,25 +882,26 @@ fn conflict(typed: &Typed<'_>, scrutinee: Node<'_>, value: Node<'_>, mode: Optio
     }
     let Some(local) = Some(base)
         .filter(|b| b.kind() == N::Path)
-        .and_then(|b| typed.locals().at(b.range().start))
+        .and_then(|b| view.typed.locals().at(b.range().start))
     else {
         return false;
     };
-    typed
+    view.typed
         .locals()
         .within(value.range())
         .filter(|(_, index)| *index == local)
-        .any(|(at, _)| mode != Some(Mode::Shared) || usage(typed, value, &at) != Use::Shared)
+        .any(|(at, _)| mode != Some(Mode::Shared) || usage(view, value, &at) != Use::Shared)
 }
 
 // How an expression uses the local at a name in it, as the pinned `capture_local_usage`.
-pub(super) fn usage(typed: &Typed<'_>, value: Node<'_>, at: &Span) -> Use {
+pub(super) fn usage(view: &Body<'_>, value: Node<'_>, at: &Span) -> Use {
+    let typed = view.typed;
     let Some(path) = nodes(value, N::Path).find(|p| p.range() == *at) else {
         return hidden_use(typed, value, at);
     };
     let (mut ty, mut taken, mut child) = (typed.ty(path), true, path);
-    let mut above = ancestors(value, path);
-    while let Some(parent) = above.pop() {
+    let mut above = view.between(value, path).peekable();
+    while let Some(parent) = above.next() {
         let borrowed = |ty: &Option<Ty>| match ty {
             Some(Ty::Ref(true, _)) => Use::Exclusive,
             None => Use::Unknown,
@@ -927,7 +927,7 @@ pub(super) fn usage(typed: &Typed<'_>, value: Node<'_>, at: &Span) -> Use {
             }
             N::Postfix if accessed(parent).is_some_and(|v| v.range() == child.range()) => {
                 let call = above
-                    .last()
+                    .peek()
                     .filter(|c| method_name(**c).is_some() && first(**c).is_some_and(|f| f.range() == parent.range()));
                 if call.is_none() {
                     ty = typed.ty(parent);

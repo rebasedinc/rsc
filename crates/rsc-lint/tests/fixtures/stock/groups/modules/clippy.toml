@@ -1,3 +1,2 @@
-max-include-file-size = 16
 standard-macro-braces = [{name="print",brace="{"}]
 source-item-ordering = ["enum"]

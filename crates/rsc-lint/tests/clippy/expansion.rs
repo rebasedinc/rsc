@@ -350,8 +350,7 @@ fn checked_import_deletions() {
     let removals = |src: &str, edition| {
         let mut proved = BTreeSet::new();
         with_checked(
-            src,
-            edition,
+            &crate::Case::new(src, edition),
             |rule| rule == "clippy::single_component_path_imports",
             |hit| {
                 let (span, sure) = (hit.range.clone(), hit.proved);

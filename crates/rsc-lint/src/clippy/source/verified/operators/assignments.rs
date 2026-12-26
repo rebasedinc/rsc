@@ -23,7 +23,7 @@ fn assignable(n: Node<'_>) -> bool {
     }
 }
 
-pub(super) fn assigned<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn assigned<'a>(body: &Body<'a>, o: &Operation<'a>, out: &mut Output) {
     if !assignable(o.left) {
         return;
     }
@@ -31,26 +31,26 @@ pub(super) fn assigned<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Out
         out.add(
             "clippy::assign_op_pattern",
             "manual implementation of an assign operation",
-            o.span.clone(),
+            body.span(o.node),
         )
         .replace(MACHINE, format!("{} {sign}= {}", src(o.left), src(other)));
     }
     if equal::typed(body, o.left, o.right) {
         let message = format!("self-assignment of `{}` to `{}`", src(o.right), src(o.left));
-        out.add("clippy::self_assignment", message, o.span.clone());
+        out.add("clippy::self_assignment", message, body.span(o.node));
     }
     if let Some(name) = emptied(body, o) {
         out.add(
             "clippy::new_instead_of_clear",
             "assigning a new empty collection",
-            o.span.clone(),
+            body.span(o.node),
         )
         .replace(REVIEW, format!("{name}.clear()"));
     }
 }
 
 /// The pinned `assign_op_pattern`: the operator and the other operand of `a = a + b`.
-fn operated<'a>(body: &Body<'_, 'a>, o: &Operation<'a>) -> Option<(&'a str, Node<'a>)> {
+fn operated<'a>(body: &Body<'a>, o: &Operation<'a>) -> Option<(&'a str, Node<'a>)> {
     let value = unwrapped(o.right);
     let [a, sign, b] = binary(value)?;
     let sign = src(sign);
@@ -79,11 +79,11 @@ fn operated<'a>(body: &Body<'_, 'a>, o: &Operation<'a>) -> Option<(&'a str, Node
     if uses.nth(1).is_some() || nodes(value, N::TokenTree).any(|g| opaque(g) && token(g, base).is_some()) {
         return None;
     }
-    let Krate { types, facts, .. } = body.exports.krate;
+    let Krate { types, facts, .. } = body.krate;
     let path = format!("{path}Assign");
     let [own, to] = operands(body, [o.left, other])?;
     let around = ancestors(body.root, body.function).pop();
-    let inside = around.is_some_and(|i| types.of_trait(body.exports.file, i, &path));
+    let inside = around.is_some_and(|i| types.of_trait(body.file, i, &path));
     let plain = |ty: &Ty| matches!(ty.peeled(), Ty::Std(name, _) if INTEGERS.contains(name) || matches!(*name, "bool" | "f32" | "f64"));
     // An index of a type of the library borrows the target, and the other operand can borrow it as well.
     let borrows = !(plain(&own) && plain(&to)) && src(o.left).contains(['[', '*']) && token(other, base).is_some();
@@ -98,7 +98,7 @@ fn operated<'a>(body: &Body<'_, 'a>, o: &Operation<'a>) -> Option<(&'a str, Node
 }
 
 /// The pinned `new_instead_of_clear`: the local of `v = Vec::new()`.
-fn emptied<'a>(body: &Body<'_, 'a>, o: &Operation<'a>) -> Option<&'a str> {
+fn emptied<'a>(body: &Body<'a>, o: &Operation<'a>) -> Option<&'a str> {
     let value = unwrapped(o.right);
     let empty = if called(value) == Some("vec") {
         let group = child(value, N::TokenTree)?;
@@ -140,24 +140,22 @@ fn emptied<'a>(body: &Body<'_, 'a>, o: &Operation<'a>) -> Option<&'a str> {
 }
 
 /// The rules on `a op= b`.
-pub(super) fn compound<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn compound<'a>(body: &Body<'a>, o: &Operation<'a>, out: &mut Output) {
     arithmetic::decimal(
         body,
         &Operation {
             sign: o.sign.trim_end_matches('='),
-            span: o.span.clone(),
             ..*o
         },
         out,
     );
-    arithmetic::floating_point(body, o.node, out);
     misplaced(body, o, out);
     arithmetic::remainder(body, o, out);
     arithmetic::divided(body, o, out);
 }
 
 /// The pinned `misrefactored_assign_op`: `a += a + 1`.
-fn misplaced<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
+fn misplaced<'a>(body: &Body<'a>, o: &Operation<'a>, out: &mut Output) {
     let value = unwrapped(o.right);
     let Some([a, sign, b]) = binary(value).filter(|[_, s, _]| o.sign.strip_suffix('=') == Some(src(*s))) else {
         return;
@@ -181,13 +179,13 @@ fn misplaced<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
     out.add(
         "clippy::misrefactored_assign_op",
         "variable appears on both sides of an assignment operation",
-        o.span.clone(),
+        body.span(o.node),
     )
     .alternatives(
         REVIEW,
         vec![
-            (o.span.clone(), format!("{target} {sign}= {}", src(other))),
-            (o.span.clone(), format!("{target} = {target} {sign} {value}")),
+            (body.span(o.node), format!("{target} {sign}= {}", src(other))),
+            (body.span(o.node), format!("{target} = {target} {sign} {value}")),
         ],
     );
 }

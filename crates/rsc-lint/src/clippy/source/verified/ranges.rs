@@ -22,8 +22,6 @@ struct Direct {
     text: String,
     /// The byte of the base name in the file.
     at: usize,
-    /// The range of the index expression in the file.
-    index: Span,
     /// The type of the sequence.
     ty: Option<Ty>,
 }
@@ -256,13 +254,12 @@ fn index(
         direct &= alone(idx);
     }
     // The indexes of the sequence that use the variable too, as in `a[0][i][i]`.
-    let (mut nested, mut span) = (seq, e.range());
+    let mut nested = seq;
     for _ in 0..DEPTH {
         match indexed(nested) {
             Some((inner, i)) if uses(i) => {
                 count += 1;
                 direct &= alone(i);
-                span = nested.range();
                 nested = inner;
             }
             _ => break,
@@ -311,16 +308,14 @@ fn index(
         return false;
     }
     let key = spanless(nested);
-    match w.direct.iter_mut().find(|d| d.name == name && d.key == key) {
-        Some(d) => d.index = span,
-        None => w.direct.push(Direct {
+    if !w.direct.iter().any(|d| d.name == name && d.key == key) {
+        w.direct.push(Direct {
             name,
             key,
             text: src(nested).to_owned(),
             at: start,
-            index: span,
             ty: typed.ty(nested).or_else(|| typed.place(start, src(base), &fields?)),
-        }),
+        });
     }
     false
 }
@@ -476,7 +471,6 @@ pub(super) fn check(typed: &Typed<'_>, f: Node<'_>, n: Node<'_>, out: &mut Outpu
         format!("the loop variable `{name}` is only used to index `{}`", d.text)
     };
     let hit = out.add("clippy::needless_range_loop", message, v.range());
-    hit.also(d.index.clone());
     if !edit {
         return;
     }

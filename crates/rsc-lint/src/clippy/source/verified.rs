@@ -1,7 +1,5 @@
-//! Private comparisons on active, resolved source. The driver retains all project diagnostics.
-//! Only compare complete items with direct, unshadowed names and the selected package limits.
-//! The caller verifies standard item identity, primitive operations, captures, effects and adjustments.
-//! Skip an item when any of these facts is unknown. Suggestions cannot authorize a write.
+//! The ported Clippy rules on a crate with its types. Each module gives rows of rules, and one walk of a file calls them.
+//! A rule that misses a fact stays silent. The driver decides each project result, and a proposal authorizes no write.
 
 mod amounts;
 mod arithmetic;
@@ -33,7 +31,6 @@ mod lengths;
 mod lets;
 mod lifetimes;
 mod loops;
-mod macros;
 mod maps;
 mod matches;
 mod members;
@@ -79,199 +76,34 @@ use super::{
 };
 use crate::{
     Level,
-    catalog::Entry,
-    clippy::{Decision, SourcePolicy, binary, config::ClippyConfig},
+    clippy::{binary, config::ClippyConfig},
 };
 use rsc_analysis::method_name;
 use text::{receiver, written};
 
+use body::Body;
+use package::Levels;
 pub use package::{Found, Package, check_crate};
 
 type Node<'a> = SyntaxNode<'a>;
 type Span = Range<usize>;
 
-/// Each group requires the stated facts in addition to the module contract.
-#[derive(Clone, Copy, Debug)]
-pub enum Group<'a> {
-    /// Missing resolution or incomplete input.
-    Unknown,
-    /// Direct public exports, local trait implementations and concrete byte arrays.
-    Signatures,
-    /// Direct bindings and the package value of `single-char-binding-names-threshold`.
-    Bindings(u64),
-    /// Scalar parameters, named constants, standard collections and the minimum Rust 1.x minor version.
-    /// Use `u32::MAX` when the package states no version.
-    Operators(u32),
-    /// Closed local enums, irrefutable bindings, standard guards and the minimum Rust 1.x minor version.
-    Patterns(u32),
-    /// Standard iterators, slices and simple local control flow.
-    Loops,
-    /// Standard formatting macros and the macros that `#[clippy::format_args]` marks, with direct arguments.
-    Format {
-        /// The minimum Rust 1.x minor version. Use `u32::MAX` when the package states no version.
-        minor: u32,
-        /// The value of `allow-mixed-uninlined-format-args`, `true` by default.
-        mixed: bool,
-        /// The dependency macros that `#[clippy::format_args]` marks, as `log::info`, by the name of each dependency
-        /// in the code. [`format_macros`] reads them from the source of a dependency. A local macro needs no entry.
-        macros: &'a [&'a str],
-    },
-    /// Line and block documentation and the empty lines after an attribute. Supply the resolved include path and text
-    /// when available.
-    Docs(Option<(&'a str, &'a str)>),
-    /// Unsigned shifts, signed remainders and direct floating constants.
-    Numbers,
-    /// Pure conditions, default integer results, eager values and the minimum Rust 1.x minor version.
-    /// Use `u32::MAX` when the package states no version.
-    Booleans(u32),
-    /// Direct parameter types, immutable borrows and standard pointers.
-    Spans,
-    /// Flat scopes with local calls and ordinary return positions.
-    Statements,
-    /// Standard allocations, local values without destructors and no escaping borrows.
-    Storage,
-    /// Direct local definitions with ordinary visibility, default field values and the minimum Rust 1.x minor version.
-    Definitions(u32),
-    /// Standard string operations and direct string arguments.
-    Strings,
-    /// Local names, paths, exports, alias resolution, globs and the selected prelude.
-    Imports {
-        /// Maximum path segment count.
-        limit: usize,
-        /// Resolved import path and required local name.
-        rename: (&'a str, &'a str),
-        /// The external crates of the package, by the names that the code uses. The library always counts.
-        crates: &'a [&'a str],
-    },
-    /// Token origin, character boundaries, escape spelling, scripts, package thresholds and module ownership.
-    Spelling {
-        /// Maximum length of a rejected identifier, in characters.
-        minimum: usize,
-        /// Maximum block depth. Zero disables the check.
-        nesting: usize,
-        /// Resolved module name and active module root source.
-        module: Option<(&'a str, &'a str)>,
-        /// The package value of `allowed-idents-below-min-chars`. Clippy has a default list.
-        allowed: &'a [&'a str],
-    },
-    /// Generic declarations, use sites, lifetime elision, where predicates, local trait bounds and capture.
-    Lifetimes,
-    /// Local implementations, derives, special methods, conversions and effective public API.
-    Traits,
-    /// Struct fields, constructors, local method reachability, receivers and signatures.
-    Members,
-    /// Condition identity, comparisons, match coverage, reference bindings and early exits.
-    Branches,
-    /// Option and result identity, exhaustive patterns, return context, panic behavior and method resolution.
-    Options,
-    /// Primitive bounds, floating evaluation, saturating operations, nonzero values, inferred type and the minimum Rust
-    /// 1.x minor version. Use `u32::MAX` when the package states no version.
-    Arithmetic(u32),
-    /// Statement position, borrow effects, closures, call identity, target types and field uses.
-    Expressions,
-    /// Standard collection identity, use order, index arguments, repeated calls and element types.
-    Collections,
-    /// Source roots, file identities, expansion, includes, imports, macro tokens, module tests and order.
-    Modules {
-        /// Active relative file paths and contents.
-        files: &'a [(&'a str, &'a str)],
-        /// Largest permitted include size in bytes.
-        limit: usize,
-        /// The package value of `standard-macro-braces`: a macro name and its opening delimiter.
-        braces: &'a [(&'a str, char)],
-        /// The package value of `source-item-ordering`. Clippy checks `enum`, `impl`, `module`, `struct` and `trait`.
-        ordering: &'a [&'a str],
-    },
-    /// The largest accepted cognitive complexity, and the uses that the `disallowed-*` lists of `clippy.toml` forbid.
-    Settings(usize),
-    /// Coroutine type, suspension points, guards, destructor order, auto traits and reachable calls.
-    Futures {
-        /// Function names and compiler future sizes in bytes.
-        sizes: &'a [(&'a str, u64)],
-        /// Smallest reported future size in bytes.
-        limit: u64,
-        /// The package value of `await-holding-invalid-types`. Clippy has none by default.
-        held: &'a [&'a str],
-    },
-    /// Iterator contracts, item types, control flow, finiteness, method selection and hash traits.
-    /// Verify closure captures and expanded control flow before proposing a loop.
-    /// The value is the minor version of the minimum supported Rust 1.x release.
-    Iterators(u32),
-    /// Compiler layout, alignment, size limits, const evaluation, allocation sites, target and drop behavior.
-    Layout {
-        /// Function names and unoptimized frame sizes in bytes.
-        frames: &'a [(&'a str, u64)],
-        /// Local and constant array limit in bytes.
-        array: u64,
-        /// Stack frame limit in bytes.
-        stack: u64,
-        /// Argument size limit in bytes.
-        by_value: u64,
-        /// Maximum difference between variant sizes in bytes.
-        variant: u64,
-    },
-    /// Call graph, control flow, effects, constants, panic contexts and actual trait dispatch.
-    /// Verify active local functions, exports and test exclusions before counting direct references.
-    Flow(&'a [(&'a str, Range<usize>)]),
-    /// Use and move analysis, unsizing, type adjustments, interior mutability, captures and binding mode.
-    /// Verify that reusing a string allocation has no observable effect.
-    Borrows,
-    /// Target, ABI, macro expansion, pointer type, validity, initialization, documentation and safety context.
-    /// Verify library availability and disjoint, valid pointer operands for replacements.
-    Platform,
-    /// Package identities, features, derives, macro output and regex grammar.
-    External,
-    /// Standard I/O, target paths, times, strings, adjustment, effect order and process ownership.
-    /// Verify the minimum library version, all static uses and initialization semantics. Supply the minimum Rust 1.x
-    /// minor version, or `u32::MAX` when the package states no version.
-    Standard,
-    /// External macros in resolution order for one module import. Include implicit references.
-    Macros(&'a [&'a str]),
-    /// Calls of the methods of the standard library and the methods that a type defines. The value is the minor version
-    /// of the minimum supported Rust 1.x release.
-    Methods(u32),
-}
-
-impl Group<'_> {
-    // The minimum version of a group that reads one.
-    fn minor(&mut self) -> Option<&mut u32> {
-        match self {
-            Group::Operators(m)
-            | Group::Patterns(m)
-            | Group::Format { minor: m, .. }
-            | Group::Booleans(m)
-            | Group::Definitions(m)
-            | Group::Arithmetic(m)
-            | Group::Iterators(m)
-            | Group::Methods(m) => Some(m),
-            _ => None,
-        }
-    }
-}
-
-/// A primary diagnostic and all additional source locations in driver order.
+/// A finding of a rule, with the conditions that [`check_crate`] tests.
 #[derive(Debug)]
-pub struct Report {
-    /// The comparison and any supported proposals.
-    pub finding: SourceMatch<'static>,
-    /// Other source ranges, including additional primary spans and notes.
-    pub locations: Vec<Span>,
-    /// All offsets refer to the separately supplied source or macro definition.
-    pub included: bool,
-    /// The minor number of the Rust 1.x version that this form of the rule needs. [`check_crate`] drops the finding
-    /// below that version.
-    pub since: u32,
-    /// Another definition whose lint level also decides, such as the type of a method: the index of its file and its
-    /// offset. [`check_crate`] drops the finding when the rule is off there.
-    pub definition: Option<(usize, usize)>,
+struct Report {
+    finding: SourceMatch<'static>,
+    // The minor number of the Rust 1.x version that this form of the rule needs. `check_crate` drops the finding below
+    // that version.
+    since: u32,
+    // Another definition whose lint level also decides, such as the type of a method: the index of its file and its
+    // offset. `check_crate` drops the finding when the rule is off there.
+    definition: Option<(usize, usize)>,
 }
 
 impl Report {
     fn new(rule: &'static str, message: impl Into<Cow<'static, str>>, span: Span) -> Self {
         Self {
             finding: SourceMatch::new(rule, span, message),
-            locations: Vec::new(),
-            included: false,
             since: 0,
             definition: None,
         }
@@ -283,10 +115,6 @@ impl Report {
     }
     fn proved(&mut self, safe: bool) -> &mut Self {
         self.finding.proved = safe;
-        self
-    }
-    fn also(&mut self, span: Span) -> &mut Self {
-        self.locations.push(span);
         self
     }
     fn replace(&mut self, mode: &'static str, value: impl Into<Cow<'static, str>>) {
@@ -317,20 +145,47 @@ impl Output {
     }
 }
 
-/// One file of a crate for its rules.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Exports<'a> {
+/// A check with the rules that it can report. The walk calls it when one of these rules can be on. A check without a
+/// list is a module that has no rows of its own yet. The walk always calls it.
+struct Row(&'static [&'static str], Check);
+
+/// What the walk calls, and for which nodes.
+enum Check {
+    /// One time for each file.
+    File(OnFile),
+    /// Each node of these forms.
+    Node(&'static [Form], OnNode),
+    /// Each node of these forms in the body of a function or in the value of a constant or a static.
+    Body(&'static [Form], OnBody),
+}
+
+type OnFile = for<'a> fn(&Cx<'a>, &mut Output);
+type OnNode = for<'a> fn(&Cx<'a>, Node<'a>, &mut Output);
+type OnBody = for<'a> fn(&Body<'a>, Node<'a>, &mut Output);
+
+/// A node in the walk of a file, with the facts that a rule reads there.
+#[derive(Clone, Copy)]
+struct Cx<'a> {
     krate: &'a Krate<'a>,
+    config: &'a ClippyConfig,
     file: usize,
-    levels: Option<Levels<'a>>,
+    root: Node<'a>,
+    // The minor number of the minimum Rust 1.x version at the node, `u32::MAX` when nothing states one.
+    minor: u32,
+    // The items around the node: the innermost and the outermost item, the innermost and the outermost function.
+    item: Option<Node<'a>>,
+    top: Option<Node<'a>>,
+    inner: Option<Node<'a>>,
+    outer: Option<Node<'a>>,
 }
 
 /// The facts of a crate that its rules read. Each fact is made one time.
-#[derive(Debug)]
 struct Krate<'a> {
     facts: &'a rsc_resolve::Crate<'a>,
     types: &'a rsc_analysis::Types<'a>,
-    files: Vec<Items<'a>>,
+    package: &'a Package<'a>,
+    levels: Levels<'a>,
+    files: Vec<File<'a>>,
     // The names of the local macros that `#[clippy::format_args]` marks.
     marked: Vec<&'a str>,
     // The crates that a `#[macro_use] extern crate` of the crate root names. Their exported macros are in scope in each
@@ -340,11 +195,23 @@ struct Krate<'a> {
     no_std: Option<bool>,
 }
 
-/// The items of a file by their first byte, with the types of each body. The first rule that asks for types makes them.
-type Items<'a> = BTreeMap<usize, (Node<'a>, OnceCell<Option<rsc_analysis::Typed<'a>>>)>;
+struct File<'a> {
+    // The parent of each node.
+    parents: Vec<u32>,
+    // Each item by its first byte, with the types of its body. The first rule that asks for types makes them.
+    items: BTreeMap<usize, (Node<'a>, OnceCell<Option<rsc_analysis::Typed<'a>>>)>,
+    // The `use` items, in the order of the source.
+    uses: Vec<Node<'a>>,
+    scopes: minimum::Scopes,
+}
 
 impl<'a> Krate<'a> {
-    fn new(facts: &'a rsc_resolve::Crate<'a>, types: &'a rsc_analysis::Types<'a>) -> Self {
+    fn new(
+        facts: &'a rsc_resolve::Crate<'a>,
+        types: &'a rsc_analysis::Types<'a>,
+        package: &'a Package<'a>,
+        levels: Levels<'a>,
+    ) -> Self {
         let roots: Vec<_> = facts.files().map(|(_, tree)| tree.root()).collect();
         let top = |test: &dyn Fn(Node<'_>) -> bool| {
             let nodes = roots.first().into_iter().flat_map(|r| r.child_nodes());
@@ -352,23 +219,38 @@ impl<'a> Krate<'a> {
         };
         let stated = top(&|a| a.kind() == N::Attribute && src(a).starts_with('#') && src(a).contains("no_std"));
         let external = top(&|i| {
-            i.kind() == N::Item
-                && word(i, "extern")
-                && word(i, "crate")
+            form(i) == Form::ExternCrate
                 && i.child_nodes()
                     .any(|a| a.kind() == N::Attribute && src(a) == "#[macro_use]")
         });
+        let patch = match package.config.msrv() {
+            Some([1, _, patch]) => u32::try_from(patch).unwrap_or(0),
+            _ => package.patch,
+        };
+        let minor = package.config.msrv().filter(|v| v[0] == 1);
+        let minor = minor.map_or(package.minor, |v| u32::try_from(v[1]).unwrap_or(u32::MAX));
+        let mut files: Vec<File<'a>> = Vec::new();
+        for (file, (_, tree)) in facts.files().enumerate() {
+            // A file has the version of its `mod` item, which stands in an earlier file.
+            let around = facts
+                .declaration(file)
+                .and_then(|(parent, offset)| Some(files.get(parent)?.scopes.at(offset)));
+            let items: BTreeMap<_, _> = nodes(tree.root(), N::Item)
+                .map(|i| (i.range().start, (i, OnceCell::new())))
+                .collect();
+            files.push(File {
+                parents: tree.parents(),
+                uses: items.values().map(|i| i.0).filter(|i| form(*i) == Form::Use).collect(),
+                items,
+                scopes: minimum::Scopes::read(tree.root(), around.unwrap_or((minor, patch))),
+            });
+        }
         Self {
             facts,
             types,
-            files: roots
-                .iter()
-                .map(|root| {
-                    nodes(*root, N::Item)
-                        .map(|i| (i.range().start, (i, OnceCell::new())))
-                        .collect()
-                })
-                .collect(),
+            package,
+            levels,
+            files,
             marked: roots.iter().flat_map(|root| marked(*root, false)).collect(),
             macro_use: external.into_iter().filter_map(name).collect(),
             no_std: match (facts.library(), stated.as_slice()) {
@@ -381,49 +263,119 @@ impl<'a> Krate<'a> {
     }
 }
 
-// The levels of the rules that another rule reads: the level above the file, and the policy of the file. A rule that the
-// crate expects has no level above the file.
-#[derive(Clone, Copy, Debug)]
-struct Levels<'a> {
-    above: &'a [(Entry<'static>, Option<Level>)],
-    policy: &'a SourcePolicy<'a>,
-}
+impl<'a> Cx<'a> {
+    // Whether the level of a rule at a byte of the file is not `allow`. An expected rule is on.
+    fn on(&self, rule: &str, at: usize) -> bool {
+        let level = |e| self.krate.levels.at(self.krate.facts, self.file, e, at);
+        crate::catalog::clippy(rule).is_some_and(|e| level(e) != Some(Level::Allow))
+    }
 
-impl<'a> Exports<'a> {
-    // Whether the level of a rule at a byte of the file is not `allow`. A check of one file has no levels.
-    fn on(self, rule: &str, at: usize) -> Option<bool> {
-        let levels = self.levels?;
-        let (e, above) = levels.above.iter().find(|(e, _)| e.name == rule)?;
-        let Some(above) = *above else { return Some(true) };
-        let decision = levels.policy.at(at, e.name, e.groups, above)?;
-        Some(decision != Decision::Level(Level::Allow))
+    // An integer of `clippy.toml`, or its pinned default.
+    fn limit(&self, key: &str) -> usize {
+        let value = self.config.integer(key).unwrap_or(u64::MAX);
+        usize::try_from(value).unwrap_or(usize::MAX)
+    }
+
+    // The nodes around a node of the file, the innermost first.
+    fn parents<'n>(&self, n: Node<'n>) -> impl Iterator<Item = Node<'n>> + use<'n, 'a> {
+        let parents = &*self.krate.files[self.file].parents;
+        let own = n.shares_tree(self.root);
+        std::iter::successors(own.then(|| n.parent(parents)).flatten(), |p| p.parent(parents))
+    }
+
+    // The nodes around a node up to and with `end`, the innermost first.
+    fn between<'n>(&self, end: Node<'_>, n: Node<'n>) -> impl Iterator<Item = Node<'n>> + use<'n, 'a> {
+        let from = end.positions().start;
+        self.parents(n).take_while(move |p| p.positions().start >= from)
+    }
+
+    // The range of a loop or a block with its label, and that label. The label is a token of the node around it.
+    fn looped(&self, n: Node<'_>) -> (Span, Option<Span>) {
+        let label = self.parents(n).next().and_then(|p| {
+            p.children()
+                .take_while(|c| !matches!(c, Element::Node(c) if c.range() == n.range()))
+                .filter_map(|c| match c {
+                    Element::Token(Kind::Lifetime | Kind::RawLifetime, r) => Some(r),
+                    _ => None,
+                })
+                .last()
+        });
+        let mut span = n.range();
+        if let Some(label) = &label {
+            span.start = label.start;
+        }
+        (span, label)
+    }
+
+    // The expression with the parentheses around it. rustc gives a parenthesized expression the range of its parentheses
+    // and no node of its own.
+    fn enclosed<'n>(&self, n: Node<'n>) -> Node<'n> {
+        let around = self.parents(n).take_while(|p| bare(*p).range() != p.range());
+        around.last().unwrap_or(n)
+    }
+
+    // The range of an expression as the driver reports it, with the parentheses around it.
+    fn span(&self, n: Node<'_>) -> Span {
+        self.enclosed(n).range()
+    }
+
+    // The `if` whose `else` holds this `if`.
+    fn chained<'n>(&self, n: Node<'n>) -> Option<Node<'n>> {
+        let next = |p: &Node<'_>| {
+            branches(*p)
+                .and_then(|(_, _, no)| no)
+                .is_some_and(|e| e.range() == n.range())
+        };
+        self.parents(n).next().filter(next)
+    }
+
+    // The function whose outermost block holds a statement, and that block.
+    fn owner<'n>(&self, s: Node<'n>) -> Option<(Node<'n>, Node<'n>)> {
+        let mut around = self.parents(s);
+        let block = around.next().filter(|b| b.kind() == N::Block)?;
+        Some((around.next().filter(|f| function(*f))?, block))
     }
 
     // The types of the expressions of a function of the file.
-    fn typed(self, f: Node<'_>) -> Option<&'a rsc_analysis::Typed<'a>> {
-        let (_, typed) = self.krate.files[self.file].get(&f.range().start)?;
+    fn typed(&self, f: Node<'_>) -> Option<&'a rsc_analysis::Typed<'a>> {
+        let (_, typed) = self.krate.files[self.file].items.get(&f.range().start)?;
         typed
             .get_or_init(|| rsc_analysis::Typed::of(self.krate.types, self.file, &f.range()))
             .as_ref()
     }
 
-    fn item(self, n: Node<'_>) -> Option<rsc_resolve::Item> {
+    // The place at the start of another file of the crate.
+    fn other(&self, file: usize) -> Option<Self> {
+        let (_, tree) = self.krate.facts.files().nth(file)?;
+        Some(Self {
+            file,
+            root: tree.root(),
+            item: None,
+            top: None,
+            inner: None,
+            outer: None,
+            ..*self
+        })
+    }
+
+    // The facts of an item, a member, a field or a variant of the file. Inactive code has none.
+    fn facts(&self, n: Node<'_>) -> Option<rsc_resolve::Item> {
         self.krate.facts.item(self.file, n)
     }
 
     // The item of the crate that starts at this byte of a file.
-    fn definition(self, file: usize, start: usize) -> Option<Node<'a>> {
-        self.krate.files.get(file)?.get(&start).map(|(item, _)| *item)
+    fn definition(&self, file: usize, start: usize) -> Option<Node<'a>> {
+        self.krate.files.get(file)?.items.get(&start).map(|(item, _)| *item)
     }
 
     // The item that adds the file to the crate, in the tree of another file. The crate root has none.
-    fn declaring(self) -> Option<Node<'a>> {
+    fn declaring(&self) -> Option<Node<'a>> {
         let (file, start) = self.krate.facts.declaration(self.file)?;
         self.definition(file, start)
     }
 
     // Whether a `mod` item written `pub` holds the file at some depth.
-    pub(super) fn public_module(self) -> bool {
+    fn public_module(&self) -> bool {
         let Some((file, start)) = self.krate.facts.declaration(self.file) else {
             return false;
         };
@@ -440,20 +392,20 @@ impl<'a> Exports<'a> {
     }
 
     // The node is active in the configuration of the host. A `cfg` that the host cannot decide counts as inactive.
-    fn active(self, n: Node<'_>) -> bool {
+    fn active(&self, n: Node<'_>) -> bool {
         self.krate.facts.active(self.file, &n.range()) == Some(true)
     }
 
     // The source of the crate exports the definition at the re-exported level.
-    fn public(self, n: Node<'_>) -> bool {
-        self.item(n)
+    fn public(&self, n: Node<'_>) -> bool {
+        self.facts(n)
             .and_then(|i| i.effective)
             .is_some_and(|e| e.reexported == rsc_resolve::Visibility::Public)
     }
 
     /// Whether `#[doc(hidden)]` stands on an item around the `mod` item that adds this file, or with `chain` on any
     /// module above it. rustc merges the attributes of `mod m;` with the inner attributes of `m.rs`.
-    fn hidden(self, chain: bool) -> bool {
+    fn hidden(&self, chain: bool) -> bool {
         if chain {
             self.above(hidden_at)
         } else {
@@ -463,7 +415,7 @@ impl<'a> Exports<'a> {
 
     // Whether the test holds for the `mod` item of this file or of a file above it: the root of the file with that item
     // and the offset of the item.
-    fn above(self, test: impl Fn(Node<'_>, usize) -> bool) -> bool {
+    fn above(&self, test: impl Fn(Node<'_>, usize) -> bool) -> bool {
         let mut at = self.krate.facts.declaration(self.file);
         for _ in 0..64 {
             let Some((file, start)) = at else { return false };
@@ -479,12 +431,187 @@ impl<'a> Exports<'a> {
     }
 
     // No source and no macro output can export the definition. Partial facts prove no absence.
-    fn private(self, n: Node<'_>) -> bool {
+    fn private(&self, n: Node<'_>) -> bool {
         self.krate.facts.partial().is_none()
-            && self.item(n).is_some_and(|i| {
+            && self.facts(n).is_some_and(|i| {
                 i.largest
                     .is_none_or(|e| e.reexported != rsc_resolve::Visibility::Public)
             })
+    }
+}
+
+/// The kind of a node, with the keyword or the ending that decides what an item or an expression is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Form {
+    File,
+    Attribute,
+    Visibility,
+    Generics,
+    TypeParameter,
+    LifetimeParameter,
+    Where,
+    Parameter,
+    Field,
+    Block,
+    Statement,
+    Path,
+    Type,
+    Pattern,
+    PatternField,
+    Literal,
+    Prefix,
+    Binary,
+    Range,
+    Aggregate,
+    Let,
+    LetChain,
+    Condition,
+    Operator,
+    TokenTree,
+    Error,
+    // Items.
+    Fn,
+    Const,
+    Static,
+    Struct,
+    Enum,
+    Union,
+    Trait,
+    Impl,
+    Mod,
+    Use,
+    Alias,
+    ExternCrate,
+    ExternBlock,
+    MacroRules,
+    /// A macro call or another item.
+    Item,
+    // Postfix expressions.
+    Call,
+    Method,
+    Member,
+    Index,
+    Try,
+    // Expressions with a keyword, closures and macro calls.
+    If,
+    Match,
+    For,
+    While,
+    Loop,
+    Jump,
+    Closure,
+    /// An `async` block.
+    Async,
+    /// A macro call.
+    Macro,
+    /// Another expression, such as an `unsafe` block.
+    Expression,
+}
+
+const FORMS: usize = Form::Expression as usize + 1;
+
+fn form(n: Node<'_>) -> Form {
+    match n.kind() {
+        N::File => Form::File,
+        N::Item => item_form(n),
+        N::Attribute => Form::Attribute,
+        N::Visibility => Form::Visibility,
+        N::Generics => Form::Generics,
+        N::TypeParameter => Form::TypeParameter,
+        N::LifetimeParameter => Form::LifetimeParameter,
+        N::Where => Form::Where,
+        N::Parameter => Form::Parameter,
+        N::Field => Form::Field,
+        N::Block => Form::Block,
+        N::Statement => Form::Statement,
+        N::Path => Form::Path,
+        N::Type => Form::Type,
+        N::Pattern => Form::Pattern,
+        N::PatternField => Form::PatternField,
+        N::Literal => Form::Literal,
+        N::Prefix => Form::Prefix,
+        N::Binary => Form::Binary,
+        N::Range => Form::Range,
+        N::Postfix => match n.text().last() {
+            Some(b')') if n.method_receiver().is_some() => Form::Method,
+            Some(b')') => Form::Call,
+            Some(b']') => Form::Index,
+            Some(b'?') => Form::Try,
+            _ => Form::Member,
+        },
+        N::Aggregate => Form::Aggregate,
+        N::Expression => expression_form(n),
+        N::Let => Form::Let,
+        N::LetChain => Form::LetChain,
+        N::Condition => Form::Condition,
+        N::Operator => Form::Operator,
+        N::TokenTree => Form::TokenTree,
+        N::Error => Form::Error,
+    }
+}
+
+// The significant tokens of the node itself, and none for each child node other than an attribute.
+fn marks(n: Node<'_>) -> impl Iterator<Item = Option<&str>> {
+    n.children().filter_map(move |c| match c {
+        Element::Node(a) => (a.kind() != N::Attribute).then_some(None),
+        Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _) => None,
+        Element::Token(_, r) => Some(Some(slice(n, r))),
+    })
+}
+
+fn item_form(n: Node<'_>) -> Form {
+    let mut constant = false;
+    let mut external = false;
+    // The visibility is a node. Each other step reads a keyword before the name.
+    for mark in marks(n).flatten() {
+        return match mark {
+            "const" => {
+                constant = true;
+                continue;
+            }
+            "extern" => {
+                external = true;
+                continue;
+            }
+            "unsafe" | "async" | "safe" | "default" | "auto" | "gen" => continue,
+            "fn" => Form::Fn,
+            "static" => Form::Static,
+            "struct" => Form::Struct,
+            "enum" => Form::Enum,
+            "union" => Form::Union,
+            "trait" => Form::Trait,
+            "impl" => Form::Impl,
+            "mod" => Form::Mod,
+            "use" => Form::Use,
+            "type" => Form::Alias,
+            "macro_rules" => Form::MacroRules,
+            "crate" if external => Form::ExternCrate,
+            "{" if external => Form::ExternBlock,
+            _ if external && mark.starts_with(['"', 'r']) => continue,
+            _ if constant => Form::Const,
+            _ => Form::Item,
+        };
+    }
+    Form::Item
+}
+
+fn expression_form(n: Node<'_>) -> Form {
+    let mut marks = marks(n);
+    match marks.next() {
+        Some(None) => Form::Macro,
+        Some(Some(mark)) => match mark {
+            "if" => Form::If,
+            "match" => Form::Match,
+            "for" => Form::For,
+            "while" => Form::While,
+            "loop" => Form::Loop,
+            "return" | "break" | "continue" => Form::Jump,
+            "|" | "move" | "static" => Form::Closure,
+            "async" if marks.any(|m| m == Some("|")) => Form::Closure,
+            "async" => Form::Async,
+            _ => Form::Expression,
+        },
+        None => Form::Expression,
     }
 }
 
@@ -497,19 +624,6 @@ fn certain(ty: &rsc_analysis::Ty) -> bool {
         Ty::Tuple(parts) | Ty::Std(_, parts) | Ty::Local(_, _, parts) => parts.iter().all(certain),
         Ty::Param(_) | Ty::Other(_) => true,
     }
-}
-
-/// Compare one resolved group. The caller supplies uniform effective levels for this input.
-/// The file counts as the root of a crate. Resolve policy before choosing between competing diagnostics.
-///
-/// # Errors
-/// Return the source range for invalid UTF-8.
-pub fn check(
-    root: SyntaxNode<'_>,
-    group: Group<'_>,
-    enabled: impl Fn(&'static str) -> bool,
-) -> Result<Vec<Report>, Range<usize>> {
-    check_configured(root, group, enabled, &ClippyConfig::default())
 }
 
 /// The names of the macros that `#[clippy::format_args]` marks in one source file of a dependency: each `macro_rules!`
@@ -537,266 +651,6 @@ fn marked(root: Node<'_>, exported: bool) -> Vec<&str> {
         })
         .filter_map(|i| title(i).map(|r| slice(i, r)))
         .collect()
-}
-
-/// Compare one resolved group with the settings of its `clippy.toml`.
-/// A group reads its thresholds from `config`, such as `too-many-arguments-threshold`. The `msrv` of `config` takes
-/// precedence over the version that the host passed with the group, as in the pinned driver.
-///
-/// # Errors
-/// Return the source range for invalid UTF-8.
-pub fn check_configured(
-    root: SyntaxNode<'_>,
-    mut group: Group<'_>,
-    enabled: impl Fn(&'static str) -> bool,
-    config: &ClippyConfig,
-) -> Result<Vec<Report>, Range<usize>> {
-    if let Some(minor) = group.minor() {
-        *minor = msrv(config, *minor);
-    }
-    let own = alone(root);
-    let source = rsc_analysis::Source::new(&own);
-    let types = rsc_analysis::Types::new(&own, &source, rsc_analysis::store::Store::standard());
-    let krate = Krate::new(&own, &types);
-    let exports = Exports {
-        krate: &krate,
-        file: 0,
-        levels: None,
-    };
-    let (_, tree) = own.files().next().ok_or_else(|| root.range())?;
-    Ok(compare(tree.root(), group, enabled, exports, config))
-}
-
-// The same comparison for the minimum version of the group.
-fn compare<'a>(
-    root: SyntaxNode<'a>,
-    group: Group<'_>,
-    enabled: impl Fn(&'static str) -> bool,
-    exports: Exports<'a>,
-    config: &ClippyConfig,
-) -> Vec<Report> {
-    let mut out = Output::default();
-    match configure(group, config) {
-        Group::Imports { limit, rename, crates } => imports::run(root, &mut out, limit, rename, crates, exports),
-        Group::Spelling {
-            minimum,
-            nesting,
-            module,
-            allowed,
-        } => spelling::run(root, &mut out, [minimum, nesting], module, allowed, &enabled),
-        Group::Lifetimes => {
-            let api = config.boolean("avoid-breaking-exported-api").unwrap_or(true);
-            lifetimes::run(root, &mut out, exports, api);
-        }
-        Group::Traits => {
-            traits::run(root, &mut out);
-            pairs::run(root, exports, enabled(pairs::RETURN), &mut out);
-        }
-        Group::Members => members::run(root, &mut out, exports),
-        Group::Branches => branches::run(root, &mut out, exports),
-        Group::Options => options::run(root, &mut out, &enabled, exports),
-        Group::Arithmetic(minor) => {
-            arithmetic::run(root, &mut out, minor, exports);
-            operands::run(root, exports, &mut out);
-        }
-        Group::Expressions => expressions::run(root, &mut out, exports),
-        Group::Collections => collections::run(root, exports, &mut out),
-        Group::Modules {
-            files,
-            limit,
-            braces,
-            ordering,
-        } => modules::run(root, &mut out, files, limit, braces, ordering, exports),
-        Group::Settings(complexity) => {
-            settings::run(root, &mut out, complexity);
-            disallowed::run(root, exports, config, &mut out);
-        }
-        Group::Futures { sizes, limit, held } => futures::run(root, &mut out, sizes, limit, held, exports),
-        Group::Iterators(minor) => iterators::run(root, &mut out, minor, exports),
-        Group::Layout {
-            frames,
-            array,
-            stack,
-            by_value,
-            variant,
-        } => layout::run(root, &mut out, frames, [array, stack, by_value, variant]),
-        Group::Flow(origins) => {
-            let unwrap = config
-                .strings("may-panic-functions")
-                .iter()
-                .any(|p| matches!(*p, "std::option::Option::unwrap" | "core::option::Option::unwrap"));
-            recursion::run(root, exports, &mut out);
-            flow::run(root, &mut out, origins, enabled("clippy::single_call_fn"), unwrap);
-        }
-        Group::Borrows => borrows::run(root, &mut out, enabled("clippy::ref_patterns")),
-        Group::Platform => platform::run(root, &mut out, exports),
-        Group::External => external::run(root, &mut out),
-        Group::Standard => {
-            standard::run(root, exports, &mut out);
-            amounts::run(root, exports, &mut out);
-            stripping::run(root, exports, &mut out);
-        }
-        Group::Macros(names) => macros::run(root, &mut out, names),
-        Group::Methods(minor) => methods::run(root, exports, config, minor, &mut out),
-        Group::Unknown => return Vec::new(),
-        Group::Signatures => signatures::run(
-            root,
-            &mut out,
-            [must_use::REASON, "clippy::must_use_candidate"].map(&enabled),
-            exports,
-            config,
-        ),
-        Group::Bindings(limit) => bindings::run(root, limit, &mut out),
-        Group::Operators(minor) => operators::run(root, exports, config, minor, &mut out),
-        Group::Patterns(minor) => matches::run(root, exports, config, minor, &enabled, &mut out),
-        Group::Loops => loops::run(root, &mut out, exports),
-        Group::Format { minor, mixed, macros } => format::run(root, &mut out, minor, mixed, macros, exports),
-        Group::Docs(include) => {
-            docs::run(root, &mut out, include, exports);
-            gaps::run(root, exports, &mut out);
-        }
-        Group::Numbers => numbers::run(root, exports, &mut out),
-        Group::Booleans(minor) => booleans::run(root, &mut out, &enabled, minor, exports, config),
-        Group::Spans => spans::run(root, &mut out, exports),
-        Group::Statements => {
-            let grouped = config.boolean("check-grouped-late-init").unwrap_or(true);
-            statements::run(root, &mut out, exports, grouped);
-        }
-        Group::Storage => storage::run(root, &mut out, exports),
-        Group::Definitions(minor) => {
-            definitions::run(root, &mut out, exports, minor);
-            repetitions::run(root, exports, config, &mut out);
-        }
-        Group::Strings => strings::run(root, &mut out, enabled("clippy::string_add_assign")),
-    }
-    out.0.retain(|r| enabled(r.finding.rule) && !nested(root, r));
-    if !matches!(group, Group::Docs(_)) && out.0.iter().any(|r| !matches!(r.finding.change, Change::None)) {
-        let comments: Vec<_> = root
-            .tokens()
-            .filter_map(|(k, r)| matches!(k, Kind::LineComment(_) | Kind::BlockComment(_)).then_some(r))
-            .collect();
-        for report in &mut out.0 {
-            let hit = &mut report.finding;
-            // An edit must not remove a comment. It can move one.
-            let lost = |r: &Span, texts: &[&str]| {
-                let i = comments.partition_point(|c| c.end <= r.start);
-                comments[i..]
-                    .iter()
-                    .take_while(|c| c.start < r.end)
-                    .any(|c| !texts.iter().any(|t| t.contains(slice(root, c.clone()))))
-            };
-            if match &hit.change {
-                Change::Proposal(_, text) => lost(&hit.range, &[text.as_ref()]),
-                Change::Suggest(r, _, text) => lost(r, &[text.as_str()]),
-                Change::Multipart(_, parts) => {
-                    let texts: Vec<_> = parts.iter().map(|(_, t)| t.as_str()).collect();
-                    parts.iter().any(|(r, _)| lost(r, &texts))
-                }
-                Change::Alternatives(_, choices) => choices.iter().flatten().any(|(r, t)| lost(r, &[t.as_str()])),
-                _ => false,
-            } {
-                (hit.change, hit.proved) = (Change::None, false);
-            }
-        }
-    }
-    out.0
-}
-
-// A setting of `clippy.toml` replaces the threshold that the host passed with the group.
-fn configure<'a>(group: Group<'a>, config: &ClippyConfig) -> Group<'a> {
-    let set = |key: &str, value: u64| setting(config, key, value);
-    let size = |key: &str, value: usize| {
-        usize::try_from(set(key, u64::try_from(value).unwrap_or(u64::MAX))).unwrap_or(usize::MAX)
-    };
-    match group {
-        Group::Bindings(limit) => Group::Bindings(set("single-char-binding-names-threshold", limit)),
-        Group::Format { minor, mixed, macros } => {
-            let key = "allow-mixed-uninlined-format-args";
-            Group::Format {
-                minor,
-                mixed: config.boolean(key).filter(|_| config.sets(key)).unwrap_or(mixed),
-                macros,
-            }
-        }
-        Group::Imports { limit, rename, crates } => Group::Imports {
-            limit: size("absolute-paths-max-segments", limit),
-            rename,
-            crates,
-        },
-        Group::Spelling {
-            minimum,
-            nesting,
-            module,
-            allowed,
-        } => Group::Spelling {
-            minimum: size("min-ident-chars-threshold", minimum),
-            nesting: size("excessive-nesting-threshold", nesting),
-            module,
-            allowed,
-        },
-        Group::Modules {
-            files,
-            limit,
-            braces,
-            ordering,
-        } => Group::Modules {
-            files,
-            limit: size("max-include-file-size", limit),
-            braces,
-            ordering,
-        },
-        Group::Settings(complexity) => Group::Settings(size("cognitive-complexity-threshold", complexity)),
-        Group::Futures { sizes, limit, held } => Group::Futures {
-            sizes,
-            limit: set("future-size-threshold", limit),
-            held,
-        },
-        Group::Layout {
-            frames,
-            array,
-            stack,
-            by_value,
-            variant,
-        } => Group::Layout {
-            frames,
-            array: set("array-size-threshold", array),
-            stack: set("stack-size-threshold", stack),
-            by_value: set("pass-by-value-size-limit", by_value),
-            variant: set("enum-variant-size-threshold", variant),
-        },
-        other => other,
-    }
-}
-
-// The integer value of a key that `clippy.toml` sets, else `value`.
-fn setting(config: &ClippyConfig, key: &str, value: u64) -> u64 {
-    if config.sets(key) {
-        config.integer(key).unwrap_or(value)
-    } else {
-        value
-    }
-}
-
-// The minor number of the `msrv` of `clippy.toml`, else `minor`.
-fn msrv(config: &ClippyConfig, minor: u32) -> u32 {
-    config
-        .msrv()
-        .filter(|v| v[0] == 1)
-        .and_then(|v| u32::try_from(v[1]).ok())
-        .unwrap_or(minor)
-}
-
-// The file alone as the root of a crate: no external crate and no active `cfg` option. Each other module file is empty.
-fn alone(root: Node<'_>) -> rsc_resolve::Crate<'_> {
-    let source = root.source();
-    let input = rsc_resolve::Input {
-        edition: root.edition(),
-        crates: &[],
-        cfg: &|_: &str, _: Option<&str>| Some(false),
-    };
-    rsc_resolve::Crate::read("lib.rs", &input, &mut |path: &str| {
-        Some(if path == "lib.rs" { source } else { b"".as_slice() })
-    })
 }
 
 fn src(node: Node<'_>) -> &str {
@@ -924,6 +778,9 @@ fn word(n: Node<'_>, w: &str) -> bool {
 }
 /// `#[doc(hidden)]`, also in a list such as `#[doc(hidden, alias = "x")]`.
 fn doc_hidden(a: Node<'_>) -> bool {
+    if !src(a).starts_with('#') {
+        return false;
+    }
     let text: String = src(a).chars().filter(|c| !c.is_whitespace()).collect();
     text.strip_prefix("#![")
         .or_else(|| text.strip_prefix("#["))
@@ -945,8 +802,8 @@ fn exported(n: Node<'_>) -> Option<Node<'_>> {
     child(n, N::Visibility).filter(|v| src(*v) == "pub")
 }
 // The visibility of a `pub` item that the crate exports.
-fn open<'a>(n: Node<'a>, exports: Exports<'_>) -> Option<Node<'a>> {
-    exported(n).filter(|_| exports.public(n))
+fn open<'a>(n: Node<'a>, cx: &Cx<'_>) -> Option<Node<'a>> {
+    exported(n).filter(|_| cx.public(n))
 }
 // Clippy reports an item without its attributes and documentation.
 fn declared(n: Node<'_>) -> Span {
@@ -958,29 +815,30 @@ fn declared(n: Node<'_>) -> Span {
     });
     start.unwrap_or(r.start)..r.end
 }
-// Each name that a pattern binds: the name token and the binding with its `ref` or `mut`.
+// The name that a node of a pattern binds: the name token of the binding with its `ref` or `mut`.
 // A name that starts with an uppercase letter is a constant or a constructor.
-fn bound(pattern: Node<'_>) -> Vec<(Span, Node<'_>)> {
-    let last = |p: Node<'_>| {
-        p.children()
-            .filter_map(|c| match c {
-                Element::Token(Kind::Ident | Kind::RawIdent, r) => Some(r),
-                _ => None,
-            })
-            .last()
+fn bound_name(p: Node<'_>) -> Option<Span> {
+    let last = || {
+        let names = p.children().filter_map(|c| match c {
+            Element::Token(Kind::Ident | Kind::RawIdent, r) => Some(r),
+            _ => None,
+        });
+        names.last()
     };
+    let head = || first(p).filter(|path| path.kind() == N::Path && identifier(*path));
+    let token = match p.kind() {
+        N::Pattern if first(p).is_none() => last().filter(|_| word(p, "mut") || word(p, "ref")),
+        N::PatternField if first(p).is_none() => last(),
+        N::Pattern | N::PatternField if arg(p).is_none() || word(p, "@") => head().map(|path| path.range()),
+        _ => None,
+    }?;
+    (!slice(p, token.clone()).starts_with(char::is_uppercase)).then_some(token)
+}
+// Each name that a pattern binds, with its binding.
+fn bound(pattern: Node<'_>) -> Vec<(Span, Node<'_>)> {
     pattern
         .descendants()
-        .filter_map(|p| {
-            let head = first(p).filter(|path| path.kind() == N::Path && identifier(*path));
-            let token = match p.kind() {
-                N::Pattern if first(p).is_none() => last(p).filter(|_| word(p, "mut") || word(p, "ref")),
-                N::PatternField if first(p).is_none() => last(p),
-                N::Pattern | N::PatternField if arg(p).is_none() || word(p, "@") => head.map(|path| path.range()),
-                _ => None,
-            }?;
-            (!slice(p, token.clone()).starts_with(char::is_uppercase)).then_some((token, p))
-        })
+        .filter_map(|p| Some((bound_name(p)?, p)))
         .collect()
 }
 // The nodes from `root` down to the parent of `n`. The list is empty when `root` does not hold `n`.
@@ -1260,12 +1118,11 @@ fn closure(n: Node<'_>) -> bool {
             .is_some_and(|(_, r)| matches!(slice(n, r), "|" | "move" | "async"))
 }
 /// The rules on a macro call that skip a direct argument of another macro.
-const CALLS: [&str; 18] = [
+const CALLS: [&str; 17] = [
     "clippy::assert_is_empty",
     "clippy::assertions_on_result_states",
     "clippy::debug_assert_with_mut_call",
     "clippy::format_in_format_args",
-    "clippy::large_include_file",
     "clippy::pointer_format",
     "clippy::print_with_newline",
     "clippy::rc_clone_in_vec_init",

@@ -22,9 +22,6 @@ mod single;
 /// The rule for a pattern that only asks which variant a value has.
 pub(super) const REDUNDANT: &str = "clippy::redundant_pattern_matching";
 
-/// Whether a rule is on at a node.
-type On<'x> = &'x dyn Fn(&'static str, Node<'_>) -> bool;
-
 /// A `match` with its arms.
 struct Match<'a> {
     node: Node<'a>,
@@ -73,9 +70,9 @@ impl<'a> Match<'a> {
 
     /// The body of an arm as the block of an `if`, as the pinned `expr_block` writes it. `empty` tells that a body that
     /// gives a value gives `()`.
-    fn block(&self, body: &Body<'_, 'a>, n: Node<'a>, empty: bool) -> String {
+    fn block(&self, body: &Body<'a>, n: Node<'a>, empty: bool) -> String {
         // The label of a block or a loop stands before its node.
-        let (span, label) = looped(body.function, n);
+        let (span, label) = body.looped(n);
         let text = slice(n, span);
         let own = unwrapped(n);
         let words = ["const", "for", "if", "loop", "match", "unsafe", "while"];
@@ -96,7 +93,7 @@ impl<'a> Match<'a> {
 }
 
 /// Whether an expression is a jump or a call that never gives a value.
-fn never<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> bool {
+fn never<'a>(body: &Body<'a>, n: Node<'a>) -> bool {
     const FUNCTIONS: [&str; 5] = [
         "hint::unreachable_unchecked",
         "panic::panic_any",
@@ -113,7 +110,7 @@ fn never<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> bool {
     let own = body
         .typed
         .function(path)
-        .and_then(|(file, start)| body.exports.definition(file, start));
+        .and_then(|(file, start)| body.definition(file, start));
     own.and_then(|f| child(f, N::Type)).is_some_and(|ty| src(ty) == "!")
         || FUNCTIONS.iter().any(|whole| body.foreign(path, whole))
 }
@@ -129,14 +126,14 @@ fn unit(n: Node<'_>) -> bool {
 }
 
 /// The type of the struct of the crate that a path names.
-fn structure<'a>(body: &Body<'_, 'a>, path: Node<'a>) -> Option<Ty> {
+fn structure<'a>(body: &Body<'a>, path: Node<'a>) -> Option<Ty> {
     let (own, variant) = body.typed.constructor(path)?;
     let (_, item) = body.typed.types().declaration(&own)?;
     (variant.is_none() && word(item, "struct")).then_some(own)
 }
 
 /// Whether a pattern certainly matches each value.
-fn irrefutable<'a>(body: &Body<'_, 'a>, pattern: Node<'a>) -> bool {
+fn irrefutable<'a>(body: &Body<'a>, pattern: Node<'a>) -> bool {
     let all = |parts: Vec<Node<'a>>| parts.into_iter().all(|p| irrefutable(body, p));
     match shape(pattern) {
         Shape::Wild | Shape::Rest => true,
@@ -155,7 +152,7 @@ fn irrefutable<'a>(body: &Body<'_, 'a>, pattern: Node<'a>) -> bool {
 }
 
 /// Whether the arm catches each value that no other arm takes: a name, `_` or `None`, without a guard.
-fn catches<'a>(body: &Body<'_, 'a>, arm: &Arm<'a>) -> bool {
+fn catches<'a>(body: &Body<'a>, arm: &Arm<'a>) -> bool {
     arm.guard.is_none()
         && arm.pattern.is_some_and(|p| match shape(p) {
             Shape::Wild | Shape::Name(..) => true,
@@ -170,7 +167,7 @@ fn nestable(minor: u32, pattern: Node<'_>) -> bool {
 }
 
 /// The expression that gives the value which a part of the pattern takes from the constructors of the value.
-fn given<'a>(body: &Body<'_, 'a>, pattern: Node<'a>, part: Node<'a>, value: Node<'a>) -> Option<Node<'a>> {
+fn given<'a>(body: &Body<'a>, pattern: Node<'a>, part: Node<'a>, value: Node<'a>) -> Option<Node<'a>> {
     let (mut p, mut value) = (held(pattern), body.typed.origin(value)?);
     // Each step enters a child, so the depth of the tree bounds the loop.
     while p.range() != part.range() {
@@ -211,7 +208,7 @@ fn behind(pattern: Node<'_>) -> (Node<'_>, usize) {
 }
 
 /// Each name of a local in an expression, with the number of its declaration there, or else with its index.
-fn uses<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> Vec<(Span, Result<usize, usize>)> {
+fn uses<'a>(body: &Body<'a>, n: Node<'a>) -> Vec<(Span, Result<usize, usize>)> {
     let locals = body.typed.locals();
     let mut own = Vec::new();
     let mut declaration = |index| {
@@ -344,128 +341,129 @@ fn commented(n: Node<'_>) -> bool {
         .any(|c| c.children().filter_map(comment).next().is_some())
 }
 
-pub(super) fn run<'a>(
-    root: Node<'a>,
-    exports: Exports<'a>,
-    config: &ClippyConfig,
-    minor: u32,
-    enabled: &dyn Fn(&'static str) -> bool,
-    out: &mut Output,
-) {
-    let on: On<'_> = &|rule, n| exports.on(rule, n.range().start).unwrap_or_else(|| enabled(rule));
-    let open = |n: Node<'_>| {
-        n.child_nodes()
-            .last()
-            .is_some_and(|f| f.kind() == N::PatternField && src(f) == "..")
-    };
-    for (function, block) in bodies(root) {
-        let parameters = function.child_nodes().filter(|c| c.kind() == N::Parameter);
-        let found: Vec<_> = parameters
-            .chain([block])
-            .flat_map(|part| part.descendants_pruned(|k| k == N::Item))
-            .filter(|n| match n.kind() {
-                N::Expression => ["match", "if", "while"].iter().any(|w| word(*n, w)) || called(*n) == Some("matches"),
-                N::Postfix => src(*n).ends_with('?') || method(*n, "and_then").is_some(),
-                N::Pattern => open(*n),
-                _ => false,
-            })
-            .collect();
-        if found.is_empty() {
-            continue;
-        }
-        let typed = exports.typed(function);
-        let body = typed.map(|typed| Body {
-            root,
-            function,
-            typed,
-            exports,
-            config,
-            minor,
-        });
-        for n in found {
-            check(function, body.as_ref(), n, (minor, on), out);
-        }
-    }
-}
-
-fn check<'a>(
-    function: Node<'a>,
-    body: Option<&Body<'_, 'a>>,
-    n: Node<'a>,
-    (minor, on): (u32, On<'_>),
-    out: &mut Output,
-) {
-    if called(n) == Some("matches") {
-        let group = child(n, N::TokenTree).map(|g| g.child_nodes().collect::<Vec<_>>());
-        if let Some([value, pattern, guard @ ..]) = group.as_deref()
-            && pattern.kind() == N::Pattern
-        {
-            let side = redundant::Side {
-                pattern: *pattern,
-                guard: guard.first().copied(),
-                value: true,
-            };
-            if let Some(body) = body {
-                redundant::matched(body, n, *value, (&side, None), out);
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        &[
+            "clippy::collapsible_match",
+            "clippy::infallible_destructuring_match",
+            "clippy::manual_filter",
+            "clippy::manual_map",
+            "clippy::manual_ok_err",
+            "clippy::manual_unwrap_or",
+            "clippy::manual_unwrap_or_default",
+            "clippy::match_as_ref",
+            "clippy::match_bool",
+            like::RULE,
+            "clippy::match_overlapping_arm",
+            "clippy::match_ref_pats",
+            "clippy::match_same_arms",
+            "clippy::match_single_binding",
+            "clippy::match_str_case_mismatch",
+            "clippy::match_wild_err_arm",
+            "clippy::match_wildcard_for_single_variants",
+            "clippy::needless_match",
+            "clippy::redundant_guards",
+            REDUNDANT,
+            "clippy::single_match",
+            "clippy::single_match_else",
+            "clippy::wildcard_enum_match_arm",
+            "clippy::wildcard_in_or_patterns",
+        ],
+        Check::Body(&[Form::Match], matched),
+    ),
+    Row(
+        &[
+            "clippy::collapsible_match",
+            "clippy::manual_filter",
+            "clippy::manual_map",
+            "clippy::manual_ok_err",
+            "clippy::manual_unwrap_or",
+            "clippy::manual_unwrap_or_default",
+            like::RULE,
+            "clippy::needless_match",
+            REDUNDANT,
+        ],
+        Check::Body(&[Form::If], tested),
+    ),
+    Row(
+        &["clippy::significant_drop_in_scrutinee"],
+        Check::Node(&[Form::Match], |_, n, out| {
+            if let Some(m) = Match::of(n) {
+                coverage::locked(&m, out);
             }
-            redundant::constant(n, *value, *pattern, out);
-        }
-    } else if word(n, "match") {
-        if let (Some(body), Some(arms)) = (body, maps::arms(n)) {
-            collapse::matched(body, n, out);
-            outcomes::panics(body, &arms, out);
-            coverage::alternatives(body, &arms, out);
-        }
-        let Some(m) = Match::of(n) else { return };
-        coverage::locked(&m, out);
-        // The pinned pass reads the equal arms only when `matches!` cannot replace the match.
-        let like = minor >= 42 && like::matched(function, body, &m, on, out);
-        let Some(body) = body else { return };
-        if !like {
-            same::check(body, &m, on, out);
-        }
-        all(body, &m, on, out);
-    } else if let Some((test, yes, no)) = branches(n)
-        && test.kind() == N::Let
-        && let (Some(pattern), Some(value)) = (first(test), arg(test))
+        }),
+    ),
+    Row(&[REDUNDANT], Check::Body(&[Form::Macro], asked)),
+    Row(
+        &[REDUNDANT],
+        Check::Body(&[Form::While], |body, n, out| {
+            if let Some(test) = first(n).and_then(one).filter(|t| t.kind() == N::Let) {
+                redundant::tested(body, n, test, out);
+            }
+        }),
+    ),
+    Row(&["clippy::try_err"], Check::Body(&[Form::Try], coverage::returned)),
+    Row(&["clippy::manual_filter"], Check::Body(&[Form::Method], maps::chained)),
+    Row(
+        &["clippy::rest_pat_in_fully_bound_structs"],
+        Check::Node(&[Form::Pattern], coverage::rest),
+    ),
+];
+
+/// Check `matches!(value, pattern)`.
+fn asked<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let group = child(n, N::TokenTree).filter(|_| called(n) == Some("matches"));
+    let parts = group.map(|g| g.child_nodes().collect::<Vec<_>>());
+    if let Some([value, pattern, guard @ ..]) = parts.as_deref()
+        && pattern.kind() == N::Pattern
     {
-        if let Some(body) = body {
-            collapse::tested(body, [pattern, value, yes], no, out);
-        }
-        if let Some(no) = no
-            && minor >= 42
-        {
-            like::tested(function, body, n, [pattern, value, yes, no], on, out);
-        }
-        let Some(body) = body else { return };
-        if let Some(no) = no {
-            let arms = [(Some(pattern), yes), (None, no)].map(|(pattern, body)| Arm {
-                pattern,
-                guard: None,
-                body,
-                marked: false,
-            });
-            outcomes::check(body, n, value, &arms, on, out);
-            maps::tested(body, n, out);
-        }
-        redundant::tested(body, n, test, out);
-    } else if let Some(body) = body {
-        if method(n, "and_then").is_some() {
-            maps::chained(body, n, out);
-        } else if n.kind() == N::Postfix {
-            coverage::returned(body, n, out);
-        } else if n.kind() == N::Pattern {
-            coverage::rest(body, n, out);
-        } else if word(n, "while")
-            && let Some(test) = first(n).and_then(one).filter(|t| t.kind() == N::Let)
-        {
-            redundant::tested(body, n, test, out);
-        }
+        let side = redundant::Side {
+            pattern: *pattern,
+            guard: guard.first().copied(),
+            value: true,
+        };
+        redundant::matched(body, n, *value, (&side, None), out);
+        redundant::constant(n, *value, *pattern, out);
     }
 }
 
-/// The rules on all arms of a `match`.
-fn all<'a>(body: &Body<'_, 'a>, m: &Match<'a>, on: On<'_>, out: &mut Output) {
+/// Check an `if let`.
+fn tested<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let Some((test, yes, no)) = branches(n).filter(|(test, ..)| test.kind() == N::Let) else {
+        return;
+    };
+    let (Some(pattern), Some(value)) = (first(test), arg(test)) else {
+        return;
+    };
+    collapse::tested(body, [pattern, value, yes], no, out);
+    if let Some(no) = no {
+        if body.minor >= 42 {
+            like::tested(body, n, [pattern, value, yes, no], out);
+        }
+        let arms = [(Some(pattern), yes), (None, no)].map(|(pattern, body)| Arm {
+            pattern,
+            guard: None,
+            body,
+            marked: false,
+        });
+        outcomes::check(body, n, value, &arms, out);
+        maps::tested(body, n, out);
+    }
+    redundant::tested(body, n, test, out);
+}
+
+/// Check a `match`.
+fn matched<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    if let Some(arms) = maps::arms(n) {
+        collapse::matched(body, n, out);
+        outcomes::panics(body, &arms, out);
+        coverage::alternatives(body, &arms, out);
+    }
+    let Some(m) = Match::of(n) else { return };
+    // The pinned pass reads the equal arms only when `matches!` cannot replace the match.
+    if body.minor < 42 || !like::matched(body, &m, out) {
+        same::check(body, &m, out);
+    }
     if let [a, b] = m.arms.as_slice() {
         let side = |a: &Arm<'a>| {
             let value = if a.body.kind() == N::Block {
@@ -485,13 +483,13 @@ fn all<'a>(body: &Body<'_, 'a>, m: &Match<'a>, on: On<'_>, out: &mut Output) {
             redundant::matched(body, m.node, m.scrutinee, (&first, Some(&second)), out);
         }
     }
-    single::check(body, m, on, out);
-    coverage::overlap(body, m, out);
-    coverage::variants(body, m, out);
-    coverage::cases(body, m, out);
-    guards::check(body, m, out);
-    outcomes::check(body, m.node, m.scrutinee, &m.arms, on, out);
+    single::check(body, &m, out);
+    coverage::overlap(body, &m, out);
+    coverage::variants(body, &m, out);
+    coverage::cases(body, &m, out);
+    guards::check(body, &m, out);
+    outcomes::check(body, m.node, m.scrutinee, &m.arms, out);
     maps::matched(body, m.node, out);
-    bindings::check(body, m, out);
-    coverage::references(body, m, out);
+    bindings::check(body, &m, out);
+    coverage::references(body, &m, out);
 }

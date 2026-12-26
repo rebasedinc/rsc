@@ -16,7 +16,7 @@ struct Ends {
     last: bool,
 }
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     /// The type of the items of an iterator.
     fn item(&self, iterator: Node<'a>) -> Option<Ty> {
         self.typed.ty(iterator)?.peeled().items().cloned()
@@ -67,7 +67,7 @@ impl<'a> Body<'_, 'a> {
             .filter(|(_, index)| outer(*index))
             .all(|(at, _)| {
                 let ty = self.typed.place(at.start, slice(closure.body, at.clone()), &[]);
-                matches!(usage(self.typed, closure.body, &at), Use::Shared | Use::Value)
+                matches!(usage(self, closure.body, &at), Use::Shared | Use::Value)
                     && ty.is_some_and(|ty| {
                         !matches!(ty, Ty::Ref(true, _)) && self.typed.interior(ty.peeled()) == Some(false)
                     })
@@ -202,7 +202,7 @@ impl<'a> Body<'_, 'a> {
             && bound(pattern).iter().all(|(name, _)| {
                 locals.at(name.start).is_some_and(|index| {
                     let mut uses = locals.names(index).filter(|r| closure.body.range().start <= r.start);
-                    uses.all(|at| !moved(&at) && usage(self.typed, closure.body, &at) == Use::Shared)
+                    uses.all(|at| !moved(&at) && usage(self, closure.body, &at) == Use::Shared)
                 })
             })
     }
@@ -217,7 +217,7 @@ impl<'a> Body<'_, 'a> {
 }
 
 /// The pinned `map_flatten`.
-pub(super) fn flattened<'a>(body: &Body<'_, 'a>, call: &Call<'a>, map: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn flattened<'a>(body: &Body<'a>, call: &Call<'a>, map: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let (owner, method) = match body.standard(map.receiver) {
         Some(owner @ ("Option" | "Result")) => (owner, Some("and_then")),
         _ if body.iterates(map) => {
@@ -238,7 +238,7 @@ pub(super) fn flattened<'a>(body: &Body<'_, 'a>, call: &Call<'a>, map: &Call<'a>
 
 /// The pinned `iter_overeager_cloned` and `redundant_iter_cloned`: a clone of each item, before a method that drops items
 /// or that needs no clone.
-pub(super) fn copied<'a>(body: &Body<'_, 'a>, call: &Call<'a>, cloned: &Call<'a>, out: &mut Output) {
+pub(super) fn copied<'a>(body: &Body<'a>, call: &Call<'a>, cloned: &Call<'a>, out: &mut Output) {
     let Some(Ty::Ref(false, item)) = body.item(cloned.receiver).filter(certain) else {
         return;
     };
@@ -290,7 +290,7 @@ pub(super) fn copied<'a>(body: &Body<'_, 'a>, call: &Call<'a>, cloned: &Call<'a>
 }
 
 /// The pinned `filter_next`, `skip_while_next` and `manual_next_back`: a method that `next` or `next_back` follows.
-pub(super) fn first_item<'a>(body: &Body<'_, 'a>, call: &Call<'a>, before: &Call<'a>, out: &mut Output) {
+pub(super) fn first_item<'a>(body: &Body<'a>, call: &Call<'a>, before: &Call<'a>, out: &mut Output) {
     if !body.iterates(before) {
         return;
     }
@@ -337,7 +337,7 @@ pub(super) fn first_item<'a>(body: &Body<'_, 'a>, call: &Call<'a>, before: &Call
 }
 
 /// The pinned `unnecessary_filter_map` and `unnecessary_find_map`.
-pub(super) fn sifted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn sifted<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let Some(closure) = Closure::of(f).filter(|_| body.iterates(call)) else {
         return;
     };
@@ -401,7 +401,7 @@ pub(super) fn sifted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out:
     );
 }
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     // Whether an expression is `Some` of a path.
     fn passed(&self, n: Node<'a>) -> bool {
         self.constructed(n)
@@ -444,7 +444,7 @@ impl<'a> Body<'_, 'a> {
 }
 
 /// The pinned `filter_map_bool_then`.
-pub(super) fn conditional<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn conditional<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let Some(closure) = Closure::of(f).filter(|_| body.iterates(call)) else {
         return;
     };
@@ -484,7 +484,7 @@ pub(super) fn conditional<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>,
                 .is_some_and(|l| l.name.start < closure.node.range().start)
         };
         let all = locals.within(code.range()).filter(move |(_, index)| outer(*index));
-        all.map(|(at, index)| (index, usage(body.typed, code, &at)))
+        all.map(|(at, index)| (index, usage(body, code, &at)))
             .collect::<Vec<_>>()
     };
     let (test, value) = (uses(then.receiver), uses(kept.body));
@@ -509,7 +509,7 @@ pub(super) fn conditional<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>,
 
 /// The pinned checks of `map` before a method that reads each result: `map_all_any_identity`, `map_collect_result_unit`
 /// and `suspicious_map`.
-pub(super) fn mapped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, map: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn mapped<'a>(body: &Body<'a>, call: &Call<'a>, map: &Call<'a>, f: Node<'a>, out: &mut Output) {
     if !body.iterates(map) {
         return;
     }
@@ -556,7 +556,7 @@ pub(super) fn mapped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, map: &Call<'a>, f
 }
 
 /// The pinned `lines_filter_map_ok`: an adapter that drops each error of `lines`, also when the reader gives no other item.
-pub(super) fn endless<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn endless<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let ok = |f: Node<'a>| match Closure::of(f) {
         Some(closure) => {
             let ok = Call::any(closure.body).filter(|c| c.name == "ok" && c.args.is_empty());
@@ -578,7 +578,7 @@ pub(super) fn endless<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output
 }
 
 /// The pinned `double_ended_iterator_last`.
-pub(super) fn last<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn last<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     if !body.ends(call.receiver).is_some_and(|ends| ends.double && !ends.last) {
         return;
     }
@@ -601,7 +601,7 @@ pub(super) fn last<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
 }
 
 /// The pinned `manual_repeat_n`: `repeat(x).take(n)`.
-pub(super) fn taken<'a>(body: &Body<'_, 'a>, call: &Call<'a>, count: Node<'a>, out: &mut Output) {
+pub(super) fn taken<'a>(body: &Body<'a>, call: &Call<'a>, count: Node<'a>, out: &mut Output) {
     let repeat = unwrapped(call.receiver);
     let (Some(path), Some(value), true) = (first(repeat), arg(repeat), body.minor >= 82) else {
         return;
@@ -620,7 +620,7 @@ pub(super) fn taken<'a>(body: &Body<'_, 'a>, call: &Call<'a>, count: Node<'a>, o
 }
 
 /// The pinned `range_zip_with_len`: `x.iter().zip(0..x.len())`.
-pub(super) fn zipped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, iter: &Call<'a>, range: Node<'a>, out: &mut Output) {
+pub(super) fn zipped<'a>(body: &Body<'a>, call: &Call<'a>, iter: &Call<'a>, range: Node<'a>, out: &mut Output) {
     let range = unwrapped(range);
     let list = unwrapped(iter.receiver);
     let bounded = range.child_nodes().count() == 3 && range.kind() == N::Range;
@@ -676,7 +676,7 @@ pub(super) fn zipped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, iter: &Call<'a>, 
 }
 
 /// The pinned `inspect_for_each`.
-pub(super) fn visited<'a>(body: &Body<'_, 'a>, call: &Call<'a>, inspect: &Call<'a>, out: &mut Output) {
+pub(super) fn visited<'a>(body: &Body<'a>, call: &Call<'a>, inspect: &Call<'a>, out: &mut Output) {
     if body.iterates(inspect) {
         out.add(
             "clippy::inspect_for_each",
@@ -687,7 +687,7 @@ pub(super) fn visited<'a>(body: &Body<'_, 'a>, call: &Call<'a>, inspect: &Call<'
 }
 
 /// The pinned `by_ref_peekable_peek`.
-pub(super) fn peeked<'a>(body: &Body<'_, 'a>, call: &Call<'a>, peekable: &Call<'a>, out: &mut Output) {
+pub(super) fn peeked<'a>(body: &Body<'a>, call: &Call<'a>, peekable: &Call<'a>, out: &mut Output) {
     let Some(lent) = Call::any(peekable.receiver).filter(|c| c.name == "by_ref") else {
         return;
     };
@@ -732,7 +732,7 @@ pub(super) fn peeked<'a>(body: &Body<'_, 'a>, call: &Call<'a>, peekable: &Call<'
 }
 
 /// The pinned `manual_try_fold`.
-pub(super) fn attempted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, [init, f]: [Node<'a>; 2], out: &mut Output) {
+pub(super) fn attempted<'a>(body: &Body<'a>, call: &Call<'a>, [init, f]: [Node<'a>; 2], out: &mut Output) {
     let (Some(start), Some(closure)) = (body.constructed(init).and_then(|c| c.value), Closure::of(f)) else {
         return;
     };
@@ -764,7 +764,7 @@ fn known(n: Node<'_>, typed: &Typed<'_>) -> bool {
 }
 
 /// The pinned `const_is_empty`.
-pub(super) fn vacant<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn vacant<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let value = body.initial(call.receiver);
     let held = |n: Node<'a>| {
         n.child_nodes()
@@ -803,7 +803,7 @@ pub(super) fn vacant<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output)
 }
 
 /// The pinned `flat_map_option`: an `Option` for each item is the input of `filter_map`.
-pub(super) fn optional<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn optional<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let gives = body.typed.variant(unwrapped(f)) == Some("Some")
         || matches!(body.typed.output(body.initial(f)), Ty::Std("Option", _));
     if gives && body.iterates(call) {
@@ -817,7 +817,7 @@ pub(super) fn optional<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, ou
 }
 
 /// The pinned `filter_map_next`.
-pub(super) fn found<'a>(body: &Body<'_, 'a>, call: &Call<'a>, map: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn found<'a>(body: &Body<'a>, call: &Call<'a>, map: &Call<'a>, f: Node<'a>, out: &mut Output) {
     if body.iterates(map) {
         out.add(
             "clippy::filter_map_next",
@@ -829,13 +829,7 @@ pub(super) fn found<'a>(body: &Body<'_, 'a>, call: &Call<'a>, map: &Call<'a>, f:
 }
 
 /// The pinned `unnecessary_join`: `collect` to a `String` joins the parts.
-pub(super) fn united<'a>(
-    body: &Body<'_, 'a>,
-    call: &Call<'a>,
-    collect: &Call<'a>,
-    between: Node<'a>,
-    out: &mut Output,
-) {
+pub(super) fn united<'a>(body: &Body<'a>, call: &Call<'a>, collect: &Call<'a>, between: Node<'a>, out: &mut Output) {
     let text = Ty::Std("String", Vec::new());
     if strings::string(between).is_some_and(|s| s.is_empty())
         && matches!(body.typed.ty(collect.node), Some(Ty::Std("Vec", args)) if args == [text])

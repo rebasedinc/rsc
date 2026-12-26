@@ -1,147 +1,171 @@
 use std::collections::BTreeMap;
 
-use rsc_analysis::{Locals, Ty, Typed};
+use rsc_analysis::{Ty, Typed};
 use rsc_syntax::{Base, Literal};
 
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, grouped: bool) {
-    // These rules read the statements of one body. A function inside another function needs its own visit.
-    for item in root.descendants().filter(|n| function(*n)) {
-        let Some(block) = child(item, N::Block) else { continue };
-        let typed = exports.typed(item);
-        if let Some(typed) = typed {
-            super::units::check(item, typed, out);
-            lets::check(item, typed, grouped, out);
-        }
-        returns::function_end(block, typed, out);
-        returns::bound_values(item, typed, exports, out);
-        // Clippy reports the value of a closure that has a type other than the unit type. A declared result type
-        // or the form of the value shows that type. Clippy gives no finding when the body is a macro call or a range.
-        for c in block.descendants_pruned(|k| k == N::Item).filter(|c| closure(*c)) {
-            let Some(value) = c.child_nodes().last() else { continue };
-            let returns =
-                child(c, N::Type).map_or_else(|| valued(value) == Some(true), |t| !matches!(src(t), "()" | "!"));
-            if returns && value.kind() != N::Range && called(value).is_none() {
-                implicit(value, out);
-            }
-            // The pinned `needless_return` reads the body of a closure as a function body (yasna, corpus run 99). An
-            // async block is no closure body here.
-            if !word(c, "async") {
-                returns::closure_end(value, typed, out);
-            }
-        }
-        let body: Vec<_> = block.child_nodes().collect();
-        let mut locals: BTreeMap<_, _> = params(item)
-            .filter_map(first)
-            .map(|p| (src(p).trim_start_matches("mut "), p))
-            .collect();
-        let mut unused = Vec::new();
-        let mut scope = Scope::default();
-        for p in params(item).filter_map(|p| child(p, N::Pattern)) {
-            scope.bind(p, None, 0..0, out);
-        }
-        for n in body
-            .iter()
-            .skip_while(|s| s.kind() != N::Statement)
-            .filter(|s| s.kind() == N::Item && !slice(**s, declared(**s)).starts_with("macro_rules!"))
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        &["clippy::items_after_statements"],
+        Check::Node(&[Form::Fn], items_after),
+    ),
+    Row(
+        &["clippy::implicit_return"],
+        Check::Node(&[Form::Fn, Form::Closure, Form::Async], returned),
+    ),
+    Row(
+        &[
+            "clippy::shadow_reuse",
+            "clippy::shadow_same",
+            "clippy::shadow_unrelated",
+        ],
+        Check::Node(&[Form::Fn], shadows),
+    ),
+    Row(
+        &[
+            "clippy::no_effect_underscore_binding",
+            "clippy::used_underscore_binding",
+        ],
+        Check::Node(&[Form::Fn], underscores),
+    ),
+    Row(
+        &["clippy::let_underscore_must_use", "clippy::let_underscore_untyped"],
+        Check::Node(&[Form::Statement], dropped),
+    ),
+    Row(
+        &[
+            "clippy::no_effect",
+            "clippy::short_circuit_statement",
+            "clippy::unit_arg",
+            "clippy::unit_cmp",
+            "clippy::unnecessary_operation",
+        ],
+        Check::Node(&[Form::Statement], discarded),
+    ),
+];
+
+// The parts of a `let` statement: its pattern and its value.
+fn parts(s: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    // An attribute stands before the pattern (sdd: `#[allow(deprecated)] let _result = ..`).
+    let mut parts = s.child_nodes().filter(|n| !matches!(n.kind(), N::Attribute | N::Type));
+    let pattern = parts.next().filter(|p| p.kind() == N::Pattern)?;
+    Some((pattern, parts.next()?))
+}
+
+fn items_after<'a>(_: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    let body = child(f, N::Block).into_iter().flat_map(|b| b.child_nodes());
+    for n in body
+        .skip_while(|s| s.kind() != N::Statement)
+        .filter(|s| s.kind() == N::Item && form(*s) != Form::MacroRules)
+    {
+        out.add(
+            "clippy::items_after_statements",
+            "adding items after statements is confusing, since items exist from the start of the scope",
+            declared(n),
+        );
+    }
+}
+
+fn returned<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let typed = |none: bool| child(n, N::Type).map_or(none, |t| !matches!(src(t), "()" | "!"));
+    if function(n) {
+        // A function without a result type returns no value.
+        let last = child(n, N::Block).and_then(|b| b.child_nodes().last());
+        if let Some(last) = last.filter(|s| s.kind() == N::Statement && !word(*s, "let") && !word(*s, ";"))
+            && let Some(value) = last.child_nodes().find(|n| n.kind() != N::Attribute)
+            && typed(false)
+            && !word(value, "return")
         {
-            out.add(
-                "clippy::items_after_statements",
-                "adding items after statements is confusing, since items exist from the start of the scope",
-                declared(*n),
-            );
+            implicit(value, out);
         }
-        for (i, &s) in body.iter().enumerate().filter(|(_, s)| s.kind() == N::Statement) {
-            let Some(head) = s.child_nodes().find(|n| n.kind() != N::Attribute) else {
-                continue;
-            };
-            if i + 1 == body.len() && !word(s, "let") {
-                // A function without a result type returns no value.
-                let returns = child(item, N::Type).is_some_and(|t| !matches!(src(t), "()" | "!"));
-                if returns && !word(head, "return") && !src(s).ends_with(';') {
-                    implicit(head, out);
-                }
-            }
-            scope.walk(s, out);
-            if head.kind() == N::Pattern {
-                let key = src(head);
-                // An attribute stands before the pattern (sdd: `#[allow(deprecated)] let _result = ..`).
-                let Some(value) = s
-                    .child_nodes()
-                    .filter(|n| n.kind() != N::Attribute)
-                    .skip(1)
-                    .find(|n| n.kind() != N::Type)
-                else {
-                    continue;
-                };
-                if key == "_" {
-                    if call(root, value)
-                        .is_some_and(|f| child(f, N::Attribute).is_some_and(|a| src(a).starts_with("#[must_use")))
-                    {
-                        out.add(
-                            "clippy::let_underscore_must_use",
-                            "non-binding `let` on a result of a `#[must_use]` function",
-                            s.range(),
-                        );
-                    }
-                    // No annotation can name the type of a closure, of an `async` block or of an `impl Trait` result.
-                    let nameless = closure(value)
-                        || word(value, "async")
-                        || call(root, value)
-                            .and_then(|f| child(f, N::Type))
-                            .is_some_and(|t| nodes(t, N::Type).any(|t| word(t, "impl")));
-                    if child(s, N::Type).is_none() && !nameless {
-                        out.add(
-                            "clippy::let_underscore_untyped",
-                            "non-binding `let` without a type annotation",
-                            s.range(),
-                        )
-                        .also(head.range().end..head.range().end + 1);
-                    }
-                } else {
-                    locals.insert(key, head);
-                    if key.starts_with('_') && value.kind() == N::Literal {
-                        unused.push(head);
-                    }
-                }
-                for v in value
-                    .descendants()
-                    // The pinned rule skips a name with two leading underscores, such as `__all__` (pyo3).
-                    .filter(|n| n.kind() == N::Path && src(*n).strip_prefix('_').is_some_and(|x| !x.starts_with('_')))
-                {
-                    if let Some(old) = locals.get(src(v)) {
-                        out.add(
-                            "clippy::used_underscore_binding",
-                            "used underscore-prefixed binding",
-                            v.range(),
-                        )
-                        .also(old.range());
-                    }
-                }
-                if op(value, "==").is_some_and(|(a, _)| typed.is_some_and(|t| unit(t, a))) {
-                    out.add(
-                        "clippy::unit_cmp",
-                        "==-comparison of unit values detected. This will always be true",
-                        value.range(),
-                    );
-                }
-            } else if src(s).ends_with(';') {
-                discarded(root, s, head, typed, out);
-            }
-        }
-        for v in unused {
+        return;
+    }
+    // Clippy reports the value of a closure that has a type other than the unit type. A declared result type or the form
+    // of the value shows that type. Clippy gives no finding when the body is a macro call or a range.
+    if let Some(value) = n
+        .child_nodes()
+        .last()
+        .filter(|_| cx.item.is_some_and(function) && closure(n))
+        && typed(valued(value) == Some(true))
+        && value.kind() != N::Range
+        && called(value).is_none()
+    {
+        implicit(value, out);
+    }
+}
+
+fn shadows<'a>(_: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    let mut scope = Scope::default();
+    for p in params(f).filter_map(|p| child(p, N::Pattern)) {
+        scope.bind(p, None, 0..0, out);
+    }
+    let body = child(f, N::Block).into_iter().flat_map(|b| b.child_nodes());
+    for s in body.filter(|s| s.kind() == N::Statement) {
+        scope.walk(s, out);
+    }
+}
+
+fn underscores<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    let mut names: BTreeMap<_, _> = params(f)
+        .filter_map(first)
+        .map(|p| (src(p).trim_start_matches("mut "), p))
+        .collect();
+    let body = child(f, N::Block).into_iter().flat_map(|b| b.child_nodes());
+    for (pattern, value) in body.filter(|s| s.kind() == N::Statement).filter_map(parts) {
+        let key = src(pattern);
+        if key != "_" {
+            names.insert(key, pattern);
             // A binding with a use has an effect.
-            let once = |l: &Locals| l.at(v.range().start).is_some_and(|i| l.names(i).count() == 1);
-            if !typed.is_some_and(|t| once(t.locals())) {
-                continue;
+            let once = |t: &Typed<'_>| {
+                let index = t.locals().at(pattern.range().start);
+                index.is_some_and(|i| t.locals().names(i).count() == 1)
+            };
+            if key.starts_with('_') && value.kind() == N::Literal && cx.typed(f).is_some_and(once) {
+                out.add(
+                    "clippy::no_effect_underscore_binding",
+                    "binding to `_` prefixed variable with no side-effect",
+                    pattern.range(),
+                );
             }
-            out.add(
-                "clippy::no_effect_underscore_binding",
-                "binding to `_` prefixed variable with no side-effect",
-                v.range(),
-            );
         }
+        // The pinned rule skips a name with two leading underscores, such as `__all__` (pyo3).
+        for v in nodes(value, N::Path).filter(|n| src(*n).strip_prefix('_').is_some_and(|x| !x.starts_with('_'))) {
+            if names.contains_key(src(v)) {
+                out.add(
+                    "clippy::used_underscore_binding",
+                    "used underscore-prefixed binding",
+                    v.range(),
+                );
+            }
+        }
+    }
+}
+
+fn dropped<'a>(cx: &Cx<'a>, s: Node<'a>, out: &mut Output) {
+    let Some((_, value)) = parts(s).filter(|(p, _)| src(*p) == "_" && cx.owner(s).is_some()) else {
+        return;
+    };
+    let callee = call(cx.root, value);
+    if callee.is_some_and(|f| child(f, N::Attribute).is_some_and(|a| src(a).starts_with("#[must_use"))) {
+        out.add(
+            "clippy::let_underscore_must_use",
+            "non-binding `let` on a result of a `#[must_use]` function",
+            s.range(),
+        );
+    }
+    // No annotation can name the type of a closure, of an `async` block or of an `impl Trait` result.
+    let nameless = closure(value)
+        || word(value, "async")
+        || callee
+            .and_then(|f| child(f, N::Type))
+            .is_some_and(|t| nodes(t, N::Type).any(|t| word(t, "impl")));
+    if child(s, N::Type).is_none() && !nameless {
+        out.add(
+            "clippy::let_underscore_untyped",
+            "non-binding `let` without a type annotation",
+            s.range(),
+        );
     }
 }
 
@@ -188,7 +212,7 @@ impl<'a> Scope<'a> {
             if self.names.iter().skip(start).any(|b| b.0 == name) {
                 continue;
             }
-            if let Some(&(_, prior, id)) = self.names.iter().take(start).rev().find(|b| b.0 == name) {
+            if let Some(&(.., id)) = self.names.iter().take(start).rev().find(|b| b.0 == name) {
                 let text = src(binding);
                 let read = |v: Node<'_>| {
                     self.reads
@@ -206,7 +230,7 @@ impl<'a> Scope<'a> {
                         format!("`{text}` shadows a previous, unrelated binding"),
                     ),
                 };
-                out.add(rule, message, token.clone()).also(prior.range());
+                out.add(rule, message, token.clone());
             }
             self.names.push((name, binding, token.start));
         }
@@ -361,7 +385,28 @@ fn itself(mut v: Node<'_>, name: &str) -> bool {
     }
 }
 
-fn discarded(root: Node<'_>, s: Node<'_>, n: Node<'_>, typed: Option<&Typed<'_>>, out: &mut Output) {
+fn discarded<'a>(cx: &Cx<'a>, s: Node<'a>, out: &mut Output) {
+    let Some(n) = s.child_nodes().find(|n| n.kind() != N::Attribute) else {
+        return;
+    };
+    let typed = || cx.item.and_then(|f| cx.typed(f));
+    if n.kind() == N::Pattern {
+        if let Some((_, value)) = parts(s)
+            && let Some((a, _)) = op(value, "==")
+            && cx.owner(s).is_some()
+            && typed().is_some_and(|t| unit(t, a))
+        {
+            out.add(
+                "clippy::unit_cmp",
+                "==-comparison of unit values detected. This will always be true",
+                value.range(),
+            );
+        }
+        return;
+    }
+    if !src(s).ends_with(';') || cx.owner(s).is_none() {
+        return;
+    }
     // The compiler rejects a decimal number with an unknown suffix.
     let decimal = matches!(n.single_token(), Some(Kind::Literal(Literal::Integer(Base::Decimal))));
     let invalid = decimal && numbers::unsuffixed(n) && src(n).contains(|c: char| c.is_ascii_alphabetic());
@@ -370,20 +415,17 @@ fn discarded(root: Node<'_>, s: Node<'_>, n: Node<'_>, typed: Option<&Typed<'_>>
     }
     if let Some((a, b)) = op(n, "+")
         && a.kind() == N::Literal
-        && call(root, b).is_some()
+        && call(cx.root, b).is_some()
     {
         out.add("clippy::unnecessary_operation", "unnecessary operation", s.range())
             .replace(MACHINE, format!("{}; {};", src(a), src(b)));
     }
     // A call that takes the value of another call.
-    let passed = |v: &Node<'_>| v.kind() == N::Postfix && src(*v).ends_with(')') && typed.is_some_and(|t| unit(t, *v));
-    let mut units = n
-        .child_nodes()
-        .skip(1)
-        .filter(|_| n.kind() == N::Postfix && src(n).ends_with(')'))
-        .filter(passed);
+    let called = |v: &Node<'_>| matches!(form(*v), Form::Call | Form::Method);
+    let passed = |v: &Node<'_>| called(v) && typed().is_some_and(|t| unit(t, *v));
+    let mut units = n.child_nodes().skip(1).filter(|_| called(&n)).filter(passed);
     if let (Some(v), None) = (units.next(), units.next()) {
-        let stated = typed.is_some_and(|t| t.certain(v));
+        let stated = typed().is_some_and(|t| t.certain(v));
         let (own, whole) = (v.range(), n.range());
         let edit = format!(
             "{}{};\n{}{}(){}",

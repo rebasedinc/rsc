@@ -343,7 +343,10 @@ const KEYS: &[(&str, Kind)] = &[
             max: u64::MAX,
         },
     ),
-    ("source-item-ordering", Kind::Structured),
+    (
+        "source-item-ordering",
+        Kind::Strings(&["enum", "impl", "module", "struct", "trait"]),
+    ),
     (
         "stack-size-threshold",
         Kind::Integer {
@@ -605,18 +608,26 @@ impl ClippyConfig {
         entries.collect()
     }
 
-    /// A list of pairs such as `arithmetic-side-effects-allowed-binary`.
+    /// A list of pairs such as `arithmetic-side-effects-allowed-binary`, or of tables with two strings such as
+    /// `enforced-import-renames`.
     #[must_use]
     pub fn pairs(&self, key: &str) -> Vec<[&str; 2]> {
         let Some(Value::Array(items)) = self.item(key).map(|i| &i.value) else {
             return Vec::new();
         };
-        let pairs = items.iter().filter_map(|i| match &i.value {
-            Value::Array(pair) => match [&pair.first()?.value, &pair.get(1)?.value] {
-                [Value::String(a), Value::String(b)] => Some([a.as_str(), b.as_str()]),
-                _ => None,
-            },
-            _ => None,
+        let pairs = items.iter().filter_map(|i| {
+            let part = |n: usize| {
+                let part = match (&i.value, kind(key)) {
+                    (Value::Array(pair), _) => pair.get(n)?,
+                    (Value::Table(table), Some(Kind::Tables(keys))) => &table.get(keys.get(n)?)?.item,
+                    _ => return None,
+                };
+                match &part.value {
+                    Value::String(s) => Some(s.as_str()),
+                    _ => None,
+                }
+            };
+            Some([part(0)?, part(1)?])
         });
         pairs.collect()
     }

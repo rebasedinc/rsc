@@ -7,7 +7,7 @@ use eager::eager;
 /// The pinned `unnecessary_lazy_evaluations`: a closure whose value costs so little that the method without a closure
 /// can take it. `method` is the name of that method, and `generic` tells that it takes the type of the value.
 pub(super) fn lazy<'a>(
-    body: &Body<'_, 'a>,
+    body: &Body<'a>,
     call: &Call<'a>,
     argument: Node<'a>,
     method: &str,
@@ -74,13 +74,7 @@ pub(super) fn lazy<'a>(
 }
 
 /// The pinned `bind_instead_of_map`: a closure that wraps each of its values in the variant of the receiver.
-pub(super) fn bind<'a>(
-    body: &Body<'_, 'a>,
-    call: &Call<'a>,
-    argument: Node<'a>,
-    variant: &str,
-    out: &mut Output,
-) -> bool {
+pub(super) fn bind<'a>(body: &Body<'a>, call: &Call<'a>, argument: Node<'a>, variant: &str, out: &mut Output) -> bool {
     const RULE: &str = "clippy::bind_instead_of_map";
     let owner = if variant == "Some" { "Option" } else { "Result" };
     let good = if variant == "Err" { "map_err" } else { "map" };
@@ -137,7 +131,7 @@ pub(super) fn returns(n: Node<'_>, name: &str) -> bool {
 }
 
 /// The pinned `obfuscated_if_else`: `then` or `then_some` on a `bool`, and a default value.
-pub(super) fn obfuscated<'a>(body: &Body<'_, 'a>, call: &Call<'a>, then: &Call<'a>, out: &mut Output) {
+pub(super) fn obfuscated<'a>(body: &Body<'a>, call: &Call<'a>, then: &Call<'a>, out: &mut Output) {
     let ([value], true) = (
         then.args.as_slice(),
         body.typed.ty(then.receiver) == Some(Ty::Std("bool", Vec::new())),
@@ -188,7 +182,7 @@ pub(super) fn obfuscated<'a>(body: &Body<'_, 'a>, call: &Call<'a>, then: &Call<'
     clippy::literal_string_with_formatting_args,
     reason = "the edits hold format strings"
 )]
-pub(super) fn literal<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn literal<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let value = body.initial(call.receiver);
     let Some(Constructed {
         variant,
@@ -274,7 +268,7 @@ pub(super) fn literal<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output
 
 /// The pinned `option_map_or_none`, `result_map_or_into_option` and `manual_ok_or`: `map_or` or `map_or_else` with the
 /// meaning of a method of one step.
-pub(super) fn mapped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, [other, f]: [Node<'a>; 2], out: &mut Output) {
+pub(super) fn mapped<'a>(body: &Body<'a>, call: &Call<'a>, [other, f]: [Node<'a>; 2], out: &mut Output) {
     let (receiver, whole) = (src(call.receiver), body.span(call.node));
     let closure = Closure::of(f);
     let other = if call.name == "map_or" {
@@ -333,7 +327,7 @@ pub(super) fn mapped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, [other, f]: [Node
 }
 
 /// The pinned `ok_expect`, `err_expect` and `or_then_unwrap`: two calls with the meaning of one.
-pub(super) fn pair<'a>(body: &Body<'_, 'a>, call: &Call<'a>, before: &Call<'a>, out: &mut Output) {
+pub(super) fn pair<'a>(body: &Body<'a>, call: &Call<'a>, before: &Call<'a>, out: &mut Output) {
     let Some(Ty::Std(owner, args)) = body.typed.ty(before.receiver) else {
         return;
     };
@@ -385,7 +379,7 @@ pub(super) fn pair<'a>(body: &Body<'_, 'a>, call: &Call<'a>, before: &Call<'a>, 
 }
 
 /// The pinned `needless_option_take` and `needless_option_as_deref`: a call that gives back its receiver.
-pub(super) fn unchanged<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn unchanged<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let whole = body.span(call.node);
     let receiver = unwrapped(call.receiver);
     let place = match receiver.kind() {
@@ -434,7 +428,7 @@ pub(super) fn unchanged<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Outp
 }
 
 /// The pinned `some_filter`: a test of `Some(x)` that does not read `x`.
-pub(super) fn some<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn some<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let Some((
         Constructed {
             variant: "Some",
@@ -476,13 +470,7 @@ pub(super) fn some<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &
 }
 
 /// The pinned `option_zip_none`: `Option::zip` with a side that is `None`.
-pub(super) fn zip_none<'a>(
-    body: &Body<'_, 'a>,
-    n: Node<'a>,
-    [a, b]: [Node<'a>; 2],
-    tail: Option<Span>,
-    out: &mut Output,
-) {
+pub(super) fn zip_none<'a>(body: &Body<'a>, n: Node<'a>, [a, b]: [Node<'a>; 2], tail: Option<Span>, out: &mut Output) {
     let none = |n| body.constructed(n).is_some_and(|c| c.variant == "None");
     let sides = (none(a), none(b));
     if !(sides.0 || sides.1) {
@@ -502,7 +490,7 @@ pub(super) fn zip_none<'a>(
 }
 
 /// The pinned `manual_option_zip`: `a.and_then(|x| b.map(|y| (x, y)))`.
-pub(super) fn zipped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn zipped<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let option = |n| body.standard(n) == Some("Option");
     let Some(outer) = Closure::of(f).filter(|_| option(call.receiver)) else {
         return;
@@ -548,7 +536,7 @@ pub(super) fn zipped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out:
 
 /// The pinned `unnecessary_get_then_check` and `unnecessary_first_then_check`: `is_some` or `is_none` on the element of
 /// a collection.
-pub(super) fn checked<'a>(body: &Body<'_, 'a>, call: &Call<'a>, before: &Call<'a>, out: &mut Output) {
+pub(super) fn checked<'a>(body: &Body<'a>, call: &Call<'a>, before: &Call<'a>, out: &mut Output) {
     let some = call.name == "is_some";
     let both = before.member.start..call.node.range().end;
     let (text, owner) = (slice(call.node, both.clone()), src(before.receiver));
@@ -590,7 +578,7 @@ pub(super) fn checked<'a>(body: &Body<'_, 'a>, call: &Call<'a>, before: &Call<'a
 }
 
 /// The pinned `option_as_ref_deref`: `as_ref` or `as_mut`, and a `map` that dereferences the value.
-pub(super) fn dereferenced<'a>(body: &Body<'_, 'a>, call: &Call<'a>, before: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn dereferenced<'a>(body: &Body<'a>, call: &Call<'a>, before: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let Some(Ty::Std("Option", args)) = body.typed.ty(before.receiver) else {
         return;
     };

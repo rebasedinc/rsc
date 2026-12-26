@@ -54,13 +54,16 @@ const READS: [&str; 45] = [
     "trim_end",
 ];
 
-pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
+pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+
+fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
+    let root = cx.root;
     for f in nodes(root, N::Item).filter(|f| function(*f)) {
         let tests = |b: &Node<'_>| src(*b).contains("starts_with(") || src(*b).contains("ends_with(");
         let Some(body) = child(f, N::Block).filter(tests) else {
             continue;
         };
-        let Some(typed) = exports.typed(f) else { continue };
+        let Some(typed) = cx.typed(f) else { continue };
         for n in body.descendants_pruned(|k| k == N::Item) {
             if let Some((condition, then, _)) = branches(n) {
                 check(f, n.range().start..then.range().start, condition, then, typed, out);
@@ -102,9 +105,7 @@ fn check(f: Node<'_>, test: Span, condition: Node<'_>, then: Node<'_>, typed: &T
     let Some(first) = found.first().cloned().filter(|_| !strip.changed(then)) else {
         return;
     };
-    let hit = out
-        .add("clippy::manual_strip", format!("stripping a {kind} manually"), first)
-        .also(test.clone());
+    let hit = out.add("clippy::manual_strip", format!("stripping a {kind} manually"), first);
     let head = |name: &str| format!("if let Some({name}) = {}.strip_{kind}({}) ", src(target), src(pattern));
     // The `if let` binds the name of the first `let`. Without one, a new name must be free.
     let (name, mode, mut parts) = match strip.reused(then, &found) {

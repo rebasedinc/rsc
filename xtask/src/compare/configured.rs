@@ -76,14 +76,9 @@ pub(super) fn compare(channel: &str, name: &str, expected: &[Finding]) -> Result
 // The driver prints one span per file, range and role, in diagnostic order.
 type Site = (Range<usize>, bool, &'static str, Option<usize>);
 fn matches(line: &str, hit: &Finding) -> bool {
-    let mut message = hit.message.clone();
-    if hit.rule == "clippy::mod_module_files" {
-        // The driver prints the path of the module file with the separator of the host.
-        message = message.replace('/', std::path::MAIN_SEPARATOR_STR);
-    }
     let header = format!(
-        r#""message":{message:?},"code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
-        hit.rule
+        r#""message":{:?},"code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
+        hit.message, hit.rule
     );
     let mut fields = line.split(r#""file_name":""#);
     if !fields.next().is_some_and(|s| s.contains(&header)) {
@@ -122,7 +117,6 @@ fn matches(line: &str, hit: &Finding) -> bool {
 // A span can precede the main location or follow an edit. Include expansion and definition sites.
 fn layout(hit: &Finding) -> Vec<Site> {
     match (hit.rule, hit.range.start) {
-        ("clippy::definition_in_module_root", 0) => vec![(0..17, true, "part/mod.rs", None)],
         ("clippy::needless_lifetimes", 30) => vec![
             (30..32, true, "", None),
             (41..43, true, "", None),
@@ -198,8 +192,6 @@ fn layout(hit: &Finding) -> Vec<Site> {
             (813..832, true, "", None),
             (776..834, true, "", Some(0)),
         ],
-        ("clippy::mod_module_files", 0) => vec![(0..0, true, "tree/mod.rs", None)],
-        ("clippy::self_named_module_files", 0) => vec![(0..0, true, "other.rs", None)],
         ("clippy::duplicate_mod", 18) => vec![(18..27, true, "", None), (49..77, true, "", None)],
         ("clippy::items_after_test_module", 339) => vec![
             (339..348, true, "", None),
@@ -268,7 +260,6 @@ fn layout(hit: &Finding) -> Vec<Site> {
             (158..167, false, "", None),
             (174..182, true, "", Some(0)),
         ],
-        ("clippy::large_unopt_stack_frames", 416) => vec![(476..480, false, "", None), (416..421, true, "", None)],
         ("clippy::only_used_in_recursion", 78) => vec![
             (78..83, true, "", None),
             (121..126, true, "", None),
@@ -279,25 +270,7 @@ fn layout(hit: &Finding) -> Vec<Site> {
             (159..160, true, "", None),
             (140..141, true, "", Some(0)),
         ],
-        ("clippy::unit_return_expecting_ord", 462) => vec![
-            (462..465, true, "", None),
-            (4531..4532, true, "library/std/src/macros.rs", None),
-            (466..481, false, "", None),
-            (4369..4389, false, "library/std/src/macros.rs", None),
-        ],
-        ("clippy::diverging_sub_expression", 2260) => vec![
-            (2260..2324, true, "library/core/src/panic.rs", None),
-            (497..511, false, "", None),
-            (497..511, false, "", None),
-            (512..530, false, "library/std/src/macros.rs", None),
-            (1833..1853, false, "library/core/src/panic.rs", None),
-        ],
         ("clippy::self_only_used_in_recursion", 626) => vec![(626..630, true, "", None), (644..648, true, "", None)],
-        ("clippy::recursive_format_impl", 21923) => vec![
-            (21923..21969, true, "library/core/src/macros/mod.rs", None),
-            (770..789, false, "", None),
-            (21860..21878, false, "library/core/src/macros/mod.rs", None),
-        ],
         ("clippy::mixed_read_write_in_expression", 999) => {
             vec![(999..1000, true, "", None), (1002..1006, true, "", None)]
         }

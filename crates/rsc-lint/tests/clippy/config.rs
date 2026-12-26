@@ -4,7 +4,6 @@ use rsc_lint::clippy::config::{
     ClippyConfig, Located, Severity, locate,
     toml::{self, Value},
 };
-use rsc_lint::clippy::verified::{Group, check_configured};
 use std::path::{Path, PathBuf};
 
 fn table(value: &Value) -> &toml::Table {
@@ -221,44 +220,27 @@ fn file_location() {
     assert_eq!(locate(Path::new("/z"), |_| false), Located::default());
 }
 
-/// A group reads its threshold from the file. matrixmultiply sets `too-many-arguments-threshold = 20`, and the
+/// A rule reads its threshold from the file. matrixmultiply sets `too-many-arguments-threshold = 20`, and the
 /// pinned default of 7 gave 9 wrong findings (corpus run 80). The default configuration keeps the pinned limit.
 #[test]
 fn configured_thresholds() {
-    let source = "fn f(a: u8, b: u8, c: u8, d: u8) {}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), rsc_syntax::Edition::E2021);
-    let messages = |config: &ClippyConfig| -> Vec<String> {
-        check_configured(
-            tree.root(),
-            Group::Signatures,
-            |r| r == "clippy::too_many_arguments",
-            config,
-        )
-        .expect("valid source")
-        .into_iter()
-        .map(|hit| hit.finding.message.to_string())
-        .collect()
+    let tree = crate::parse(b"fn f(a: u8, b: u8, c: u8, d: u8) {}\n", rsc_syntax::Edition::E2021);
+    let messages = |config: &str| -> Vec<String> {
+        let hits = crate::check_with(tree.root(), config, |r| r == "clippy::too_many_arguments");
+        hits.into_iter().map(|hit| hit.message).collect()
     };
-    let (three, _) = ClippyConfig::read(b"too-many-arguments-threshold = 3\n");
-    assert_eq!(messages(&three), ["this function has too many arguments (4/3)"]);
-    assert_eq!(messages(&ClippyConfig::default()), Vec::<String>::new());
+    assert_eq!(
+        messages("too-many-arguments-threshold = 3\n"),
+        ["this function has too many arguments (4/3)"]
+    );
+    assert_eq!(messages(""), Vec::<String>::new());
 }
 
-/// `msrv` in the file replaces the minimum version that the host passed with the group, as it takes precedence over
-/// `rust-version` in the pinned driver. Associated constants such as `u32::MAX` need Rust 1.43.
+/// `msrv` in the file replaces the minimum version of the package, as it takes precedence over `rust-version` in the
+/// pinned driver. Associated constants such as `u32::MAX` need Rust 1.43.
 #[test]
 fn configured_minimum_version() {
-    let tree = rsc_syntax::parse(b"const M: u32 = std::u32::MAX;\n", rsc_syntax::Edition::E2021);
-    let count = |config: &ClippyConfig| {
-        check_configured(
-            tree.root(),
-            Group::Arithmetic(u32::MAX),
-            |r| r == "clippy::legacy_numeric_constants",
-            config,
-        )
-        .expect("valid source")
-        .len()
-    };
-    let (old, _) = ClippyConfig::read(b"msrv = \"1.42\"\n");
-    assert_eq!((count(&old), count(&ClippyConfig::default())), (0, 1));
+    let tree = crate::parse(b"const M: u32 = std::u32::MAX;\n", rsc_syntax::Edition::E2021);
+    let count = |config| crate::check_with(tree.root(), config, |r| r == "clippy::legacy_numeric_constants").len();
+    assert_eq!((count("msrv = \"1.42\"\n"), count("")), (0, 1));
 }

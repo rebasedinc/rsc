@@ -562,7 +562,7 @@ pub(super) fn format(_native: bool) -> Vec<Finding> {
 }
 
 pub(super) fn docs(native: bool) -> Vec<Finding> {
-    vec![
+    let mut rows = vec![
         warning(
             "clippy::doc_include_without_cfg",
             1186..1222,
@@ -684,37 +684,25 @@ pub(super) fn docs(native: bool) -> Vec<Finding> {
             "clippy::doc_paragraphs_missing_punctuation",
             360..360,
             "doc paragraphs should end with a terminal punctuation mark",
-            if native { &[] } else { &[(360..360, REVIEW, ".")] },
+            &[(360..360, REVIEW, ".")],
         ),
         warning(
             "clippy::doc_markdown",
             116..131,
             "item in documentation is missing backticks",
-            if native {
-                &[]
-            } else {
-                &[(116..131, MACHINE, "`pair(input_size`")]
-            },
+            &[(116..131, MACHINE, "`pair(input_size`")],
         ),
         warning(
             "clippy::doc_markdown",
             147..157,
             "item in documentation is missing backticks",
-            if native {
-                &[]
-            } else {
-                &[(147..157, MACHINE, "`input_side`")]
-            },
+            &[(147..157, MACHINE, "`input_side`")],
         ),
         warning(
             "clippy::doc_markdown",
             171..183,
             "item in documentation is missing backticks",
-            if native {
-                &[]
-            } else {
-                &[(171..183, MACHINE, "`output_count`")]
-            },
+            &[(171..183, MACHINE, "`output_count`")],
         ),
         warning(
             "clippy::too_long_first_doc_paragraph",
@@ -740,7 +728,12 @@ pub(super) fn docs(native: bool) -> Vec<Finding> {
             "code link adjacent to code text",
             &[(1716..1736, REVIEW, "<code>[other](other)()</code>")],
         ),
-    ]
+    ];
+    // The native check does not read a document that an attribute includes.
+    if native {
+        rows.retain(|r| ![116, 147, 171, 360].contains(&r.range.start));
+    }
+    rows
 }
 
 pub(super) fn numbers(native: bool) -> Vec<Finding> {
@@ -1692,44 +1685,4 @@ pub(super) fn strings(native: bool) -> Vec<Finding> {
             &[(536..550, MACHINE, "\"\"")],
         ),
     ]
-}
-
-/// Other source locations and the origin of the diagnostic. Expansion sites belong to the driver.
-pub(super) fn context(hit: &Finding) -> (bool, Vec<Range<usize>>) {
-    let one = |span| (false, std::iter::once(span).collect());
-    match (hit.rule, hit.range.start) {
-        ("clippy::many_single_char_names", 28) => (false, vec![35..36, 42..43, 59..60, 74..75, 89..90, 104..105]),
-        ("clippy::similar_names", 147) => one(121..131),
-        ("clippy::redundant_comparisons", 587) => one(593..601),
-        ("clippy::match_overlapping_arm", 736) => one(746..751),
-        ("clippy::match_same_arms", 786) => one(792..796),
-        ("clippy::collapsible_match", 1553) => (false, vec![1542..1547, 1560..1567]),
-        ("clippy::significant_drop_in_scrutinee", 1696) => one(1749..1749),
-        ("clippy::char_indices_as_byte_indices", 437) => (false, vec![394..395, 412..423]),
-        ("clippy::needless_range_loop", 513) => one(530..534),
-        ("clippy::manual_flatten", 1303) => one(1316..1344),
-        ("clippy::needless_range_loop", 1652) => one(1666..1671),
-        ("clippy::missing_panics_doc", 802) => one(823..833),
-        ("clippy::doc_paragraphs_missing_punctuation", 360) => (true, vec![]),
-        ("clippy::doc_markdown", 116) => (true, vec![]),
-        ("clippy::doc_markdown", 147) => (true, vec![]),
-        ("clippy::doc_markdown", 171) => (true, vec![]),
-        ("clippy::overly_complex_bool_expr", 843) => one(854..855),
-        ("clippy::if_same_then_else", 372) => one(383..388),
-        ("clippy::ifs_same_cond", 405) => one(421..422),
-        ("clippy::shadow_same", 216) => one(121..126),
-        ("clippy::shadow_reuse", 231) => one(216..217),
-        ("clippy::shadow_unrelated", 250) => one(231..232),
-        ("clippy::used_underscore_binding", 288) => one(265..270),
-        ("clippy::let_underscore_untyped", 303) => one(308..309),
-        ("clippy::let_underscore_untyped", 453) => one(458..459),
-        ("clippy::let_and_return", 673) => one(650..668),
-        ("clippy::redundant_locals", 698) => one(689..690),
-        ("clippy::shadow_same", 702) => one(689..690),
-        ("clippy::drop_non_drop", 446) => one(451..459),
-        ("clippy::forget_non_drop", 491) => one(503..511),
-        ("clippy::multiple_inherent_impl", 544) => one(495..543),
-        ("clippy::inverted_saturating_sub", 1451) => one(1457..1462),
-        _ => (false, vec![]),
-    }
 }

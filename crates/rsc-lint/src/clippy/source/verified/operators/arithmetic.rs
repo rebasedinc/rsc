@@ -5,7 +5,7 @@ use super::identity::peeled;
 use super::*;
 
 /// The value of an integer literal.
-pub(super) fn literal(body: &Body<'_, '_>, n: Node<'_>) -> Option<u128> {
+pub(super) fn literal(body: &Body<'_>, n: Node<'_>) -> Option<u128> {
     let n = unwrapped(n);
     let digits = n.kind() == N::Literal && src(n).starts_with(|c: char| c.is_ascii_digit());
     body.typed.value(n).filter(|_| digits)
@@ -17,7 +17,7 @@ fn expanded(n: Node<'_>) -> bool {
 }
 
 /// Whether the expressions name the same local.
-fn local(body: &Body<'_, '_>, a: Node<'_>, b: Node<'_>) -> bool {
+fn local(body: &Body<'_>, a: Node<'_>, b: Node<'_>) -> bool {
     let locals = body.typed.locals();
     let [a, b] = [a, b].map(|n| {
         Some(unwrapped(n))
@@ -28,7 +28,7 @@ fn local(body: &Body<'_, '_>, a: Node<'_>, b: Node<'_>) -> bool {
 }
 
 /// The pinned `needless_bitwise_bool`: `a & !b`.
-pub(super) fn lazy(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn lazy(body: &Body<'_>, o: &Operation<'_>, out: &mut Output) {
     let sign = match o.sign {
         "&" => "&&",
         "|" => "||",
@@ -46,14 +46,14 @@ pub(super) fn lazy(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
         out.add(
             "clippy::needless_bitwise_bool",
             "use of bitwise operator instead of lazy operator between booleans",
-            o.span.clone(),
+            body.span(o.node),
         )
         .replace(MACHINE, format!("{} {sign} {}", src(o.left), src(o.right)));
     }
 }
 
 /// The pinned `manual_midpoint`: `(a + b) / 2`.
-pub(super) fn midpoint(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn midpoint(body: &Body<'_>, o: &Operation<'_>, out: &mut Output) {
     let half = |n: Node<'_>, number: f64| {
         let n = unwrapped(n);
         n.kind() == N::Literal && body.typed.evaluated(n) == Some(Value::Float(number))
@@ -79,14 +79,14 @@ pub(super) fn midpoint(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output)
     out.add(
         "clippy::manual_midpoint",
         "manual implementation of `midpoint` which can overflow",
-        o.span.clone(),
+        body.span(o.node),
     )
     .since(if ty.starts_with('i') { 87 } else { 85 })
     .replace(MACHINE, format!("{ty}::midpoint({}, {})", written(a), written(b)));
 }
 
 /// The pinned `manual_is_multiple_of`: `a % b == 0`.
-pub(super) fn multiple<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn multiple<'a>(body: &Body<'a>, o: &Operation<'a>, out: &mut Output) {
     let zero = |n| body.typed.integer(n) == Some(0) && body.typed.fixed(n);
     let value = match o.sign {
         "==" | "!=" | ">" if zero(o.right) => o.left,
@@ -104,7 +104,7 @@ pub(super) fn multiple<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Out
     let hit = out.add(
         "clippy::manual_is_multiple_of",
         "manual implementation of `.is_multiple_of()`",
-        o.span.clone(),
+        body.span(o.node),
     );
     let stars = "*".repeat(body.typed.ty(b).map_or(0, |t| layers(&t)));
     let divisor = if stars.is_empty() { written(b) } else { receiver(b) };
@@ -115,7 +115,7 @@ pub(super) fn multiple<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Out
 }
 
 /// The pinned `manual_isolate_lowest_one`: `x & x.wrapping_neg()`.
-pub(super) fn lowest(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn lowest(body: &Body<'_>, o: &Operation<'_>, out: &mut Output) {
     if o.sign != "&" {
         return;
     }
@@ -146,7 +146,7 @@ pub(super) fn lowest(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
             out.add(
                 "clippy::manual_isolate_lowest_one",
                 "manual implementation of `isolate_lowest_one`",
-                o.span.clone(),
+                body.span(o.node),
             )
             .replace(MACHINE, format!("{}.isolate_lowest_one(){end}", receiver(base)));
             return;
@@ -156,7 +156,7 @@ pub(super) fn lowest(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
 
 /// The pinned `decimal_bitwise_operands`: a decimal literal from 10 on that is neither a power of two nor one less, such
 /// as `224`, but not `63`.
-pub(super) fn decimal(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn decimal(body: &Body<'_>, o: &Operation<'_>, out: &mut Output) {
     if !matches!(o.sign, "&" | "|" | "^") {
         return;
     }
@@ -185,7 +185,7 @@ pub(super) fn decimal(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) 
 }
 
 /// Whether an expression is an operation on floats.
-fn floats(body: &Body<'_, '_>, n: Node<'_>) -> bool {
+fn floats(body: &Body<'_>, n: Node<'_>) -> bool {
     let float = |n| body.typed.number(n).is_some_and(floating);
     if let Some([a, o, b]) = binary(n) {
         let sign = src(o).trim_end_matches('=');
@@ -197,7 +197,7 @@ fn floats(body: &Body<'_, '_>, n: Node<'_>) -> bool {
 
 /// Whether an operation has an operand of an unknown type. The driver reports the outermost operation, so a rule cannot
 /// tell whether it reports one inside this one.
-fn open(body: &Body<'_, '_>, n: Node<'_>) -> bool {
+fn open(body: &Body<'_>, n: Node<'_>) -> bool {
     let sides = if let Some((_, value)) = prefix(n).filter(|(o, _)| *o == "-") {
         [value, value]
     } else if let Some([a, sign, b]) = binary(n) {
@@ -213,9 +213,9 @@ fn open(body: &Body<'_, '_>, n: Node<'_>) -> bool {
 }
 
 /// The pinned `float_arithmetic`, which reports the outermost operation outside constants.
-pub(super) fn floating_point<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn floating_point<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let around = |p| floats(body, p) || open(body, p);
-    let inner = || body.compiled(n) || ancestors(body.function, n).into_iter().any(around);
+    let inner = || body.compiled(n) || body.parents(n).any(around);
     if floats(body, n) && !inner() {
         out.add(
             "clippy::float_arithmetic",
@@ -226,7 +226,7 @@ pub(super) fn floating_point<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Out
 }
 
 /// The value of an integer literal, also after an operator, or of a constant.
-fn digits(body: &Body<'_, '_>, n: Node<'_>) -> Option<u128> {
+fn digits(body: &Body<'_>, n: Node<'_>) -> Option<u128> {
     let mut at = unwrapped(n);
     // Each step enters a child, so the depth of the tree bounds the loop.
     while let Some((_, value)) = prefix(at).filter(|(o, _)| !o.starts_with('&')) {
@@ -236,12 +236,12 @@ fn digits(body: &Body<'_, '_>, n: Node<'_>) -> Option<u128> {
 }
 
 /// The operation that can overflow, panic or run code of a type, or the divisor of a method that can panic.
-fn risk<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> Option<Node<'a>> {
+fn risk<'a>(body: &Body<'a>, n: Node<'a>) -> Option<Node<'a>> {
     let typed = body.typed;
     let local = |n| typed.evaluated(n).is_some() && typed.fixed(n);
     // The path of a type, as the settings write it.
     let named = |ty: &Ty| match ty {
-        Ty::Local(file, start, _) => body.exports.definition(*file, *start).and_then(name).map(str::to_owned),
+        Ty::Local(file, start, _) => body.definition(*file, *start).and_then(name).map(str::to_owned),
         Ty::Param(name) => Some(name.clone()),
         ty => typed
             .display_paths(ty)
@@ -357,16 +357,11 @@ fn risk<'a>(body: &Body<'_, 'a>, n: Node<'a>) -> Option<Node<'a>> {
 }
 
 /// The pinned `arithmetic_side_effects`, which reports the outermost operation outside constants.
-pub(super) fn risky<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn risky<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let rule = "clippy::arithmetic_side_effects";
-    if body.exports.on(rule, n.range().start) == Some(false) {
-        return;
-    }
     let within = |r: Node<'_>| r.range().start <= n.range().start && n.range().end <= r.range().end;
     let holds = |p| open(body, p) || risk(body, p).is_some_and(within);
-    if let Some(found) =
-        risk(body, n).filter(|_| !body.compiled(n) && !ancestors(body.function, n).into_iter().any(holds))
-    {
+    if let Some(found) = risk(body, n).filter(|_| !body.compiled(n) && !body.parents(n).any(holds)) {
         out.add(
             rule,
             "arithmetic operation that can potentially result in unexpected side-effects",
@@ -376,7 +371,7 @@ pub(super) fn risky<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
 }
 
 /// The pinned `duration_subsec`: `t.subsec_nanos() / 1_000`.
-pub(super) fn subsecond(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn subsecond(body: &Body<'_>, o: &Operation<'_>, out: &mut Output) {
     let call = unwrapped(o.left);
     let (Some(name), Some(value)) = (method_name(call).filter(|_| o.sign == "/"), call.method_receiver()) else {
         return;
@@ -395,14 +390,14 @@ pub(super) fn subsecond(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output
         out.add(
             "clippy::duration_subsec",
             format!("calling `{function}()` is more concise than this calculation"),
-            o.span.clone(),
+            body.span(o.node),
         )
         .replace(MACHINE, format!("{}.{function}()", src(value)));
     }
 }
 
 /// The pinned `integer_division` and `integer_division_remainder_used`.
-pub(super) fn divided(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn divided(body: &Body<'_>, o: &Operation<'_>, out: &mut Output) {
     let sign = o.sign.strip_suffix('=').unwrap_or(o.sign);
     if !matches!(sign, "/" | "%") {
         return;
@@ -412,19 +407,19 @@ pub(super) fn divided(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) 
     let plain = |n: Node<'_>| !body.typed.ty(n).is_some_and(|t| t.is_ref()) && !src(unwrapped(n)).starts_with('&');
     let nonzero = matches!(body.typed.ty(o.right), Some(Ty::Std("NonZero", _)));
     if o.sign == "/" && types[0] && (types[1] || nonzero) && sides.into_iter().all(plain) {
-        out.add("clippy::integer_division", "integer division", o.span.clone());
+        out.add("clippy::integer_division", "integer division", body.span(o.node));
     }
     if types == [true, true] {
         out.add(
             "clippy::integer_division_remainder_used",
             format!("use of `{sign}` has been disallowed in this context"),
-            o.span.clone(),
+            body.span(o.node),
         );
     }
 }
 
 /// The pinned `modulo_one` and `modulo_arithmetic`.
-pub(super) fn remainder<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn remainder<'a>(body: &Body<'a>, o: &Operation<'a>, out: &mut Output) {
     if !matches!(o.sign, "%" | "%=") {
         return;
     }
@@ -438,7 +433,7 @@ pub(super) fn remainder<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Ou
             _ => "",
         };
         if !message.is_empty() {
-            out.add("clippy::modulo_one", message, o.span.clone());
+            out.add("clippy::modulo_one", message, body.span(o.node));
         }
     }
     // A result that the code compares with zero does not depend on the sign.
@@ -475,11 +470,11 @@ pub(super) fn remainder<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Ou
             "you are using modulo operator on types that might have different signs".to_owned()
         }
     };
-    out.add("clippy::modulo_arithmetic", message, o.span.clone());
+    out.add("clippy::modulo_arithmetic", message, body.span(o.node));
 }
 
 /// The pinned `manual_div_ceil`: `(x + (y - 1)) / y`.
-pub(super) fn rounded<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn rounded<'a>(body: &Body<'a>, o: &Operation<'a>, out: &mut Output) {
     let (sum, by) = (unwrapped(o.left), o.right);
     let equal = |n| equal::typed(body, n, by);
     // `y - 1`, where `y` is the divisor.
@@ -529,7 +524,7 @@ pub(super) fn rounded<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Outp
     let Some([ty, other]) = numbers(body, [value, by]) else {
         return;
     };
-    let rounds = ty.starts_with('u') || body.exports.krate.facts.feature("int_roundings");
+    let rounds = ty.starts_with('u') || body.krate.facts.feature("int_roundings");
     if !rounds || !integral(ty) || !integral(other) {
         return;
     }
@@ -549,7 +544,7 @@ pub(super) fn rounded<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Outp
     out.add(
         "clippy::manual_div_ceil",
         "manually reimplementing `div_ceil`",
-        o.span.clone(),
+        body.span(o.node),
     )
     .replace(MACHINE, format!("{text}.div_ceil({by})"));
 }

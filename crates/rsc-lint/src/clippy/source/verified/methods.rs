@@ -126,7 +126,7 @@ fn names(n: Node<'_>, name: &str) -> bool {
     identifier(n) && symbol(src(n)) == name
 }
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     fn check(&self, call: &Call<'a>, out: &mut Output) {
         if call.plain() {
             self.chain(call, out);
@@ -575,7 +575,10 @@ impl<'a> Body<'_, 'a> {
     }
 }
 
-pub(super) fn run<'a>(root: Node<'a>, exports: Exports<'a>, config: &ClippyConfig, minor: u32, out: &mut Output) {
+pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+
+fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
+    let root = cx.root;
     for (function, body) in bodies(root) {
         let calls: Vec<_> = body
             .descendants_pruned(|k| k == N::Item)
@@ -585,16 +588,13 @@ pub(super) fn run<'a>(root: Node<'a>, exports: Exports<'a>, config: &ClippyConfi
                 _ => false,
             })
             .collect();
-        let Some(typed) = exports.typed(function).filter(|_| !calls.is_empty()) else {
+        let Some(typed) = cx.typed(function).filter(|_| !calls.is_empty()) else {
             continue;
         };
         let body = Body {
-            root,
+            cx: *cx,
             function,
             typed,
-            exports,
-            config,
-            minor,
         };
         for n in calls {
             match Call::any(n) {

@@ -6,7 +6,7 @@ const RULE: &str = "clippy::match_single_binding";
 const ITSELF: &str = "this match could be replaced by its body itself";
 const LET: &str = "this match could be written as a `let` statement";
 
-pub(super) fn check<'a>(body: &Body<'_, 'a>, m: &Match<'a>, out: &mut Output) {
+pub(super) fn check<'a>(body: &Body<'a>, m: &Match<'a>, out: &mut Output) {
     let [arm] = m.arms.as_slice() else { return };
     let Some(pattern) = arm.pattern.map(held) else { return };
     let around: Vec<_> = body.around(m.node).take(2).collect();
@@ -17,7 +17,7 @@ pub(super) fn check<'a>(body: &Body<'_, 'a>, m: &Match<'a>, out: &mut Output) {
         return;
     }
     let value = unblocked(arm.body);
-    let mut text = reindent(slice(value, looped(body.function, value).0), indent(m.node).len());
+    let mut text = reindent(slice(value, body.looped(value).0), indent(m.node).len());
     let own = shape(pattern);
     let edit = Edit {
         body,
@@ -81,7 +81,7 @@ pub(super) fn check<'a>(body: &Body<'_, 'a>, m: &Match<'a>, out: &mut Output) {
 }
 
 /// `let x = match value { Variant(y) => y };`. The answer tells whether the statement has this form.
-fn destructured<'a>(body: &Body<'_, 'a>, m: &Match<'a>, statement: Node<'a>, out: &mut Output) -> bool {
+fn destructured<'a>(body: &Body<'a>, m: &Match<'a>, statement: Node<'a>, out: &mut Output) -> bool {
     let [arm] = m.arms.as_slice() else { return false };
     let (Some(pattern), Some(place)) = (arm.pattern.map(held), child(statement, N::Pattern)) else {
         return false;
@@ -154,15 +154,15 @@ fn identity<'a>(pattern: Node<'a>, value: Node<'a>) -> bool {
 }
 
 /// The edit for one `match`.
-struct Edit<'x, 'f, 'a> {
-    body: &'x Body<'f, 'a>,
+struct Edit<'x, 'a> {
+    body: &'x Body<'a>,
     m: &'x Match<'a>,
     pattern: Node<'a>,
     /// The two nodes around the `match`, without parentheses.
     around: &'x [Node<'a>],
 }
 
-impl<'a> Edit<'_, '_, 'a> {
+impl<'a> Edit<'_, 'a> {
     /// Whether the `match` is a statement without a semicolon, and not the value of its block.
     fn statement(&self) -> bool {
         self.m.stands(self.around)

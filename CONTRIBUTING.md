@@ -90,7 +90,7 @@ Use the [pinned fixtures](xtask/src/compare.rs) and independent expected results
 | [Container types](crates/rsc-lint/tests/fixtures/batches.rs) | Supply the [export and element size](crates/rsc-lint/tests/clippy/batches.rs) of each type. A boxed element at the size limit stays boxed. |
 | [Probe crates](crates/rsc-lint/tests/fixtures/probes) | Check whole crates through `verified::check_crate`. A native finding that the driver does not give fails the test. |
 
-The [configured groups](docs/content/clippy.md#compare-configured-source-groups) use compiler metadata. They run no example program.
+The [fixtures](docs/content/clippy.md#compare-the-fixtures) use compiler metadata. They run no example program.
 The automatic check reports unavailable targets separately. Native tests still run on each host.
 The full `--pinned` comparison needs Unix and the `x86_64-unknown-linux-gnu` standard library for assembly.
 An explicit selection fails on missing driver inputs.

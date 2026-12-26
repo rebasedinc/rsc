@@ -17,16 +17,15 @@ const RESULTS: [&str; 9] = [
     "unwrap_or_else",
 ];
 
-pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
-    let types = exports.krate.types;
+pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+
+fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
+    let root = cx.root;
+    let types = cx.krate.types;
     // An implementation of these traits knows more about its calls.
     let own: BTreeSet<_> = nodes(root, N::Item)
         .filter(|i| word(*i, "impl"))
-        .filter(|i| {
-            ["io::Read", "io::Write"]
-                .iter()
-                .any(|t| types.of_trait(exports.file, *i, t))
-        })
+        .filter(|i| ["io::Read", "io::Write"].iter().any(|t| types.of_trait(cx.file, *i, t)))
         .flat_map(|i| items(i).map(|m| m.range().start))
         .collect();
     for f in nodes(root, N::Item).filter(|f| function(*f) && !own.contains(&f.range().start)) {
@@ -34,7 +33,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
         let Some(body) = child(f, N::Block).filter(calls) else {
             continue;
         };
-        let Some(typed) = exports.typed(f) else { continue };
+        let Some(typed) = cx.typed(f) else { continue };
         let calls = Calls { typed };
         for block in body
             .descendants_pruned(|k| k == N::Item)
@@ -67,11 +66,11 @@ impl Calls<'_, '_> {
         const RULE: &str = "clippy::unused_io_amount";
         let inner = unwrapped(e);
         if let Some((condition, _, _)) = branches(inner) {
-            if let Some(pattern) =
-                child(condition, N::Pattern).filter(|p| condition.kind() == N::Let && self.ignores(*p))
+            if condition.kind() == N::Let
+                && child(condition, N::Pattern).is_some_and(|p| self.ignores(p))
                 && let Some(message) = condition.child_nodes().last().and_then(|v| self.amount(v))
             {
-                out.add(RULE, message, condition.range()).also(pattern.range());
+                out.add(RULE, message, condition.range());
             }
         } else if inner.kind() == N::Expression && word(inner, "match") {
             let Some(value) = first(inner) else { return };
@@ -86,11 +85,11 @@ impl Calls<'_, '_> {
                 return;
             }
             for (ok, error) in [(a.pattern, b.pattern), (b.pattern, a.pattern)] {
-                if let Some(ok) = ok.filter(|p| self.ignores(*p))
+                if ok.is_some_and(|p| self.ignores(p))
                     && error.and_then(|p| self.part(p, "Err")).is_some_and(|e| src(e) != "..")
                     && let Some(message) = self.amount(value)
                 {
-                    out.add(RULE, message, value.range()).also(ok.range());
+                    out.add(RULE, message, value.range());
                 }
             }
         } else if let Some(message) = self.amount(inner) {

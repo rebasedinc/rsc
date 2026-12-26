@@ -1,7 +1,11 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports<'_>) {
-    variants::run(root, minor, exports, out);
+pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+
+fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
+    let root = cx.root;
+    let minor = cx.minor;
+    variants::run(root, minor, cx, out);
     // A method and a function of an inline module have bodies too.
     for (i, top) in units(root) {
         if let Some(r) = has_derive(i, "Hash")

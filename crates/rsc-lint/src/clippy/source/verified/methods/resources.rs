@@ -5,7 +5,7 @@ use super::*;
 use references::prefix;
 
 /// The pinned `nonsensical_open_options` and `suspicious_open_options`: the flags that one chain of options sets.
-pub(super) fn opened<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn opened<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     const RULE: &str = "clippy::nonsensical_open_options";
     let options = |n: Node<'a>| {
         body.typed
@@ -67,7 +67,7 @@ pub(super) fn opened<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output)
 }
 
 /// The pinned `read_line_without_trim`: the first use of a line after `read_line` fails on its line break.
-pub(super) fn lined<'a>(body: &Body<'_, 'a>, call: &Call<'a>, buffer: Node<'a>, out: &mut Output) {
+pub(super) fn lined<'a>(body: &Body<'a>, call: &Call<'a>, buffer: Node<'a>, out: &mut Output) {
     let locals = body.typed.locals();
     let local = prefix(unwrapped(buffer))
         .map(|(_, v)| unwrapped(v))
@@ -124,7 +124,7 @@ pub(super) fn lined<'a>(body: &Body<'_, 'a>, call: &Call<'a>, buffer: Node<'a>, 
 }
 
 /// The pinned `readonly_write_lock`: a write guard that the function only reads.
-pub(super) fn guarded<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn guarded<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let typed = body.typed;
     let Some(unwrap) = body.next(call.node).filter(|c| c.name == "unwrap") else {
         return;
@@ -142,7 +142,7 @@ pub(super) fn guarded<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output
     let Some(index) = name().and_then(|r| typed.locals().at(r.start)) else {
         return;
     };
-    let read = |at: Span| usage(typed, body.function, &at) == Use::Shared;
+    let read = |at: Span| usage(body, body.function, &at) == Use::Shared;
     let mut uses = typed
         .locals()
         .names(index)
@@ -158,7 +158,7 @@ pub(super) fn guarded<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output
 }
 
 /// The pinned `suspicious_command_arg_space`: one argument that holds an option and its value.
-pub(super) fn argument<'a>(body: &Body<'_, 'a>, call: &Call<'a>, value: Node<'a>, out: &mut Output) {
+pub(super) fn argument<'a>(body: &Body<'a>, call: &Call<'a>, value: Node<'a>, out: &mut Output) {
     let text = strings::string(value);
     let Some((option, rest)) = text.as_deref().and_then(|t| t.split_once(' ')) else {
         return;
@@ -181,7 +181,7 @@ pub(super) fn argument<'a>(body: &Body<'_, 'a>, call: &Call<'a>, value: Node<'a>
 }
 
 /// The pinned `unbuffered_bytes`: each byte of a reader without a buffer is a call of the system.
-pub(super) fn unbuffered<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn unbuffered<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let typed = body.typed;
     let buffered = |ty: Ty| typed.holds(&ty, "io::BufRead");
     let direct =
@@ -196,7 +196,7 @@ pub(super) fn unbuffered<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Out
 }
 
 /// The pinned `verbose_file_reads`: a function of `fs` reads a whole file.
-pub(super) fn whole<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn whole<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let file = |ty: Ty| *ty.peeled() == Ty::Std("File", Vec::new());
     if unwrapped(call.receiver).kind() == N::Path && body.typed.ty(call.receiver).is_some_and(file) {
         out.add(
@@ -208,7 +208,7 @@ pub(super) fn whole<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) 
 }
 
 /// The pinned `filetype_is_file`: a file that is no directory can also be a link or a device.
-pub(super) fn regular<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn regular<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     if body.standard(call.receiver) != Some("FileType") {
         return;
     }
@@ -224,15 +224,15 @@ pub(super) fn regular<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output
 }
 
 /// The pinned `exit`: a function other than `main` ends the process.
-pub(super) fn exits<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
-    let owner = body.exports.item(body.function).map(|i| i.owner);
+pub(super) fn exits<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let owner = body.facts(body.function).map(|i| i.owner);
     if owner == Some(rsc_resolve::Owner::Module) && function(body.function) && name(body.function) != Some("main") {
         out.add("clippy::exit", "usage of `process::exit`", body.span(n));
     }
 }
 
 /// The pinned `ip_constant`: the numbers of an address that has a name.
-pub(super) fn address<'a>(body: &Body<'_, 'a>, n: Node<'a>, path: Node<'a>, parts: &[Node<'a>], out: &mut Output) {
+pub(super) fn address<'a>(body: &Body<'a>, n: Node<'a>, path: Node<'a>, parts: &[Node<'a>], out: &mut Output) {
     let parts: Option<Vec<_>> = parts.iter().map(|p| body.counted(*p)).collect();
     let name = match parts.as_deref() {
         Some([0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0]) => "UNSPECIFIED",

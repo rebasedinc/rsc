@@ -2,177 +2,39 @@ use rsc_analysis::{LocalKind, Typed};
 
 use super::*;
 
-pub(super) fn run(
-    root: Node<'_>,
-    out: &mut Output,
-    sizes: &[(&str, u64)],
-    limit: u64,
-    held: &[&str],
-    exports: Exports<'_>,
-) {
-    let mut late = Output::default();
-    // A method and a function of an inline module have bodies too.
-    for (i, top) in units(root) {
-        if word(i, "impl")
-            && let Some(t) = child(i, N::Type)
-        {
-            if src(t) == "Send"
-                && let Some(ty) = i.child_nodes().filter(|x| x.kind() == N::Type).nth(1)
-                && let Some(def) = items(root).find(|x| name(*x) == Some(src(ty)))
-                && let Some(f) = fields(def).find(|f| src(*f).starts_with("Rc<"))
-            {
-                out.add(
-                    "clippy::non_send_fields_in_send_ty",
-                    format!("some fields in `{}` are not safe to be sent to another thread", src(ty)),
-                    i.range(),
-                )
-                .also(f.range());
-            }
-            if src(t) == "std::task::Wake"
-                && items(i).any(|f| name(f) == Some("wake") && child(f, N::Block).is_some_and(|b| first(b).is_none()))
-            {
-                out.add(
-                    "clippy::manual_noop_waker",
-                    "manual implementation of a no-op waker",
-                    t.range(),
-                );
-            }
-            for f in items(i).filter(|f| word(*f, "async") && tail(*f).is_some_and(|x| integer(x).is_some())) {
-                late.add(
-                    "clippy::unused_async_trait_impl",
-                    "unused `async` for async trait impl function with no `.await` statements",
-                    f.range(),
-                );
-            }
-        }
-        if !function(i) {
-            continue;
-        }
-        let Some(b) = child(i, N::Block) else { continue };
-        if word(i, "async") {
-            if let Some(suspend) = token(b, "await") {
-                if let Some(p) = params(i).find(|p| src(*p).contains("&RefCell<")).and_then(first) {
-                    out.add(
-                        "clippy::future_not_send",
-                        "future cannot be sent between threads safely",
-                        start_of(b),
-                    )
-                    .also(p.range());
-                }
-                for (p, v) in b
-                    .child_nodes()
-                    .filter_map(binding)
-                    .filter(|(p, _)| p.range().end < suspend.start)
-                {
-                    if !occurrences(b, src(p)).any(|r| r.start > suspend.end) {
-                        continue;
-                    }
-                    if src(v).ends_with(".lock().unwrap()") {
-                        out.add(
-                            "clippy::await_holding_lock",
-                            "this `MutexGuard` is held across an await point",
-                            p.range(),
-                        )
-                        .also(suspend.clone());
-                    }
-                    // `borrow` of another type, such as the `Borrow` trait, gives no guard.
-                    if method(v, "borrow").is_some_and(|r| ty(i, src(r)).is_some_and(|t| t.contains("RefCell<"))) {
-                        out.add(
-                            "clippy::await_holding_refcell_ref",
-                            "this `RefCell` reference is held across an await point",
-                            p.range(),
-                        )
-                        .also(suspend.clone());
-                    }
-                    if src(v) == "String::new()" && held.contains(&"std::string::String") {
-                        out.add(
-                            "clippy::await_holding_invalid_type",
-                            "holding a disallowed type across an await point `std::string::String`",
-                            p.range(),
-                        );
-                    }
-                }
-            } else if top {
-                // A method of a trait implementation keeps the `async` of the trait. Clippy skips each method here.
-                late.add(
-                    "clippy::unused_async",
-                    "unused `async` for function with no await statements",
-                    i.range(),
-                );
-            }
-        } else if top
-            && let Some(t) = child(i, N::Type)
-            && let Some(output) = src(t)
-                .strip_prefix("impl std::future::Future<Output=")
-                .and_then(|s| s.strip_suffix('>'))
-            && let Some(e) = inner(b)
-            && word(e, "async")
-            && let Some(body) = child(e, N::Block)
-        {
-            if let Some((p, _)) = body
-                .child_nodes()
-                .filter_map(binding)
-                .find(|(_, v)| direct_call(*v, "Rc::new").is_some())
-                && let Some(r) = token(body, "await")
-                && occurrences(body, src(p)).any(|x| x.start > r.end)
-            {
-                out.add(
-                    "clippy::future_not_send",
-                    "future cannot be sent between threads safely",
-                    t.range(),
-                )
-                .also(r)
-                .also(p.range());
-            }
-            if let Some((head, _)) = src(i).split_once("->") {
-                let sig = signature(i);
-                out.add(
-                    "clippy::manual_async_fn",
-                    "this function can be simplified using the `async fn` syntax",
-                    sig.clone(),
-                )
-                .parts(
-                    MACHINE,
-                    vec![
-                        (sig, format!("async {} -> {output}", head.trim_end())),
-                        (b.range(), src(body).into()),
-                    ],
-                );
-            }
-        }
-        for n in b.descendants() {
-            if let Some((p, v)) = binding(n) {
-                if src(p) == "_" {
-                    let known = |f| exports.typed(f).map(|t| future(v, t));
-                    // A stated type shows that the author knows what the statement drops.
-                    if child(n, N::Type).is_none() && holder(i, n.range().start).and_then(known) == Some(true) {
-                        out.add(
-                            "clippy::let_underscore_future",
-                            "non-binding `let` on a future",
-                            n.range(),
-                        );
-                    }
-                    // Clippy reports a guard of `parking_lot`. rustc reports the guard of `std` with its own lint.
-                    if method(v, "lock").is_some_and(|r| parking(root, b, i, src(r))) {
-                        out.add(
-                            "clippy::let_underscore_lock",
-                            "non-binding `let` on a synchronization lock",
-                            n.range(),
-                        );
-                    }
-                } else if src(v).ends_with(".lock().unwrap()")
-                    && two_uses(b, src(p)).is_some()
-                    && src(b).contains(&format!("{}.len()", src(p)))
-                    && b.child_nodes().count() > 2
-                {
-                    out.add(
-                        "clippy::significant_drop_tightening",
-                        "temporary with significant `Drop` can be early dropped",
-                        p.range(),
-                    )
-                    .also(b.range());
-                }
-            }
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        &["clippy::manual_noop_waker", "clippy::non_send_fields_in_send_ty"],
+        Check::Node(&[Form::Impl], implementation),
+    ),
+    Row(
+        &["clippy::unused_async", "clippy::unused_async_trait_impl"],
+        Check::Node(&[Form::Fn], unused),
+    ),
+    Row(
+        &[
+            "clippy::await_holding_invalid_type",
+            "clippy::await_holding_lock",
+            "clippy::await_holding_refcell_ref",
+            "clippy::future_not_send",
+        ],
+        Check::Node(&[Form::Fn], suspended),
+    ),
+    Row(
+        &["clippy::future_not_send", "clippy::manual_async_fn"],
+        Check::Node(&[Form::Fn], returned),
+    ),
+    Row(
+        &[
+            "clippy::let_underscore_future",
+            "clippy::let_underscore_lock",
+            "clippy::significant_drop_tightening",
+        ],
+        Check::Body(&[Form::Statement], bound_value),
+    ),
+    Row(
+        &["clippy::arc_with_non_send_sync"],
+        Check::Body(&[Form::Call], |_, n, out| {
             if direct_call(n, "Arc::new").is_some_and(|v| direct_call(v, "RefCell::new").is_some()) {
                 out.add(
                     "clippy::arc_with_non_send_sync",
@@ -180,49 +42,202 @@ pub(super) fn run(
                     n.range(),
                 );
             }
-            if n.kind() == N::Postfix
-                && src(n).ends_with(".await")
-                && let Some(v) = first(n)
-                && let Some((_, size)) = sizes
-                    .iter()
-                    .find(|(key, sz)| *sz >= limit && src(v) == format!("{key}()"))
-            {
-                out.add(
-                    "clippy::large_futures",
-                    format!("large future with a size of {size} bytes"),
-                    v.range(),
-                )
-                .replace(UNSPECIFIED, format!("Box::pin({})", src(v)));
-            }
-            if n.kind() == N::Expression
-                && word(n, "async")
-                && let Some(f) = holder(i, n.range().start)
-                && let Some(typed) = exports.typed(f)
-            {
-                awaits(n, f, typed, out);
-                yields(n, typed, out);
-            }
-            if root.edition() == rsc_syntax::Edition::E2021
-                && let Some((c, _, Some(other))) = branches(n)
-                && c.kind() == N::Let
-                && let Some(lock) = arg(c).and_then(|v| method(v, "lock"))
-                && let Some(second) = nodes(other, N::Postfix)
-                    .filter_map(|v| method(v, "lock"))
-                    .find(|v| src(*v) == src(lock))
-            {
-                out.add(
-                    "clippy::if_let_mutex",
-                    "calling `Mutex::lock` inside the scope of another `Mutex::lock` causes a deadlock",
-                    n.range(),
-                )
-                .also(lock.range())
-                .also(second.range());
-            }
+        }),
+    ),
+    Row(&["clippy::redundant_async_block"], Check::Body(&[Form::Async], awaits)),
+    Row(
+        &["clippy::async_yields_async"],
+        Check::Body(&[Form::Async, Form::Closure], yields),
+    ),
+    Row(&["clippy::if_let_mutex"], Check::Body(&[Form::If], locked)),
+];
+
+fn implementation<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let mut types = i.child_nodes().filter(|x| x.kind() == N::Type);
+    let (Some(t), own) = (types.next(), types.next()) else {
+        return;
+    };
+    if src(t) == "Send"
+        && let Some(ty) = own
+        && let Some(def) = items(cx.root).find(|x| name(*x) == Some(src(ty)))
+        && fields(def).any(|f| src(f).starts_with("Rc<"))
+    {
+        out.add(
+            "clippy::non_send_fields_in_send_ty",
+            format!("some fields in `{}` are not safe to be sent to another thread", src(ty)),
+            i.range(),
+        );
+    }
+    if src(t) == "std::task::Wake"
+        && items(i).any(|f| name(f) == Some("wake") && child(f, N::Block).is_some_and(|b| first(b).is_none()))
+    {
+        out.add(
+            "clippy::manual_noop_waker",
+            "manual implementation of a no-op waker",
+            t.range(),
+        );
+    }
+}
+
+fn unused<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    let Some(b) = child(f, N::Block).filter(|_| word(f, "async")) else {
+        return;
+    };
+    // A method of a trait implementation keeps the `async` of the trait. Clippy skips each other method here.
+    if cx.item.is_none() {
+        if token(b, "await").is_none() {
+            out.add(
+                "clippy::unused_async",
+                "unused `async` for function with no await statements",
+                f.range(),
+            );
+        }
+    } else if cx.item.is_some_and(|i| form(i) == Form::Impl) && inner(b).is_some_and(|x| integer(x).is_some()) {
+        out.add(
+            "clippy::unused_async_trait_impl",
+            "unused `async` for async trait impl function with no `.await` statements",
+            f.range(),
+        );
+    }
+}
+
+/// The values that an `async` function holds at its first `.await`.
+fn suspended<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    let Some(b) = child(f, N::Block).filter(|_| word(f, "async")) else {
+        return;
+    };
+    let Some(suspend) = token(b, "await") else { return };
+    if params(f).any(|p| src(p).contains("&RefCell<")) {
+        out.add(
+            "clippy::future_not_send",
+            "future cannot be sent between threads safely",
+            start_of(b),
+        );
+    }
+    for (p, v) in b.child_nodes().filter_map(binding) {
+        if p.range().end >= suspend.start || !occurrences(b, src(p)).any(|r| r.start > suspend.end) {
+            continue;
+        }
+        if src(v).ends_with(".lock().unwrap()") {
+            out.add(
+                "clippy::await_holding_lock",
+                "this `MutexGuard` is held across an await point",
+                p.range(),
+            );
+        }
+        // `borrow` of another type, such as the `Borrow` trait, gives no guard.
+        if method(v, "borrow").is_some_and(|r| ty(f, src(r)).is_some_and(|t| t.contains("RefCell<"))) {
+            out.add(
+                "clippy::await_holding_refcell_ref",
+                "this `RefCell` reference is held across an await point",
+                p.range(),
+            );
+        }
+        let held = || cx.config.paths("await-holding-invalid-types");
+        if src(v) == "String::new()" && held().iter().any(|t| t.path == "std::string::String") {
+            out.add(
+                "clippy::await_holding_invalid_type",
+                "holding a disallowed type across an await point `std::string::String`",
+                p.range(),
+            );
         }
     }
-    late.0
-        .sort_by_key(|r| r.finding.rule != "clippy::unused_async_trait_impl");
-    out.0.extend(late.0);
+}
+
+/// A function that gives an `async` block.
+fn returned<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    let Some(b) = child(f, N::Block).filter(|_| cx.item.is_none() && !word(f, "async")) else {
+        return;
+    };
+    let Some(t) = child(f, N::Type) else { return };
+    let output = src(t)
+        .strip_prefix("impl std::future::Future<Output=")
+        .and_then(|s| s.strip_suffix('>'));
+    let (Some(output), Some(body)) = (
+        output,
+        inner(b)
+            .filter(|e| form(*e) == Form::Async)
+            .and_then(|e| child(e, N::Block)),
+    ) else {
+        return;
+    };
+    let mut held = body.child_nodes().filter_map(binding);
+    if let Some((p, _)) = held.find(|(_, v)| direct_call(*v, "Rc::new").is_some())
+        && let Some(r) = token(body, "await")
+        && occurrences(body, src(p)).any(|x| x.start > r.end)
+    {
+        out.add(
+            "clippy::future_not_send",
+            "future cannot be sent between threads safely",
+            t.range(),
+        );
+    }
+    if let Some((head, _)) = src(f).split_once("->") {
+        let sig = signature(f);
+        out.add(
+            "clippy::manual_async_fn",
+            "this function can be simplified using the `async fn` syntax",
+            sig.clone(),
+        )
+        .parts(
+            MACHINE,
+            vec![
+                (sig, format!("async {} -> {output}", head.trim_end())),
+                (b.range(), src(body).into()),
+            ],
+        );
+    }
+}
+
+fn bound_value<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let Some((p, v)) = binding(n) else { return };
+    let block = child(body.function, N::Block);
+    if src(p) == "_" {
+        // A stated type shows that the author knows what the statement drops.
+        if child(n, N::Type).is_none() && future(v, body.typed) {
+            out.add(
+                "clippy::let_underscore_future",
+                "non-binding `let` on a future",
+                n.range(),
+            );
+        }
+        // Clippy reports a guard of `parking_lot`. rustc reports the guard of `std` with its own lint.
+        if method(v, "lock").is_some_and(|r| parking(body, block, src(r))) {
+            out.add(
+                "clippy::let_underscore_lock",
+                "non-binding `let` on a synchronization lock",
+                n.range(),
+            );
+        }
+    } else if src(v).ends_with(".lock().unwrap()")
+        && let Some(b) = block
+        && two_uses(b, src(p)).is_some()
+        && src(b).contains(&format!("{}.len()", src(p)))
+        && b.child_nodes().count() > 2
+    {
+        out.add(
+            "clippy::significant_drop_tightening",
+            "temporary with significant `Drop` can be early dropped",
+            p.range(),
+        );
+    }
+}
+
+fn locked<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    if body.root.edition() == rsc_syntax::Edition::E2021
+        && let Some((c, _, Some(other))) = branches(n)
+        && c.kind() == N::Let
+        && let Some(lock) = arg(c).and_then(|v| method(v, "lock"))
+        && nodes(other, N::Postfix)
+            .filter_map(|v| method(v, "lock"))
+            .any(|v| src(v) == src(lock))
+    {
+        out.add(
+            "clippy::if_let_mutex",
+            "calling `Mutex::lock` inside the scope of another `Mutex::lock` causes a deadlock",
+            n.range(),
+        );
+    }
 }
 
 // Whether an expression is an `async` block.
@@ -239,10 +254,9 @@ fn future(value: Node<'_>, typed: &Typed<'_>) -> bool {
 
 // The pinned `redundant_async_block`: the block only awaits one future, so the future can replace it. The block must own
 // each value that it captures, and an effect of the expression before `.await` must stay in the block.
-fn awaits(n: Node<'_>, f: Node<'_>, typed: &Typed<'_>, out: &mut Output) {
-    let Some(mut at) = child(n, N::Block).filter(|_| !word(n, "|")) else {
-        return;
-    };
+fn awaits<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let typed = body.typed;
+    let Some(mut at) = child(n, N::Block) else { return };
     // Each step enters a child, so the depth of the tree bounds the loop.
     while at.kind() == N::Block
         && let Some(value) = result(at).filter(|_| one(at).is_some())
@@ -275,21 +289,23 @@ fn awaits(n: Node<'_>, f: Node<'_>, typed: &Typed<'_>, out: &mut Output) {
         out.add(
             "clippy::redundant_async_block",
             "this async expression only awaits a single future",
-            references::spanned(f, n),
+            body.span(n),
         )
         .replace(MACHINE, src(value).to_owned());
     }
 }
 
 // The pinned `async_yields_async`: the value of an `async` block or closure is a future that nothing awaits.
-fn yields(n: Node<'_>, typed: &Typed<'_>, out: &mut Output) {
-    let Some(body) = n.child_nodes().last() else { return };
-    let value = match body.kind() {
-        N::Block => result(body),
-        N::Path => word(n, "|").then_some(body),
+fn yields<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let Some(own) = n.child_nodes().last().filter(|_| word(n, "async")) else {
+        return;
+    };
+    let value = match own.kind() {
+        N::Block => result(own),
+        N::Path => word(n, "|").then_some(own),
         _ => None,
     };
-    if let Some(value) = value.filter(|v| future(*v, typed)) {
+    if let Some(value) = value.filter(|v| future(*v, body.typed)) {
         let text = match unwrapped(value) {
             v if block(v) => src(value).into(),
             _ => receiver(value),
@@ -299,15 +315,15 @@ fn yields(n: Node<'_>, typed: &Typed<'_>, out: &mut Output) {
             "an async construct yields a type which is itself awaitable",
             value.range(),
         )
-        .also(body.range())
         .replace(REVIEW, format!("{text}.await"));
     }
 }
 
 // Whether the receiver of `lock` is a `parking_lot` lock: a parameter of that type, or a local that a constructor
 // of `parking_lot` makes. A name that a `use` of `parking_lot` brings counts too.
-fn parking(root: Node<'_>, body: Node<'_>, f: Node<'_>, key: &str) -> bool {
-    let imported = nodes(root, N::Item).any(|u| word(u, "use") && src(u).contains("parking_lot"));
+fn parking(body: &Body<'_>, block: Option<Node<'_>>, key: &str) -> bool {
+    let uses = &body.krate.files[body.file].uses;
+    let imported = uses.iter().any(|u| src(*u).contains("parking_lot"));
     let lock = |t: &str| {
         let t = t
             .trim_start_matches('&')
@@ -319,9 +335,10 @@ fn parking(root: Node<'_>, body: Node<'_>, f: Node<'_>, key: &str) -> bool {
                     .iter()
                     .any(|k| t.starts_with(k))
     };
-    ty(f, key).is_some_and(lock)
-        || body
-            .child_nodes()
+    ty(body.function, key).is_some_and(lock)
+        || block
+            .into_iter()
+            .flat_map(|b| b.child_nodes())
             .filter_map(binding)
             .any(|(p, v)| src(p).trim_start_matches("mut ") == key && lock(src(v)))
 }

@@ -404,14 +404,11 @@ fn parse(source: &[u8], edition: rsc_syntax::Edition) -> rsc_syntax::SyntaxTree<
     rsc_syntax::parse(source, edition).open(|_| true)
 }
 
-/// A finding, whether an included file holds it, and its other locations.
-type Located = (spelling::Finding, (bool, Vec<std::ops::Range<usize>>));
-
-/// Compare two lists of findings by place, rule and message. A native group can report its rules in another order than
+/// Compare two lists of findings by place, rule and message. The native check can report its rules in another order than
 /// the driver.
-fn same(mut actual: Vec<Located>, mut expected: Vec<Located>, label: &str) {
+fn same(mut actual: Vec<spelling::Finding>, mut expected: Vec<spelling::Finding>, label: &str) {
     for rows in [&mut actual, &mut expected] {
-        rows.sort_by(|(a, _), (b, _)| {
+        rows.sort_by(|a, b| {
             let key = |h: &spelling::Finding| (h.range.start, h.range.end, h.rule);
             key(a).cmp(&key(b)).then_with(|| a.message.cmp(&b.message))
         });
@@ -555,8 +552,7 @@ fn compare_methods(edition: rsc_syntax::Edition) {
     let expected = methods::expected(true);
     let mut got = Vec::new();
     with_checked(
-        methods::SOURCE,
-        edition,
+        &Case::new(methods::SOURCE, edition),
         |rule| expected.iter().any(|f| f.rule == rule),
         |hit| {
             got.push(source_finding(hit));
@@ -568,41 +564,83 @@ fn compare_methods(edition: rsc_syntax::Edition) {
     assert_eq!(got.len(), expected.len());
 }
 
-/// What the crate check gives for some rules on a crate of one file, in the order of the source.
-fn with_checked(
-    source: &str,
-    edition: rsc_syntax::Edition,
-    selected: impl Fn(&str) -> bool,
-    visit: impl FnMut(rsc_lint::clippy::SourceMatch<'_>),
-) {
-    with_config(source, edition, &|_, _| Some(false), selected, visit);
+/// The findings of some rules on a crate of one file, in the order of the source.
+fn check(root: rsc_syntax::SyntaxNode<'_>, selected: impl Fn(&str) -> bool) -> Vec<spelling::Finding> {
+    check_with(root, "", selected)
 }
 
-/// As [`with_checked`], with the options that the host states. The crate can use the crate `ext`, which has no record.
-fn with_config(
-    source: &str,
+/// As [`check`], with the text of a `clippy.toml`.
+fn check_with(
+    root: rsc_syntax::SyntaxNode<'_>,
+    config: &str,
+    selected: impl Fn(&str) -> bool,
+) -> Vec<spelling::Finding> {
+    let mut found = Vec::new();
+    let case = Case {
+        config,
+        ..Case::new(str::from_utf8(root.source()).expect("UTF-8 fixture"), root.edition())
+    };
+    with_checked(&case, selected, |hit| found.push(source_finding(hit)));
+    found
+}
+
+/// A crate and the facts of its host. The crate can use the crate `ext`, which has no record.
+struct Case<'a> {
+    source: &'a str,
+    /// The other files of the crate.
+    files: &'a [(&'a str, &'a str)],
     edition: rsc_syntax::Edition,
-    cfg: &dyn Fn(&str, Option<&str>) -> Option<bool>,
+    cfg: &'a dyn Fn(&str, Option<&str>) -> Option<bool>,
+    /// The text of the `clippy.toml`.
+    config: &'a str,
+    /// The marked format macros of the dependencies.
+    macros: &'a [&'a str],
+}
+
+impl<'a> Case<'a> {
+    fn new(source: &'a str, edition: rsc_syntax::Edition) -> Self {
+        Self {
+            source,
+            files: &[],
+            edition,
+            cfg: &|_, _| Some(false),
+            config: "",
+            macros: &[],
+        }
+    }
+}
+
+/// Give each finding of the crate check to `visit`, in the order of the source.
+fn with_checked(
+    case: &Case<'_>,
     selected: impl Fn(&str) -> bool,
     visit: impl FnMut(rsc_lint::clippy::SourceMatch<'_>),
 ) {
-    use rsc_lint::clippy::verified::{Package, check_crate};
+    use rsc_lint::clippy::{
+        config::ClippyConfig,
+        verified::{Package, check_crate},
+    };
     use rsc_resolve::{Input, expand::Expanded};
     let input = Input {
-        edition,
+        edition: case.edition,
         crates: &["ext"],
-        cfg,
+        cfg: case.cfg,
     };
-    let load = |path: &str| (path == "lib.rs").then_some(source.as_bytes());
+    let load = |path: &str| {
+        let text = case.files.iter().find(|(p, _)| *p == path).map(|(_, text)| *text);
+        text.or_else(|| (path == "lib.rs").then_some(case.source))
+            .map(str::as_bytes)
+    };
     let expanded = Expanded::read("case", "lib.rs", input, load, || false).expect("a crate");
     let (facts, code) = (expanded.written(), expanded.facts());
-    let config = rsc_lint::clippy::config::ClippyConfig::default();
+    let (config, problems) = ClippyConfig::read(case.config.as_bytes());
+    assert_eq!(problems, []);
     let package = Package {
         minor: u32::MAX,
         patch: 0,
         config: &config,
-        crates: &[],
-        macros: &[],
+        crates: input.crates,
+        macros: case.macros,
     };
     let level = |e: rsc_lint::catalog::Entry<'_>| if selected(e.name) { Warn } else { Allow };
     let (code, store) = (rsc_analysis::Source::new(&code), rsc_analysis::store::Store::standard());
@@ -1525,7 +1563,7 @@ fn proved_edits() {
     for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
         for (source, expected) in get.iter().chain(&iterate).zip(expected) {
             let mut got = Vec::new();
-            with_checked(source, edition, selected, |hit| {
+            with_checked(&Case::new(source, edition), selected, |hit| {
                 let (rule, proved, correction) = (hit.rule, hit.proved, hit.correction.clone());
                 let whole = hit.range.clone();
                 let (range, _, text) = hit.edits().pop().unwrap_or((whole, "", String::new()));
@@ -1572,13 +1610,11 @@ fn unread_parts_prove_no_edit() {
         let mut got = Vec::new();
         let cfg = |name: &str, _: Option<&str>| (name != "set").then_some(false);
         let source = format!("{line}\n{calls}");
-        with_config(
-            &source,
-            rsc_syntax::Edition::E2024,
-            &cfg,
-            |rule| rule == "clippy::get_first",
-            |hit| got.push(hit.proved),
-        );
+        let case = Case {
+            cfg: &cfg,
+            ..Case::new(&source, rsc_syntax::Edition::E2024)
+        };
+        with_checked(&case, |rule| rule == "clippy::get_first", |hit| got.push(hit.proved));
         assert_eq!(got, proved, "{line}");
     }
 }
@@ -1591,10 +1627,12 @@ fn test_functions_count_in_a_harness() {
     for harness in [false, true] {
         let mut got = Vec::new();
         let cfg = |name: &str, _: Option<&str>| Some(harness && name == "test");
-        with_config(
-            source,
-            rsc_syntax::Edition::E2024,
-            &cfg,
+        let case = Case {
+            cfg: &cfg,
+            ..Case::new(source, rsc_syntax::Edition::E2024)
+        };
+        with_checked(
+            &case,
             |rule| rule == "clippy::get_first",
             |hit| {
                 got.push(hit.edits().pop().map(|edit| edit.2));

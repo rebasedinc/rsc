@@ -1,8 +1,8 @@
 //! Compare original coordinates and ordered changes. The stock sources contain close negative cases.
 //! The declarations establish the identity of the direct standard operations in each group.
 
-use super::{batches::MACHINE, corpus, same, source_finding, spelling::Finding};
-use rsc_lint::clippy::verified::{Group, check, format_macros};
+use super::{Case, batches::MACHINE, check, check_with, corpus, same, spelling::Finding, with_checked};
+use rsc_lint::clippy::verified::format_macros;
 use rsc_syntax::Edition;
 use std::collections::BTreeSet;
 
@@ -40,7 +40,11 @@ fn isolated(rule: &str, expected: Vec<Finding>) -> Vec<Finding> {
     rows
 }
 
-fn compare(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>) {
+fn compare(source: &str, expected: fn(bool) -> Vec<Finding>) {
+    configured(source, "", expected);
+}
+
+fn configured(source: &str, config: &str, expected: fn(bool) -> Vec<Finding>) {
     let rules = expected(true).into_iter().map(|h| h.rule).collect::<BTreeSet<_>>();
     for edition in [Edition::E2021, Edition::E2024] {
         let tree = crate::parse(source.as_bytes(), edition);
@@ -49,27 +53,27 @@ fn compare(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>) {
             .chain(std::iter::once(Some("")))
             .chain(rules.iter().copied().map(Some))
         {
-            let hits = check(tree.root(), group, |rule| selected.is_none_or(|r| r == rule)).expect("valid source");
+            let hits = check_with(tree.root(), config, |rule| {
+                selected.map_or_else(|| rules.contains(rule), |r| r == rule)
+            });
             let rows = if let Some(rule) = selected {
                 isolated(rule, expected(true))
             } else {
                 expected(true)
             };
-            let actual = hits
-                .into_iter()
-                .map(|h| (source_finding(h.finding), (h.included, h.locations)));
-            let rows = rows.into_iter().map(|row| {
-                let context = corpus::context(&row);
-                (row, context)
-            });
-            same(actual.collect(), rows.collect(), &format!("{edition:?} {selected:?}"));
+            same(hits, rows, &format!("{edition:?} {selected:?}"));
         }
     }
 }
 
 // The text of each finding of a rule.
-fn hits(group: Group<'_>, rule: &str, source: &str) -> Vec<String> {
-    found(source, group, &[rule])
+fn hits(rule: &str, source: &str) -> Vec<String> {
+    hits_with("", rule, source)
+}
+
+// The same with the text of a `clippy.toml`.
+fn hits_with(config: &str, rule: &str, source: &str) -> Vec<String> {
+    found_with(source, config, &[rule])
         .into_iter()
         .map(|(_, _, text)| text)
         .collect()
@@ -78,50 +82,34 @@ fn hits(group: Group<'_>, rule: &str, source: &str) -> Vec<String> {
 /// Attribute and trait changes can move the start of a signature.
 #[test]
 fn signatures() {
-    compare(
-        include_str!("../fixtures/stock/signatures.rs"),
-        Group::Signatures,
-        corpus::signatures,
-    );
+    compare(include_str!("../fixtures/stock/signatures.rs"), corpus::signatures);
 }
 
 /// Bindings in disjoint blocks must not inflate the single-letter count.
 #[test]
 fn bindings() {
-    compare(
-        include_str!("../fixtures/stock/bindings.rs"),
-        Group::Bindings(4),
-        corpus::bindings,
-    );
+    compare(include_str!("../fixtures/stock/bindings.rs"), corpus::bindings);
 }
 
 /// Guards change which match simplifications apply.
 #[test]
 fn patterns() {
-    compare(
-        include_str!("../fixtures/stock/patterns.rs"),
-        Group::Patterns(u32::MAX),
-        corpus::patterns,
-    );
+    compare(include_str!("../fixtures/stock/patterns.rs"), corpus::patterns);
 }
 
 /// An iterator index can refer to a character or a byte.
 #[test]
 fn loops() {
-    compare(include_str!("../fixtures/stock/loops.rs"), Group::Loops, corpus::loops);
+    compare(include_str!("../fixtures/stock/loops.rs"), corpus::loops);
 }
 
 /// Nested macro tokens have offsets relative to their own group. The stock driver run did not enable the pedantic
 /// `uninlined_format_args`, so the minimum version 1.57 turns it off.
 #[test]
 fn format() {
-    compare(
+    configured(
         include_str!("../fixtures/stock/format.rs"),
-        Group::Format {
-            minor: 57,
-            mixed: true,
-            macros: &[],
-        },
+        "msrv = \"1.57\"",
         corpus::format,
     );
 }
@@ -129,77 +117,49 @@ fn format() {
 /// An included file can also compile as source. Withhold all changes to that file.
 #[test]
 fn docs() {
-    compare(
-        include_str!("../fixtures/stock/docs.rs"),
-        Group::Docs(Some(("bindings.rs", include_str!("../fixtures/stock/bindings.rs")))),
-        corpus::docs,
-    );
+    compare(include_str!("../fixtures/stock/docs.rs"), corpus::docs);
 }
 
 /// A rotation must cover the width of one operand.
 #[test]
 fn numbers() {
-    compare(
-        include_str!("../fixtures/stock/numbers.rs"),
-        Group::Numbers,
-        corpus::numbers,
-    );
+    compare(include_str!("../fixtures/stock/numbers.rs"), corpus::numbers);
 }
 
 /// An identical branch and a repeated condition have different secondary spans.
 #[test]
 fn booleans() {
-    compare(
-        include_str!("../fixtures/stock/booleans.rs"),
-        Group::Booleans(u32::MAX),
-        corpus::booleans,
-    );
+    compare(include_str!("../fixtures/stock/booleans.rs"), corpus::booleans);
 }
 
 /// Only a loop range permits the inclusive bound changes here.
 #[test]
 fn spans() {
-    compare(include_str!("../fixtures/stock/spans.rs"), Group::Spans, corpus::spans);
+    compare(include_str!("../fixtures/stock/spans.rs"), corpus::spans);
 }
 
 /// A previous binding can be a parameter or a local declaration.
 #[test]
 fn statements() {
-    compare(
-        include_str!("../fixtures/stock/statements.rs"),
-        Group::Statements,
-        corpus::statements,
-    );
+    compare(include_str!("../fixtures/stock/statements.rs"), corpus::statements);
 }
 
 /// Allocation changes depend on the subsequent use and the target type.
 #[test]
 fn storage() {
-    compare(
-        include_str!("../fixtures/stock/storage.rs"),
-        Group::Storage,
-        corpus::storage,
-    );
+    compare(include_str!("../fixtures/stock/storage.rs"), corpus::storage);
 }
 
 /// Exports protect names. Private constructors still depend on field order.
 #[test]
 fn definitions() {
-    compare(
-        include_str!("../fixtures/stock/definitions.rs"),
-        Group::Definitions(u32::MAX),
-        corpus::definitions,
-    );
+    compare(include_str!("../fixtures/stock/definitions.rs"), corpus::definitions);
 }
 
 /// An assignment can suppress the warning on its addition.
 #[test]
 fn strings() {
-    compare(
-        include_str!("../fixtures/stock/strings.rs"),
-        Group::Strings,
-        corpus::strings,
-    );
+    compare(include_str!("../fixtures/stock/strings.rs"), corpus::strings);
 }
 
 /// Unknown identities cannot justify a warning. A replacement must keep the comment on the operand.
@@ -208,12 +168,9 @@ fn resolution_and_comments() {
     let source = b"fn change(flag:bool){ let _=flag /* keep */ == true; }";
     let tree = crate::parse(source, Edition::E2024);
     assert_eq!(tree.diagnostics(), &[]);
-    assert!(check(tree.root(), Group::Unknown, |_| true).expect("valid").is_empty());
-    let mut hits = check(tree.root(), Group::Booleans(u32::MAX), |_| true).expect("valid");
+    let hits = check(tree.root(), |rule| rule == "clippy::bool_comparison");
     assert_eq!(hits.len(), 1);
-    let hit = hits.pop().expect("comparison").finding;
-    assert_eq!(hit.rule, "clippy::bool_comparison");
-    assert!(hit.edits().is_empty());
+    assert!(hits[0].edits.is_empty());
 }
 
 /// Contract: `needless_borrow`, `explicit_auto_deref` and `len_zero` read the types that the crate states, as the
@@ -225,15 +182,12 @@ fn resolution_and_comments() {
 fn borrows_and_lengths_by_the_types_of_the_crate() {
     let source = "use std::collections::HashMap;\npub struct S {\n    pub name: String,\n    pub tag: &'static str,\n    pub map: HashMap<u8, u8>,\n    pub list: Vec<u8>,\n}\npub struct W<'a> {\n    pub glob: &'a str,\n}\nfn takes_str(_: &str) {}\nfn takes_generic<T>(_: &T) {}\nfn takes_dyn(_: &dyn std::fmt::Debug) {}\nimpl S {\n    fn by_ref(&self) -> usize {\n        0\n    }\n    pub fn f<'a>(&'a self, a: &'a str, b: &String, s: &&str) -> W<'a> {\n        takes_str(&a);\n        takes_str(&b);\n        takes_generic(&a);\n        takes_dyn(&a);\n        takes_str(&self.name);\n        takes_str(&self.tag);\n        let _ = (&self.map).len() + (&self).by_ref();\n        takes_str(*s);\n        takes_str(&*self.name);\n        let _ = self.list.len() > 0 || 1 > self.name.len() || self.list.len() > 1;\n        W { glob: &a }\n    }\n}\n";
     assert_eq!(
-        hits(Group::Spans, "clippy::needless_borrow", source),
+        hits("clippy::needless_borrow", source),
         ["&a", "&b", "&self.tag", "(&self.map)", "(&self)", "&a"]
     );
+    assert_eq!(hits("clippy::explicit_auto_deref", source), ["*s", "&*self.name"]);
     assert_eq!(
-        hits(Group::Expressions, "clippy::explicit_auto_deref", source),
-        ["*s", "&*self.name"]
-    );
-    assert_eq!(
-        hits(Group::Booleans(u32::MAX), "clippy::len_zero", source),
+        hits("clippy::len_zero", source),
         ["self.list.len() > 0", "1 > self.name.len()"]
     );
 }
@@ -246,18 +200,9 @@ fn borrows_and_lengths_by_the_types_of_the_crate() {
 #[test]
 fn types_follow_names_patterns_and_variants() {
     let source = "use std::fmt::*;\nuse std::str;\npub enum Info<'a> {\n    Static(&'static str),\n    Named { name: &'a str },\n}\npub struct Buf(Vec<u8>);\nimpl std::ops::Deref for Buf {\n    type Target = [u8];\n    fn deref(&self) -> &[u8] {\n        &self.0\n    }\n}\nfn takes_str(_: &str) {}\nfn takes_bytes(_: &[u8]) {}\nimpl<'a> Info<'a> {\n    pub fn f(&self, o: Option<&str>, v: &Vec<&str>, b: &Buf) -> Info<'a> {\n        use std::cmp::min;\n        if let Some(x) = o {\n            takes_str(&x);\n        }\n        for x in v {\n            takes_str(&x);\n        }\n        let s = match o {\n            Some(y) => y,\n            None => return Info::Static(\"\"),\n        };\n        takes_str(&s);\n        takes_bytes(&**b);\n        let _ = min(b.len(), 1) == 0 || b.len() == 0;\n        match self {\n            Info::Static(t) => Info::Static(*t),\n            Info::Named { name } => Info::Named { name: *name },\n        }\n    }\n}\n";
-    assert_eq!(
-        hits(Group::Spans, "clippy::needless_borrow", source),
-        ["&x", "&x", "&s"]
-    );
-    assert_eq!(
-        hits(Group::Expressions, "clippy::explicit_auto_deref", source),
-        ["&**b", "*t", "*name"]
-    );
-    assert_eq!(
-        hits(Group::Booleans(u32::MAX), "clippy::len_zero", source),
-        ["b.len() == 0"]
-    );
+    assert_eq!(hits("clippy::needless_borrow", source), ["&x", "&x", "&s"]);
+    assert_eq!(hits("clippy::explicit_auto_deref", source), ["&**b", "*t", "*name"]);
+    assert_eq!(hits("clippy::len_zero", source), ["b.len() == 0"]);
 }
 
 /// Contract: a closure parameter takes its type from the method that calls the closure, and a `for` loop from the
@@ -267,14 +212,8 @@ fn types_follow_names_patterns_and_variants() {
 #[test]
 fn closure_parameters_and_iterator_items_have_types() {
     let source = "use std::collections::HashMap;\nfn is_arg(_: &str) -> bool {\n    true\n}\npub fn f(v: &Vec<String>, names: &[&str], r: Result<&str, String>, m: &HashMap<String, Vec<u8>>) -> usize {\n    let mut args = v.iter().peekable();\n    let a = args.peek().map_or(true, |n| is_arg(&n));\n    let b = names.iter().any(|nm| is_arg(&nm));\n    let e = r.map(|s| is_arg(&s)).map_err(|x| is_arg(&x));\n    for (k, list) in m.iter() {\n        let _ = is_arg(&k) || list.len() == 0;\n    }\n    for (_, s) in names.iter().enumerate() {\n        let _ = is_arg(&s);\n    }\n    usize::from(a) + usize::from(b) + usize::from(e.is_ok()) + v.iter().map(|s| s.len() == 0).count()\n}\n";
-    assert_eq!(
-        hits(Group::Spans, "clippy::needless_borrow", source),
-        ["&n", "&nm", "&s", "&k", "&s"]
-    );
-    assert_eq!(
-        hits(Group::Booleans(u32::MAX), "clippy::len_zero", source),
-        ["list.len() == 0", "s.len() == 0"]
-    );
+    assert_eq!(hits("clippy::needless_borrow", source), ["&n", "&nm", "&s", "&k", "&s"]);
+    assert_eq!(hits("clippy::len_zero", source), ["list.len() == 0", "s.len() == 0"]);
 }
 
 /// Contract: `needless_range_loop` reports a range loop whose body indexes one sequence with the loop variable alone,
@@ -286,13 +225,12 @@ fn closure_parameters_and_iterator_items_have_types() {
 fn needless_range_loop_by_the_body_of_the_loop() {
     let source = "static NAMES: [&str; 3] = [\"a\", \"b\", \"c\"];\npub struct S {\n    pub v: Vec<u8>,\n    pub t: [u32; 4],\n}\nimpl S {\n    pub fn f(&mut self, w: &[u8], k: usize) -> usize {\n        let mut total = 0;\n        for i in 0..4 {\n            total += self.t[i] as usize;\n        }\n        for i in 1..NAMES.len() {\n            if NAMES[i] == \"b\" {\n                total += i;\n            }\n        }\n        for i in k..k + 3 {\n            println!(\"{}\", w[i]);\n        }\n        let flags = vec![false; k];\n        for i in 0..k {\n            if flags[i] {\n                total += 1;\n            }\n        }\n        for i in 0..k {\n            self.v[i] += 1;\n        }\n        for i in 0..w.len() {\n            total += w[i] as usize + w.len() + w[(i + 2) % 3] as usize;\n        }\n        for i in 0..k {\n            let local = [1u8, 2];\n            total += local[i] as usize;\n        }\n        total\n    }\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let hits: Vec<_> = check(tree.root(), Group::Loops, |r| r == "clippy::needless_range_loop")
-        .expect("valid source")
+    let hits: Vec<_> = check(tree.root(), |r| r == "clippy::needless_range_loop")
         .into_iter()
         .map(|hit| {
-            let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
-            let message = hit.finding.message.to_string();
-            let edit = hit.finding.edits().into_iter().map(|(_, _, to)| to).collect::<Vec<_>>();
+            let text = source.get(hit.range.clone()).unwrap_or_default().to_owned();
+            let message = hit.message.to_string();
+            let edit = hit.edits.into_iter().map(|(_, _, to)| to).collect::<Vec<_>>();
             (text, message, edit)
         })
         .collect();
@@ -335,13 +273,10 @@ fn needless_range_loop_by_the_body_of_the_loop() {
 fn assign_op_pattern_by_the_types_of_the_operands() {
     let source = "pub struct Fnv(pub u64);\npub struct Pair(pub u32);\nimpl std::ops::AddAssign<Pair> for Pair {\n    fn add_assign(&mut self, other: Pair) {\n        self.0 = self.0 + other.0;\n    }\n}\nimpl Fnv {\n    pub fn write(&mut self, bytes: &[u8]) {\n        let Fnv(mut hash) = *self;\n        for byte in bytes.iter() {\n            hash = hash ^ (*byte as u64);\n        }\n        self.0 = self.0 ^ u64::from(bytes.len() as u8);\n    }\n}\npub const fn konst(mut x: u32) -> u32 {\n    x = x + 1;\n    x\n}\npub fn f(buf: &[u8], mut b: bool, c: bool, y: u16) -> usize {\n    let mut e = buf.len() % 32;\n    e = 2 * e;\n    e = e >> y;\n    b = b & c;\n    e = e + e;\n    e + usize::from(b)\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let edits: Vec<_> = check(tree.root(), Group::Operators(u32::MAX), |r| {
-        r == "clippy::assign_op_pattern"
-    })
-    .expect("valid source")
-    .into_iter()
-    .flat_map(|hit| hit.finding.edits().into_iter().map(|(_, _, to)| to))
-    .collect();
+    let edits: Vec<_> = check(tree.root(), |r| r == "clippy::assign_op_pattern")
+        .into_iter()
+        .flat_map(|hit| hit.edits.into_iter().map(|(_, _, to)| to))
+        .collect();
     assert_eq!(
         edits,
         [
@@ -360,52 +295,14 @@ fn binding_thresholds() {
     for edition in [Edition::E2021, Edition::E2024] {
         let tree = crate::parse(include_bytes!("../fixtures/stock/bindings.rs"), edition);
         let names = |limit| {
-            check(tree.root(), Group::Bindings(limit), |rule| {
-                rule == "clippy::many_single_char_names"
-            })
-            .expect("valid bindings")
-            .into_iter()
-            .map(|hit| {
-                std::iter::once(hit.finding.range.start)
-                    .chain(hit.locations.into_iter().map(|r| r.start))
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>()
+            let config = format!("single-char-binding-names-threshold = {limit}");
+            check_with(tree.root(), &config, |rule| rule == "clippy::many_single_char_names")
+                .into_iter()
+                .map(|hit| hit.range.start)
+                .collect::<Vec<_>>()
         };
-        assert_eq!(
-            names(3),
-            [
-                vec![28, 35, 42, 59, 74, 89, 104],
-                vec![201, 207, 225, 236],
-                vec![201, 207, 255, 266]
-            ]
-        );
+        assert_eq!(names(3), [28, 201, 201]);
         assert!(names(7).is_empty());
-    }
-}
-
-/// A source comment also forms a paragraph in an included file. Preserve its own byte range and suppress edits.
-#[test]
-fn included_paragraphs() {
-    let source = br#"#[doc = include_str!("more.rs")] pub struct More;"#;
-    let text = "// Renamed input\n\n// Done.\n\n// Last\n";
-    for edition in [Edition::E2021, Edition::E2024] {
-        let tree = crate::parse(source, edition);
-        assert_eq!(tree.diagnostics(), &[]);
-        let reports = check(tree.root(), Group::Docs(Some(("more.rs", text))), |rule| {
-            rule == "clippy::doc_paragraphs_missing_punctuation"
-        })
-        .expect("valid source");
-        let spans = reports
-            .into_iter()
-            .map(|hit| {
-                assert!(hit.included);
-                let span = hit.finding.range.clone();
-                assert!(hit.finding.edits().is_empty());
-                span
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(spans, [16..16, 35..35]);
     }
 }
 
@@ -417,22 +314,16 @@ fn included_paragraphs() {
 fn nested_doc_lists() {
     let source = "//! * outer item\n//!   text of the outer item\n//!   - nested item\n//!     text of the nested item\n//!       overindented text\n//!   lazy text\n//!\n//! 1. ordered item\n//!      overindented text\n//!\n//!   - indented item\n//!     text of the indented item\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let rows: Vec<_> = check(tree.root(), Group::Docs(None), |rule| {
+    let rows: Vec<_> = check(tree.root(), |rule| {
         matches!(
             rule,
             "clippy::doc_lazy_continuation" | "clippy::doc_overindented_list_items"
         )
     })
-    .expect("valid source")
     .into_iter()
     .map(|hit| {
-        let (rule, range) = (hit.finding.rule, hit.finding.range.clone());
-        let edits: Vec<_> = hit
-            .finding
-            .edits()
-            .into_iter()
-            .map(|(at, _, text)| (at, text))
-            .collect();
+        let (rule, range) = (hit.rule, hit.range.clone());
+        let edits: Vec<_> = hit.edits.into_iter().map(|(at, _, text)| (at, text)).collect();
         (rule, range, edits)
     })
     .collect();
@@ -473,15 +364,9 @@ fn pinned_doc_and_length_exceptions() {
             "clippy::len_zero" | "clippy::needless_doctest_main" | "clippy::test_attr_in_doctest"
         )
     };
-    let rows: Vec<_> = [Group::Booleans(u32::MAX), Group::Docs(None)]
+    let rows: Vec<_> = check(tree.root(), selected)
         .into_iter()
-        .flat_map(|group| check(tree.root(), group, selected).expect("valid source"))
-        .map(|hit| {
-            (
-                hit.finding.rule,
-                source.get(hit.finding.range.clone()).unwrap_or_default(),
-            )
-        })
+        .map(|hit| (hit.rule, source.get(hit.range.clone()).unwrap_or_default()))
         .collect();
     assert_eq!(
         rows,
@@ -498,10 +383,9 @@ fn pinned_doc_and_length_exceptions() {
 fn fence_in_doc_attributes() {
     let source = "//! Text.\n//!\n#![cfg_attr(feature = \"std\", doc = \"```\")]\n#![cfg_attr(not(feature = \"std\"), doc = \"```ignore\")]\n//! use encode_unicode::{IterExt, StrExt};\n//! ```\n//!\n//! A word like hex_literal here.\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let rows: Vec<_> = check(tree.root(), Group::Docs(None), |rule| rule == "clippy::doc_markdown")
-        .expect("valid source")
+    let rows: Vec<_> = check(tree.root(), |rule| rule == "clippy::doc_markdown")
         .into_iter()
-        .map(|hit| source.get(hit.finding.range).unwrap_or_default())
+        .map(|hit| source.get(hit.range).unwrap_or_default())
         .collect();
     assert_eq!(rows, ["hex_literal"]);
 }
@@ -529,25 +413,13 @@ fn pinned_flow_exceptions() {
                 | "clippy::redundant_closure_call"
         )
     };
-    let mut rows: Vec<_> = [
-        Group::Flow(&[]),
-        Group::Iterators(u32::MAX),
-        Group::Branches,
-        Group::Statements,
-        Group::Expressions,
-    ]
-    .into_iter()
-    .flat_map(|group| check(tree.root(), group, selected).expect("valid source"))
-    .map(|hit| {
-        let line = source
-            .get(..hit.finding.range.start)
-            .unwrap_or_default()
-            .matches('\n')
-            .count()
-            + 1;
-        (hit.finding.rule, line)
-    })
-    .collect();
+    let mut rows: Vec<_> = check(tree.root(), selected)
+        .into_iter()
+        .map(|hit| {
+            let line = source.get(..hit.range.start).unwrap_or_default().matches('\n').count() + 1;
+            (hit.rule, line)
+        })
+        .collect();
     rows.sort_unstable();
     assert_eq!(
         rows,
@@ -570,18 +442,15 @@ fn pinned_flow_exceptions() {
 fn range_contains_forms() {
     let source = "const fn c(b: u8) -> bool { b >= 32 && b < 127 }\nfn f(b: u8, x: f64, h: H, ok: bool) -> bool {\n    b'a' <= b && b <= b'f'\n        || x < 1.0 || x > 2.0\n        || b < 3 || b > 9\n        || h.val >= 0x20 && h.val < 0x7f\n        || ok && b >= 1 && b < 4\n}\nfn g(b: u8) {\n    assert!(b == 0 || (b'0' <= b && b <= b'9'), \"bad\");\n    debug_assert!(1 <= b && b <= 64 && b != 7);\n}\nconst fn k(b: u8) {\n    assert!(1 <= b && b <= 2);\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let mut rows: Vec<_> = check(tree.root(), Group::Numbers, |rule| {
-        rule == "clippy::manual_range_contains"
-    })
-    .expect("valid source")
-    .into_iter()
-    .map(|hit| {
-        let text = source.get(hit.finding.range.clone()).unwrap_or_default();
-        let message = hit.finding.message.to_string();
-        let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
-        (text, message, edits)
-    })
-    .collect();
+    let mut rows: Vec<_> = check(tree.root(), |rule| rule == "clippy::manual_range_contains")
+        .into_iter()
+        .map(|hit| {
+            let text = source.get(hit.range.clone()).unwrap_or_default();
+            let message = hit.message.to_string();
+            let edits: Vec<_> = hit.edits.into_iter().map(|(_, _, edit)| edit).collect();
+            (text, message, edits)
+        })
+        .collect();
     rows.sort_unstable();
     let row = |text, kind: &str, edit: &str| {
         (
@@ -614,18 +483,15 @@ fn range_contains_forms() {
 fn legacy_numeric_forms() {
     let source = "use std::u32;\nuse core::{cmp, f64, u16, usize};\nuse std::f32;\nuse std::f64::EPSILON;\nconst A: u32 = std::u32::MAX;\nfn f() -> i64 {\n    let _ = core::f64::NAN;\n    i64::max_value() + ::std::i64::MIN\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let mut rows: Vec<_> = check(tree.root(), Group::Arithmetic(u32::MAX), |rule| {
-        rule == "clippy::legacy_numeric_constants"
-    })
-    .expect("valid source")
-    .into_iter()
-    .map(|hit| {
-        let range = hit.finding.range.clone();
-        let message = hit.finding.message.to_string();
-        let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
-        (range.start, source.get(range).unwrap_or_default(), message, edits)
-    })
-    .collect();
+    let mut rows: Vec<_> = check(tree.root(), |rule| rule == "clippy::legacy_numeric_constants")
+        .into_iter()
+        .map(|hit| {
+            let range = hit.range.clone();
+            let message = hit.message.to_string();
+            let edits: Vec<_> = hit.edits.into_iter().map(|(_, _, edit)| edit).collect();
+            (range.start, source.get(range).unwrap_or_default(), message, edits)
+        })
+        .collect();
     rows.sort_unstable();
     let modules = "importing legacy numeric constants";
     let usage = "usage of a legacy numeric constant";
@@ -670,17 +536,11 @@ fn pinned_return_and_signature_exceptions() {
             "clippy::too_many_arguments" | "clippy::needless_return" | "clippy::manual_map"
         )
     };
-    let mut rows: Vec<_> = [Group::Signatures, Group::Statements, Group::Patterns(u32::MAX)]
+    let mut rows: Vec<_> = check(tree.root(), selected)
         .into_iter()
-        .flat_map(|group| check(tree.root(), group, selected).expect("valid source"))
         .map(|hit| {
-            let line = source
-                .get(..hit.finding.range.start)
-                .unwrap_or_default()
-                .matches('\n')
-                .count()
-                + 1;
-            (hit.finding.rule, line)
+            let line = source.get(..hit.range.start).unwrap_or_default().matches('\n').count() + 1;
+            (hit.rule, line)
         })
         .collect();
     rows.sort_unstable();
@@ -704,15 +564,14 @@ fn pinned_return_and_signature_exceptions() {
 fn literal_casts() {
     let source = "fn f(x: u32) {\n    let _ = (1 as u32, 0xff as u8, -1 as i32, 1.0 as f32, 1. as f64, 1 as f64, 1_000u32 as u32);\n    let _ = (-1 as i32).abs();\n    let _ = (0 as f64, 16777217 as f32, 1u8 as u32, b'a' as u8, x as u32, 1f64 as f64);\n    let _ = x & ((1 as u32));\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let rows: Vec<_> = check(tree.root(), Group::Numbers, |rule| rule == "clippy::unnecessary_cast")
-        .expect("valid source")
+    let rows: Vec<_> = check(tree.root(), |rule| rule == "clippy::unnecessary_cast")
         .into_iter()
         .map(|hit| {
             let (text, message) = (
-                source.get(hit.finding.range.clone()).unwrap_or_default(),
-                hit.finding.message.to_string(),
+                source.get(hit.range.clone()).unwrap_or_default(),
+                hit.message.to_string(),
             );
-            let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+            let edits: Vec<_> = hit.edits.into_iter().map(|(_, _, edit)| edit).collect();
             (text, message, edits.join(""))
         })
         .collect();
@@ -758,17 +617,11 @@ fn tail_returns() {
     let source = "fn a(x: u8) -> u8 {\n    if x > 1 {\n        return 1;\n    } else if x > 0 {\n        return 2 ;\n    } else {\n        match x {\n            0 => return 3,\n            _ => { return 4; }\n        }\n    }\n}\nfn b() {\n    work();\n    return;\n}\nfn c() -> u8 {\n    return 5;\n}\nfn e(x: bool) -> u8 {\n    return if x { 1 } else { 2 } + 1;\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let text = |range: std::ops::Range<usize>| source.get(range).unwrap_or_default();
-    let rows: Vec<_> = check(tree.root(), Group::Statements, |rule| rule == "clippy::needless_return")
-        .expect("valid source")
+    let rows: Vec<_> = check(tree.root(), |rule| rule == "clippy::needless_return")
         .into_iter()
         .map(|hit| {
-            let at = text(hit.finding.range.clone());
-            let edits: Vec<_> = hit
-                .finding
-                .edits()
-                .into_iter()
-                .map(|(r, _, edit)| (text(r), edit))
-                .collect();
+            let at = text(hit.range.clone());
+            let edits: Vec<_> = hit.edits.into_iter().map(|(r, _, edit)| (text(r), edit)).collect();
             (at, edits)
         })
         .collect();
@@ -801,11 +654,10 @@ fn tail_returns() {
 fn closure_returns() {
     let source = "fn f(r: R) -> u8 {\n    r.read(|x| {\n        if x > 9 {\n            return Err(());\n        }\n        return Ok(x);\n    });\n    let g = |y: u8| return y + 1;\n    let h = || return;\n    0\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let rows: Vec<_> = check(tree.root(), Group::Statements, |rule| rule == "clippy::needless_return")
-        .expect("valid source")
+    let rows: Vec<_> = check(tree.root(), |rule| rule == "clippy::needless_return")
         .into_iter()
         .map(|hit| {
-            let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+            let edits: Vec<_> = hit.edits.into_iter().map(|(_, _, edit)| edit).collect();
             edits.join("|")
         })
         .collect();
@@ -819,10 +671,9 @@ fn let_chain_version() {
     let source = "fn f(a: bool, b: Option<u8>) {\n    if a {\n        if let Some(x) = b {\n            g(x);\n        }\n    }\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2024);
     let count = |minor| {
-        check(tree.root(), Group::Booleans(minor), |rule| {
+        check_with(tree.root(), &format!("msrv = \"1.{minor}\""), |rule| {
             rule == "clippy::collapsible_if"
         })
-        .expect("valid source")
         .len()
     };
     assert_eq!((count(87), count(88), count(u32::MAX)), (0, 1, 1));
@@ -842,17 +693,11 @@ fn kept_lifetimes() {
             "clippy::needless_lifetimes" | "clippy::elidable_lifetime_names" | "clippy::extra_unused_lifetimes"
         )
     };
-    let rows: Vec<_> = check(tree.root(), Group::Lifetimes, selected)
-        .expect("valid source")
+    let rows: Vec<_> = check(tree.root(), selected)
         .into_iter()
         .map(|hit| {
-            let line = source
-                .get(..hit.finding.range.start)
-                .unwrap_or_default()
-                .matches('\n')
-                .count()
-                + 1;
-            (hit.finding.rule, line)
+            let line = source.get(..hit.range.start).unwrap_or_default().matches('\n').count() + 1;
+            (hit.rule, line)
         })
         .collect();
     assert_eq!(rows, [("clippy::needless_lifetimes", 7)]);
@@ -866,17 +711,14 @@ fn borrowed_reference_patterns() {
     let source = "fn f(x: &Option<u8>, y: &(u8, u8), z: &S, w: &[u8]) {\n    match x { &Some(ref a) => {}, &None => {} }\n    let &(ref a, _) = y;\n    let &S { ref b, c: ref d, .. } = z;\n    let &[ref e, .., ref f] = w;\n    if let &Some(ref g) | &Some(ref g) = x {}\n    let &(ref h, i) = y;\n    let &ref j = x;\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let text = |range: std::ops::Range<usize>| source.get(range).unwrap_or_default();
-    let rows: Vec<_> = check(tree.root(), Group::Branches, |rule| {
-        rule == "clippy::needless_borrowed_reference"
-    })
-    .expect("valid source")
-    .into_iter()
-    .map(|hit| {
-        let (at, message) = (text(hit.finding.range.clone()), hit.finding.message.to_string());
-        let edits: Vec<_> = hit.finding.edits().into_iter().map(|(r, _, _)| text(r)).collect();
-        (at, message, edits.join("|"))
-    })
-    .collect();
+    let rows: Vec<_> = check(tree.root(), |rule| rule == "clippy::needless_borrowed_reference")
+        .into_iter()
+        .map(|hit| {
+            let (at, message) = (text(hit.range.clone()), hit.message.to_string());
+            let edits: Vec<_> = hit.edits.into_iter().map(|(r, _, _)| text(r)).collect();
+            (at, message, edits.join("|"))
+        })
+        .collect();
     let tuple = "dereferencing a tuple pattern where every element takes a reference";
     let row = |at, message: &str, edits: &str| (at, message.to_owned(), edits.to_owned());
     assert_eq!(
@@ -911,33 +753,27 @@ fn borrowed_reference_patterns() {
 fn code_span_lines() {
     let source = "//! - `[\n//!  \"a\",\n//! ]` text\n//! lazy\n//!\n//! - `unclosed\n//! lazy\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let lines: Vec<_> = check(tree.root(), Group::Docs(None), |rule| {
-        rule == "clippy::doc_lazy_continuation"
-    })
-    .expect("valid source")
-    .into_iter()
-    .map(|hit| {
-        source
-            .get(..hit.finding.range.start)
-            .unwrap_or_default()
-            .matches('\n')
-            .count()
-            + 1
-    })
-    .collect();
+    let lines: Vec<_> = check(tree.root(), |rule| rule == "clippy::doc_lazy_continuation")
+        .into_iter()
+        .map(|hit| source.get(..hit.range.start).unwrap_or_default().matches('\n').count() + 1)
+        .collect();
     assert_eq!(lines, [4, 7]);
 }
 
 // The rule, the line and the text of each finding of the selected rules.
-fn found(source: &str, group: Group<'_>, rules: &[&str]) -> Vec<(String, usize, String)> {
+fn found(source: &str, rules: &[&str]) -> Vec<(String, usize, String)> {
+    found_with(source, "", rules)
+}
+
+// The same with the text of a `clippy.toml`.
+fn found_with(source: &str, config: &str, rules: &[&str]) -> Vec<(String, usize, String)> {
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    check(tree.root(), group, |rule| rules.contains(&rule))
-        .expect("valid source")
+    check_with(tree.root(), config, |rule| rules.contains(&rule))
         .into_iter()
         .map(|hit| {
-            let range = hit.finding.range.clone();
+            let range = hit.range.clone();
             let line = source.get(..range.start).unwrap_or_default().matches('\n').count() + 1;
-            let rule = hit.finding.rule.trim_start_matches("clippy::").to_owned();
+            let rule = hit.rule.trim_start_matches("clippy::").to_owned();
             (rule, line, source.get(range).unwrap_or_default().to_owned())
         })
         .collect()
@@ -950,7 +786,7 @@ fn found(source: &str, group: Group<'_>, rules: &[&str]) -> Vec<(String, usize, 
 #[test]
 fn documentation_word_forms() {
     let source = "//!Coloring text.\n//!\n//!    use colored::Colorize;\n//!\n//! <div class=\"warning\">\n//! .info_warning::before {}\n//! </div>\n//!\n//! See [x](http://e.org/A_(b)#Case_resampling) and 1_+ and self._x.\n//! Based on [the page](\n//!   https://web.archive.org/web/1/https://example.com/a_b\n//! ).\n//!\n//! Control: foo_bar.\n";
-    let rows = found(source, Group::Docs(None), &["clippy::doc_markdown"]);
+    let rows = found(source, &["clippy::doc_markdown"]);
     assert_eq!(rows, [("doc_markdown".to_owned(), 14, "foo_bar".to_owned())]);
 }
 
@@ -962,7 +798,7 @@ fn documentation_word_forms() {
 fn documentation_lists() {
     let source = "/// Text before\n/// 2016. It should\n/// go on.\n///\n/// 1. item\n///\n///    <!-- a comment\n///         more -->\n///\n/// * The `#[x]` and\n/// lazy line.\npub fn f() {}\n/// - item\n/// lazy.\n#[doc(hidden)]\npub fn g() {}\n/// - item\n/// lazy.\n#[doc = concat!(\"x\")]\npub fn h() {}\n";
     let rules = ["clippy::doc_lazy_continuation", "clippy::doc_overindented_list_items"];
-    let rows = found(source, Group::Docs(None), &rules);
+    let rows = found(source, &rules);
     assert_eq!(rows, [("doc_lazy_continuation".to_owned(), 11, String::new())]);
 }
 
@@ -973,7 +809,7 @@ fn documentation_lists() {
 #[test]
 fn safety_sections() {
     let source = "pub unsafe fn a() {}\n/// Docs.\n///\n/// # SAFETY\n///\n/// Wait.\npub unsafe fn b() {}\n/// Docs.\npub unsafe trait C {}\n#[doc(hidden)]\npub mod m {\n    pub unsafe fn d() {}\n}\npub unsafe trait E: Sized {}\npub unsafe fn w<T>(x: T) where T: Copy {}\n";
-    let rows = found(source, Group::Docs(None), &["clippy::missing_safety_doc"]);
+    let rows = found(source, &["clippy::missing_safety_doc"]);
     let row = |line, text: &str| ("missing_safety_doc".to_owned(), line, text.to_owned());
     assert_eq!(
         rows,
@@ -993,11 +829,7 @@ fn safety_sections() {
 #[test]
 fn decimal_operands() {
     let source = "fn f(x: u32) {\n    let _ = x & 63;\n    let _ = x & 224;\n    let _ = 224 | x;\n    let _ = x ^ (100);\n    let _ = x & (12 as u32);\n    let mut y = x;\n    y &= 255;\n    y |= 1000;\n    let _ = x & 0xe0;\n    let _ = x & 9;\n}\n";
-    let rows = found(
-        source,
-        Group::Operators(u32::MAX),
-        &["clippy::decimal_bitwise_operands"],
-    );
+    let rows = found(source, &["clippy::decimal_bitwise_operands"]);
     let lines: Vec<_> = rows.iter().map(|(_, line, text)| (*line, text.as_str())).collect();
     assert_eq!(lines, [(3, "224"), (4, "224"), (5, "100"), (6, "12"), (9, "1000")]);
 }
@@ -1008,7 +840,7 @@ fn decimal_operands() {
 #[test]
 fn wildcard_alternatives() {
     let source = "fn f(x: S, k: Kind) {\n    match x {\n        S(a, _) => {}\n        S(_, 1) | _ => {}\n    }\n    match k {\n        Kind::A | _ => {}\n    }\n}\nstruct S(u8, u8);\n";
-    let rows = found(source, Group::Patterns(u32::MAX), &["clippy::wildcard_in_or_patterns"]);
+    let rows = found(source, &["clippy::wildcard_in_or_patterns"]);
     assert_eq!(
         rows,
         [("wildcard_in_or_patterns".to_owned(), 4, "S(_, 1) | _".to_owned())]
@@ -1020,11 +852,7 @@ fn wildcard_alternatives() {
 #[test]
 fn hard_breaks() {
     let source = "/// Ends here.  \n///\n/// Breaks here.  \n/// Next line.\n/// Last.  \npub fn f() {}\n";
-    let rows = found(
-        source,
-        Group::Docs(None),
-        &["clippy::doc_comment_double_space_linebreaks"],
-    );
+    let rows = found(source, &["clippy::doc_comment_double_space_linebreaks"]);
     assert_eq!(
         rows,
         [("doc_comment_double_space_linebreaks".to_owned(), 3, "  ".to_owned())]
@@ -1037,7 +865,7 @@ fn hard_breaks() {
 #[test]
 fn unmapped_lazy_lines() {
     let source = "/// - item\n/// lazy.\n#[doc = \"raw\"]\npub fn mixed() {}\n";
-    let rows = found(source, Group::Docs(None), &["clippy::doc_lazy_continuation"]);
+    let rows = found(source, &["clippy::doc_lazy_continuation"]);
     assert_eq!(rows, [("doc_lazy_continuation".to_owned(), 2, String::new())]);
 }
 
@@ -1050,22 +878,16 @@ fn unmapped_lazy_lines() {
 fn block_doc_comments() {
     let source = "/*!\n* item one\nlazy crate line.\n  - nested\n     overindented text.\n\n> A quote that\ngoes on lazily.\n*/\n/**\n * - item\n * lazy star line.\n */\npub fn stars() {}\n/**\n * Star text\n - item\n lazy without a star\n */\npub fn broken_column() {}\n/***\n * - plain\n * lazy\n */\npub fn plain() {}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let rows: Vec<_> = check(tree.root(), Group::Docs(None), |rule| {
+    let rows: Vec<_> = check(tree.root(), |rule| {
         matches!(
             rule,
             "clippy::doc_lazy_continuation" | "clippy::doc_overindented_list_items"
         )
     })
-    .expect("valid source")
     .into_iter()
     .map(|hit| {
-        let (message, range) = (hit.finding.message.to_string(), hit.finding.range.clone());
-        let edits: Vec<_> = hit
-            .finding
-            .edits()
-            .into_iter()
-            .map(|(at, _, text)| (at, text))
-            .collect();
+        let (message, range) = (hit.message.to_string(), hit.range.clone());
+        let edits: Vec<_> = hit.edits.into_iter().map(|(at, _, text)| (at, text)).collect();
         (message, range, edits)
     })
     .collect();
@@ -1106,26 +928,16 @@ fn uninlined_arguments() {
         "fn f(w: &mut W, a: u8, b: &str, s: S) {\n    let _ = write!(w, \"{} and DEBUG\", a, b);\n    println!(\"ZERO ZERO\", a);\n    println!(\"{} {}\", a, s.x);\n    println!(\"{a} {}\", b);\n    let _ = format!(\"{x}\", x = a);\n    assert!(a > 0, \"{}\", a);\n    unimplemented!(\"{}\", a);\n    assert_eq!(a, 1, \"{}\", a);\n}\nimpl S {\n    fn g(&self) -> String {\n        format!(\"{}\", self)\n    }\n}\n"
             .replace("DEBUG", &piece(":?}"))
             .replace("ZERO", &piece("0}"));
-    let fixed = |minor| {
+    let fixed = |config| {
         let tree = crate::parse(source.as_bytes(), Edition::E2021);
-        let group = Group::Format {
-            minor,
-            mixed: true,
-            macros: &[],
-        };
-        let hits = check(tree.root(), group, |r| r == "clippy::uninlined_format_args").expect("valid source");
+        let hits = check_with(tree.root(), config, |r| r == "clippy::uninlined_format_args");
         let (mut text, mut lines) = (source.clone(), Vec::new());
         for hit in hits.into_iter().rev() {
             lines.insert(
                 0,
-                source
-                    .get(..hit.finding.range.start)
-                    .unwrap_or_default()
-                    .matches('\n')
-                    .count()
-                    + 1,
+                source.get(..hit.range.start).unwrap_or_default().matches('\n').count() + 1,
             );
-            for (range, _, edit) in hit.finding.edits().into_iter().rev() {
+            for (range, _, edit) in hit.edits.into_iter().rev() {
                 text.replace_range(range, &edit);
             }
         }
@@ -1134,8 +946,8 @@ fn uninlined_arguments() {
     let expected =
         "fn f(w: &mut W, a: u8, b: &str, s: S) {\n    let _ = write!(w, \"{a} and BDEBUG\");\n    println!(\"{a} {a}\");\n    println!(\"{} {}\", a, s.x);\n    println!(\"{a} {b}\");\n    let _ = format!(\"{a}\");\n    assert!(a > 0, \"{}\", a);\n    unimplemented!(\"{}\", a);\n    assert_eq!(a, 1, \"{a}\");\n}\nimpl S {\n    fn g(&self) -> String {\n        format!(\"{self}\")\n    }\n}\n"
             .replace("BDEBUG", &piece("b:?}"));
-    assert_eq!(fixed(u32::MAX), (vec![2, 3, 5, 6, 9, 13], expected));
-    assert_eq!(fixed(57).0, Vec::<usize>::new());
+    assert_eq!(fixed(""), (vec![2, 3, 5, 6, 9, 13], expected));
+    assert_eq!(fixed("msrv = \"1.57\"").0, Vec::<usize>::new());
 }
 
 /// A `\u{..}` escape has braces that belong to no placeholder. The pinned driver reports each of these calls, and its
@@ -1150,22 +962,17 @@ fn escaped_format_strings() {
 }
 "#;
     let tree = crate::parse(source.as_bytes(), Edition::E2024);
-    let group = Group::Format {
-        minor: u32::MAX,
-        mixed: true,
-        macros: &[],
-    };
-    let found: Vec<_> = check(tree.root(), group, |_| true)
-        .expect("valid source")
+    let rules = [
+        "uninlined_format_args",
+        "useless_format",
+        "useless_borrows_in_formatting",
+    ];
+    let found: Vec<_> = check(tree.root(), |r| rules.contains(&r.trim_start_matches("clippy::")))
         .into_iter()
         .map(|hit| {
-            let (rule, mut text) = (hit.finding.rule, source.to_owned());
-            let line = source
-                .get(..hit.finding.range.start)
-                .expect("site")
-                .matches('\n')
-                .count();
-            for (range, _, edit) in hit.finding.edits().into_iter().rev() {
+            let (rule, mut text) = (hit.rule, source.to_owned());
+            let line = source.get(..hit.range.start).expect("site").matches('\n').count();
+            for (range, _, edit) in hit.edits.into_iter().rev() {
                 text.replace_range(range, &edit);
             }
             (rule, text.lines().nth(line).expect("line").trim().to_owned())
@@ -1205,25 +1012,19 @@ fn marked_format_macros() {
         "anyhow::ensure",
         "other::trace",
     ];
-    let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let group = Group::Format {
-        minor: u32::MAX,
-        mixed: true,
+    let case = Case {
         macros: &macros,
+        ..Case::new(source, Edition::E2021)
     };
-    let rows: Vec<_> = check(tree.root(), group, |r| r == "clippy::useless_borrows_in_formatting")
-        .expect("valid source")
-        .into_iter()
-        .map(|hit| {
-            let line = source
-                .get(..hit.finding.range.start)
-                .unwrap_or_default()
-                .matches('\n')
-                .count()
-                + 1;
-            (line, hit.finding.message.to_string())
-        })
-        .collect();
+    let mut rows = Vec::new();
+    with_checked(
+        &case,
+        |r| r == "clippy::useless_borrows_in_formatting",
+        |hit| {
+            let before = source.get(..hit.range.start).unwrap_or_default();
+            rows.push((before.matches('\n').count() + 1, hit.message.to_string()));
+        },
+    );
     let row = |line, name: &str| (line, format!("redundant reference in `{name}!` argument"));
     assert_eq!(
         rows,
@@ -1247,12 +1048,11 @@ fn marked_format_macros() {
 fn constructor_closures() {
     let source = "pub struct Wrap(u32);\npub struct Borrowing(&'static str);\npub enum Kind {\n    Num(u32),\n}\nfn f(x: Option<&'static str>, r: Result<u32, ()>, o: Option<u8>) {\n    let _ = x.map(|s| Some(s));\n    let _ = r.map(|v| Wrap(v));\n    let _ = r.map(|v| Kind::Num(v));\n    let _ = x.map(|s| Borrowing(s));\n    let _ = o.map_or_else(|| vec![], |v| vec![v]);\n    let _ = x.filter(|s| keep(s));\n}\nfn g<T>(x: Option<T>) -> Option<Option<T>> {\n    x.map(|v| Some(v))\n}\npub struct Generic<T>(T);\nfn h<S: Into<u32>>(r: Result<u32, ()>, x: Option<S>) {\n    let _ = r.map(|v| Wrap(v));\n    let _ = x.map(|v| Generic(v));\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let rows: Vec<_> = check(tree.root(), Group::Expressions, |r| r == "clippy::redundant_closure")
-        .expect("valid source")
+    let rows: Vec<_> = check(tree.root(), |r| r == "clippy::redundant_closure")
         .into_iter()
         .map(|hit| {
-            let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
-            let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+            let text = source.get(hit.range.clone()).unwrap_or_default().to_owned();
+            let edits: Vec<_> = hit.edits.into_iter().map(|(_, _, edit)| edit).collect();
             (text, edits.join(""))
         })
         .collect();
@@ -1279,21 +1079,14 @@ fn elided_lifetimes() {
     let source = "fn a<'a, 'b>(x: &'a str, y: &'b str) -> &'a str { x }\nfn b<'a>(read: &mut &'a str) -> &'a str { read }\nfn c<'a>(s: &'a mut Stream) -> &'a mut u8 { todo() }\nfn d<'a, T>(x: &'a T) -> &'a T { x }\nfn e<'a>(x: &'a Any<'_>) -> &'a [u8] { x.0 }\nfn f<'a>(x: &'a u8, y: u32) -> &'a u8 { x }\nfn g<'a>(s: &'a mut Plain) -> &'a mut u8 { &mut s.0 }\nstruct Stream<'s>(&'s u8);\nstruct Plain(u8);\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let selected = |rule: &str| matches!(rule, "clippy::needless_lifetimes" | "clippy::elidable_lifetime_names");
-    let rows: Vec<_> = check(tree.root(), Group::Lifetimes, selected)
-        .expect("valid source")
+    let rows: Vec<_> = check(tree.root(), selected)
         .into_iter()
         .map(|hit| {
-            let line = source
-                .get(..hit.finding.range.start)
-                .unwrap_or_default()
-                .matches('\n')
-                .count()
-                + 1;
+            let line = source.get(..hit.range.start).unwrap_or_default().matches('\n').count() + 1;
             // `edits` consumes the finding, so read the message first.
-            let message = hit.finding.message.to_string();
+            let message = hit.message.to_string();
             let mut edits: Vec<_> = hit
-                .finding
-                .edits()
+                .edits
                 .into_iter()
                 .map(|(r, _, _)| source.get(r).unwrap_or_default())
                 .collect();
@@ -1332,20 +1125,13 @@ fn impl_lifetimes() {
             "clippy::needless_lifetimes" | "clippy::elidable_lifetime_names" | "clippy::extra_unused_lifetimes"
         )
     };
-    let rows: Vec<_> = check(tree.root(), Group::Lifetimes, selected)
-        .expect("valid source")
+    let rows: Vec<_> = check(tree.root(), selected)
         .into_iter()
         .map(|hit| {
-            let line = source
-                .get(..hit.finding.range.start)
-                .unwrap_or_default()
-                .matches('\n')
-                .count()
-                + 1;
-            let rule = hit.finding.rule;
+            let line = source.get(..hit.range.start).unwrap_or_default().matches('\n').count() + 1;
+            let rule = hit.rule;
             let mut edits: Vec<_> = hit
-                .finding
-                .edits()
+                .edits
                 .into_iter()
                 .map(|(r, _, text)| format!("{}>{text}", source.get(r).unwrap_or_default()))
                 .collect();
@@ -1371,14 +1157,11 @@ fn impl_lifetimes() {
 fn bounded_parameter_edit() {
     let source = "impl<'a, 'b: 'a, 'c> D<'b> for &'c mut E<'a, 'b> {}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let edits: Vec<_> = check(tree.root(), Group::Lifetimes, |rule| {
-        rule == "clippy::needless_lifetimes"
-    })
-    .expect("valid source")
-    .into_iter()
-    .flat_map(|hit| hit.finding.edits())
-    .map(|(r, _, _)| source.get(r).unwrap_or_default())
-    .collect();
+    let edits: Vec<_> = check(tree.root(), |rule| rule == "clippy::needless_lifetimes")
+        .into_iter()
+        .flat_map(|hit| hit.edits)
+        .map(|(r, _, _)| source.get(r).unwrap_or_default())
+        .collect();
     assert_eq!(edits, [", 'c", "'c "]);
 }
 
@@ -1408,192 +1191,137 @@ fn bounded_parameter_edit() {
 #[test]
 fn accepted_forms() {
     let shadowed = "struct A;\nfn g(a: &A) {}\nfn f(a: &A, b: &A) {\n    let a = A;\n    g(&a);\n    g(&b);\n}\n";
-    assert_eq!(hits(Group::Spans, "clippy::needless_borrow", shadowed), ["&b"]);
+    assert_eq!(hits("clippy::needless_borrow", shadowed), ["&b"]);
     let named = "fn g<'a>(a: &'a mut A) {}\nfn h(a: &A) {}\nfn f(mut a: A) {\n    g(&mut a);\n    h(&mut a);\n}\n";
-    assert_eq!(hits(Group::Spans, "clippy::unnecessary_mut_passed", named), ["&mut a"]);
+    assert_eq!(hits("clippy::unnecessary_mut_passed", named), ["&mut a"]);
     let call = "fn f(x: Option<u8>, s: S) {\n    if x.is_some() {\n        x.unwrap();\n    }\n    if s.get().is_some() {\n        s.get().unwrap();\n    }\n}\n";
-    assert_eq!(hits(Group::Options, "clippy::unnecessary_unwrap", call), ["x.unwrap()"]);
-    let layout = Group::Layout {
-        frames: &[],
-        array: 512_000,
-        stack: 512_000,
-        by_value: 256,
-        variant: 200,
-    };
+    assert_eq!(hits("clippy::unnecessary_unwrap", call), ["x.unwrap()"]);
     let union = "mod union;\nuse union::f;\nunion U {\n    a: u8,\n}\n";
     assert_eq!(
-        hits(layout, "clippy::default_union_representation", union),
+        hits("clippy::default_union_representation", union),
         ["union U {\n    a: u8,\n}"]
     );
     // `Iterator::next` needs a stated iterator and an irrefutable pattern. `Q` can have an inherent `next`.
     let next = "fn f(mut it: impl Iterator<Item = u8>, mut d: D, mut q: Q) {\n    while let Some(x) = it.next() {\n        g(x);\n    }\n    while let Some(x) = d.next(0) {\n        g(x);\n    }\n    while let Some(x) = q.next() {\n        g(x);\n    }\n    while let Some(Ok(x)) = it.next() {\n        g(x);\n    }\n}\n";
     assert_eq!(
-        hits(Group::Loops, "clippy::while_let_on_iterator", next),
+        hits("clippy::while_let_on_iterator", next),
         ["while let Some(x) = it.next()"]
     );
     let marked = "#[must_use]\npub struct M;\nimpl M {\n    pub fn new() -> Self {\n        M\n    }\n}\npub fn r() -> SpannedResult<u8> {\n    Ok(1)\n}\npub fn n() -> u8 {\n    1\n}\n";
-    assert_eq!(hits(Group::Signatures, "clippy::must_use_candidate", marked), ["n"]);
+    assert_eq!(hits("clippy::must_use_candidate", marked), ["n"]);
     let push = "fn f(mut s: String) {\n    let mut v = Vec::new();\n    for _ in 0..3 {\n        v.push(1);\n    }\n    for _ in 0..3 {\n        s.push(' ');\n    }\n}\n";
-    assert_eq!(hits(Group::Loops, "clippy::same_item_push", push), ["v"]);
+    assert_eq!(hits("clippy::same_item_push", push), ["v"]);
     let map = "fn f(x: Option<A>) -> Option<&B> {\n    match x {\n        Some(v) => Some(&v.b),\n        None => None,\n    }\n}\nfn g(x: Option<u8>) -> Option<u8> {\n    match x {\n        Some(v) => Some(v + 1),\n        None => None,\n    }\n}\n";
-    assert_eq!(hits(Group::Patterns(u32::MAX), "clippy::manual_map", map).len(), 1);
+    assert_eq!(hits("clippy::manual_map", map).len(), 1);
     let slicing =
         "fn f(a: &[u8; 4], b: &[u8], c: &mut [u8]) {\n    g(&a[..]);\n    g(&b[..]);\n    g(&mut c[..]);\n}\n";
-    assert_eq!(hits(Group::Spans, "clippy::redundant_slicing", slicing), ["&b[..]"]);
+    assert_eq!(hits("clippy::redundant_slicing", slicing), ["&b[..]"]);
     let same = "fn f(t: u8, o: Option<u8>) -> u8 {\n    let a = if let Some(t) = o { t } else { t };\n    if o.is_some() { t } else { t }\n}\n";
-    assert_eq!(
-        hits(Group::Booleans(u32::MAX), "clippy::if_same_then_else", same),
-        ["{ t }"]
-    );
+    assert_eq!(hits("clippy::if_same_then_else", same), ["{ t }"]);
     let saturating = "fn f(mut n: u32, s: &mut S, a: &[u8], b: &[u8]) -> usize {\n    if n > 0 {\n        n -= 1;\n    }\n    if s.n > 0 {\n        s.n -= 1;\n    }\n    if a.len() > b.len() { a.len() - b.len() } else { 0 }\n}\n";
     assert_eq!(
-        hits(Group::Numbers, "clippy::implicit_saturating_sub", saturating),
+        hits("clippy::implicit_saturating_sub", saturating),
         ["if n > 0 {\n        n -= 1;\n    }"]
     );
     // The pinned `doc_suspicious_footnotes` reads a footnote with digits only.
     let footnote = "/// `[^1]` is code.\n/// See [^b] and [^2].\npub fn f() {}\n";
-    assert_eq!(
-        hits(Group::Docs(None), "clippy::doc_suspicious_footnotes", footnote),
-        ["[^2]"]
-    );
+    assert_eq!(hits("clippy::doc_suspicious_footnotes", footnote), ["[^2]"]);
     let identity = "fn f(x: Option<&(u8, u8)>, y: Option<u8>) {\n    let _ = match x {\n        Some((a, b)) => Some((a, b)),\n        None => None,\n    };\n    let _ = match y {\n        Some(t) => Some(t),\n        None => None,\n    };\n}\n";
     assert_eq!(
-        hits(Group::Patterns(u32::MAX), "clippy::needless_match", identity),
+        hits("clippy::needless_match", identity),
         ["match y {\n        Some(t) => Some(t),\n        None => None,\n    }"]
     );
     let recursion = "fn f(n: u8, s: &str) -> u8 {\n    if n == 0 {\n        let _ = format!(\"{s}\");\n        0\n    } else {\n        f(n - 1, s)\n    }\n}\nfn g(n: u8, s: &str) -> u8 {\n    if n == 0 { 0 } else { g(n - 1, s) }\n}\nfn h(t: &[u8]) -> [u8; 2] {\n    let mut h = [0; 2];\n    h[t[0] as usize] = 1;\n    h\n}\n";
-    assert_eq!(
-        hits(Group::Flow(&[]), "clippy::only_used_in_recursion", recursion),
-        ["s"]
-    );
+    assert_eq!(hits("clippy::only_used_in_recursion", recursion), ["s"]);
     let len = "pub struct D;\nimpl D {\n    /// Count.\n    #[inline]\n    pub fn len(&self) -> usize {\n        0\n    }\n}\n";
     assert_eq!(
-        hits(Group::Definitions(u32::MAX), "clippy::len_without_is_empty", len),
+        hits("clippy::len_without_is_empty", len),
         ["pub fn len(&self) -> usize"]
     );
     let order = "struct F<A, B>(A, B);\nimpl<A, B> F<B, A> {}\nimpl<A> F<W<A>, u8> {}\n";
-    assert_eq!(
-        hits(Group::Lifetimes, "clippy::mismatching_type_param_order", order),
-        ["B", "A"]
-    );
+    assert_eq!(hits("clippy::mismatching_type_param_order", order), ["B", "A"]);
     let reassign = "#[derive(Default)]\nstruct R {\n    a: u8,\n    v: [u8; 2],\n}\nfn f() {\n    let mut r = R::default();\n    r.a = 1;\n    let mut b = Box::<R>::default();\n    b.a = 2;\n    let mut e = E::default();\n    e.a = 3;\n    let mut i = R::default();\n    i.v[0] = 4;\n}\n";
-    assert_eq!(
-        hits(Group::Members, "clippy::field_reassign_with_default", reassign).len(),
-        1
-    );
+    assert_eq!(hits("clippy::field_reassign_with_default", reassign).len(), 1);
     let clones = "fn f(mut s: String, mut d: D, t: &String, e: &D) {\n    s = t.clone();\n    d = e.clone();\n}\n";
-    assert_eq!(
-        hits(Group::Borrows, "clippy::assigning_clones", clones),
-        ["s = t.clone()"]
-    );
+    assert_eq!(hits("clippy::assigning_clones", clones), ["s = t.clone()"]);
     let underscore = "fn f(x: u8, _x: u8) {}\nfn g(_y: u8, y: u8) {}\n";
-    assert_eq!(
-        hits(Group::Signatures, "clippy::duplicate_underscore_argument", underscore),
-        ["x"]
-    );
+    assert_eq!(hits("clippy::duplicate_underscore_argument", underscore), ["x"]);
     let strip = "fn f(mut line: &str, s: &str) -> usize {\n    if line.starts_with(\"!\") {\n        line = &line[1..];\n    }\n    if s.starts_with(\"!\") {\n        let t = &s[1..];\n        return t.len();\n    }\n    line.len()\n}\n";
-    assert_eq!(hits(Group::Standard, "clippy::manual_strip", strip), ["&s[1..]"]);
+    assert_eq!(hits("clippy::manual_strip", strip), ["&s[1..]"]);
     let stack = "fn f() -> Vec<u8> {\n    let mut s = Vec::new();\n    s.push(1);\n    while let Some(x) = s.pop() {\n        g(x);\n    }\n    let mut v = Vec::new();\n    v.push(1);\n    v\n}\n";
     assert_eq!(
-        hits(Group::Storage, "clippy::vec_init_then_push", stack),
+        hits("clippy::vec_init_then_push", stack),
         ["let mut v = Vec::new();\n    v.push(1);"]
     );
     let empty = "struct I;\nimpl I {\n    fn len(&self) -> usize {\n        0\n    }\n    fn f(&self) -> bool {\n        self.len() == 0\n    }\n}\nfn g<T: L>(l: T, b: &[u8]) -> bool {\n    l.len() == 0 || b.len() == 0\n}\n";
-    assert_eq!(
-        hits(Group::Booleans(u32::MAX), "clippy::len_zero", empty),
-        ["b.len() == 0"]
-    );
+    assert_eq!(hits("clippy::len_zero", empty), ["b.len() == 0"]);
     let derivable = "struct A {\n    x: u8,\n}\nimpl Default for A {\n    fn default() -> A {\n        A { x: 0 }\n    }\n}\nstruct B {\n    x: u8,\n}\nimpl Default for B {\n    #[inline]\n    fn default() -> B {\n        B { x: 0 }\n    }\n}\n";
-    assert_eq!(
-        hits(Group::Definitions(u32::MAX), "clippy::derivable_impls", derivable).len(),
-        1
-    );
+    assert_eq!(hits("clippy::derivable_impls", derivable).len(), 1);
     // A crate can declare its own trait `Ord` (typenum).
     let ord = "mod own {\n    pub trait Ord {\n        fn to_ordering();\n    }\n    #[derive(PartialEq, Eq, PartialOrd, Ord)]\n    struct G;\n    impl Ord for G {\n        fn to_ordering() {}\n    }\n}\n#[derive(PartialEq, Eq, PartialOrd)]\nstruct H;\nimpl Ord for H {\n    fn cmp(&self, o: &Self) -> Ordering {\n        Ordering::Equal\n    }\n}\n";
-    assert_eq!(hits(Group::Traits, "clippy::derive_ord_xor_partial_ord", ord).len(), 1);
+    assert_eq!(hits("clippy::derive_ord_xor_partial_ord", ord).len(), 1);
     let tail = "fn f() -> u8 {\n    let a = 1;\n    // Forward.\n    a\n}\nfn g() -> (u8, u8) {\n    let (a, b) = (1, 2);\n    (a, b)\n}\nfn h() -> u8 {\n    let c = 1;\n    c\n}\n";
-    assert_eq!(hits(Group::Statements, "clippy::let_and_return", tail), ["c"]);
+    assert_eq!(hits("clippy::let_and_return", tail), ["c"]);
     let dunder = "fn f() -> u8 {\n    let __a = 1;\n    let _b = 2;\n    let c = __a + _b;\n    c\n}\n";
-    assert_eq!(
-        hits(Group::Statements, "clippy::used_underscore_binding", dunder),
-        ["_b"]
-    );
+    assert_eq!(hits("clippy::used_underscore_binding", dunder), ["_b"]);
     let guard = "fn f(x: Option<u8>, b: bool) -> Option<u8> {\n    match x {\n        None => None,\n        Some(0) if b => None,\n        Some(v) => Some(v),\n    }\n}\n";
-    assert_eq!(
-        hits(Group::Booleans(u32::MAX), "clippy::if_same_then_else", guard),
-        Vec::<String>::new()
-    );
+    assert_eq!(hits("clippy::if_same_then_else", guard), Vec::<String>::new());
     let find = "fn f(v: &[u8]) -> Option<&u8> {\n    for x in v {\n        if *x == 1 {\n            return Some(x);\n        }\n    }\n    None\n}\nfn g(v: &[(u8, u8)]) -> Option<(&u8, &u8)> {\n    for (a, b) in v {\n        if *a == 1 {\n            return Some((a, b));\n        }\n    }\n    None\n}\nfn h(v: &[u8], c: bool) -> Option<&u8> {\n    if c {\n        for x in v {\n            if *x == 1 {\n                return Some(x);\n            }\n        }\n    }\n    None\n}\n";
-    assert_eq!(hits(Group::Loops, "clippy::manual_find", find).len(), 1);
+    assert_eq!(hits("clippy::manual_find", find).len(), 1);
     let legacy = "fn f() -> usize {\n    (core::isize::MAX) as usize\n}\n";
     assert_eq!(
-        hits(Group::Arithmetic(42), "clippy::legacy_numeric_constants", legacy),
+        hits_with("msrv = \"1.42\"", "clippy::legacy_numeric_constants", legacy),
         Vec::<String>::new()
     );
     assert_eq!(
-        hits(Group::Arithmetic(43), "clippy::legacy_numeric_constants", legacy),
+        hits_with("msrv = \"1.43\"", "clippy::legacy_numeric_constants", legacy),
         ["(core::isize::MAX)"]
     );
     // Corpus run 102: each form below gave a wrong warning, and each control keeps its finding.
     // A string guard can compare `Ident` or `String` through `PartialEq<str>`, so it needs the binding type (thiserror).
     let guards = "fn f(x: Option<u8>, i: Option<Ident>) {\n    match x {\n        Some(v) if v == 3 => {}\n        _ => {}\n    }\n    match i {\n        Some(v) if v == \"as\" => {}\n        _ => {}\n    }\n}\n";
-    assert_eq!(
-        hits(Group::Patterns(u32::MAX), "clippy::redundant_guards", guards),
-        ["v == 3"]
-    );
+    assert_eq!(hits("clippy::redundant_guards", guards), ["v == 3"]);
     // Only a stated `&str` parameter is a coercion site. The `&Rhs` of `partial_cmp` needs the deref (http).
     let deref = "fn take(x: &str) {}\nfn f(s: &&str, t: &&str) -> bool {\n    take(*s);\n    \"a\".partial_cmp(*t).is_some()\n}\n";
-    assert_eq!(hits(Group::Expressions, "clippy::explicit_auto_deref", deref), ["*s"]);
+    assert_eq!(hits("clippy::explicit_auto_deref", deref), ["*s"]);
     // A `Deref` target can supply `iter` (arrow), and `&mut T` needs `iter_mut` (sdd).
     let iters = "pub struct A(Vec<u8>);\nimpl std::ops::Deref for A {\n    type Target = [u8];\n    fn deref(&self) -> &[u8] {\n        &self.0\n    }\n}\nimpl<'a> IntoIterator for &'a A {\n    type Item = &'a u8;\n    type IntoIter = std::slice::Iter<'a, u8>;\n    fn into_iter(self) -> Self::IntoIter {\n        self.0.iter()\n    }\n}\npub struct B(Vec<u8>);\nimpl B {\n    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, u8> {\n        self.0.iter_mut()\n    }\n}\nimpl<'a> IntoIterator for &'a mut B {\n    type Item = &'a mut u8;\n    type IntoIter = std::slice::IterMut<'a, u8>;\n    fn into_iter(self) -> Self::IntoIter {\n        self.iter_mut()\n    }\n}\nimpl<'a> IntoIterator for &'a B {\n    type Item = &'a u8;\n    type IntoIter = std::slice::Iter<'a, u8>;\n    fn into_iter(self) -> Self::IntoIter {\n        self.0.iter()\n    }\n}\n";
-    let found = hits(Group::Iterators(u32::MAX), "clippy::into_iter_without_iter", iters);
+    let found = hits("clippy::into_iter_without_iter", iters);
     assert_eq!(found.len(), 1);
     assert!(found.iter().all(|h| h.starts_with("impl<'a> IntoIterator for &'a B {")));
     // A signed divisor also fails on `MIN / -1` (ndarray), and a call can change between the test and the division.
     let division = "fn f(a: u32, b: u32, c: isize, d: isize) {\n    if b != 0 {\n        let _ = a / b;\n    }\n    if d != 0 {\n        let _ = c / d;\n    }\n    if g() != 0 {\n        let _ = a / g();\n    }\n}\n";
-    assert_eq!(
-        hits(Group::Arithmetic(u32::MAX), "clippy::manual_checked_ops", division),
-        ["b != 0"]
-    );
+    assert_eq!(hits("clippy::manual_checked_ops", division), ["b != 0"]);
     // A rebuilt reference needs a coercion: a borrowed scrutinee (aws-smithy-types) or a `&mut` reborrow (sqlx).
     // The driver gives no `manual_map` for a field of `self` in the value (signal-hook-registry).
     let rebuilt = "struct S {\n    a: Option<Vec<u8>>,\n    b: Vec<u8>,\n}\nimpl S {\n    fn f(&self) -> Option<&[u8]> {\n        match &self.a {\n            Some(v) => Some(v),\n            None => None,\n        }\n    }\n    fn g(m: &mut Vec<Option<u8>>) -> Option<&mut Option<u8>> {\n        match m.get_mut(0) {\n            Some(v) => Some(v),\n            None => None,\n        }\n    }\n    fn h(&mut self, o: Option<usize>) -> Option<usize> {\n        match o {\n            Some(i) => Some(self.b.len() + i),\n            None => None,\n        }\n    }\n    fn k(o: Option<usize>) -> Option<usize> {\n        match o {\n            Some(i) => Some(i + 1),\n            None => None,\n        }\n    }\n}\n";
     assert_eq!(
-        hits(Group::Patterns(u32::MAX), "clippy::manual_map", rebuilt),
+        hits("clippy::manual_map", rebuilt),
         ["match o {\n            Some(i) => Some(i + 1),\n            None => None,\n        }"]
     );
-    assert_eq!(
-        hits(Group::Patterns(u32::MAX), "clippy::needless_match", rebuilt),
-        Vec::<String>::new()
-    );
+    assert_eq!(hits("clippy::needless_match", rebuilt), Vec::<String>::new());
     // Clippy checks the words of a table only when a later paragraph ends in the same comment (bindgen, probe tables).
     let table = "/// | Decl | foo_bar |\n/// |------|---------|\n///\npub fn a() {}\n/// | Decl | foo_baz |\n/// |------|---------|\n///\n/// After the table.\npub fn b() {}\n";
-    assert_eq!(hits(Group::Docs(None), "clippy::doc_markdown", table), ["foo_baz"]);
+    assert_eq!(hits("clippy::doc_markdown", table), ["foo_baz"]);
     // `needless_ifs` checks an expression statement with an empty block. A comment, an `else if` and an initializer
     // keep the branch (h2, opentelemetry_sdk).
     let ifs = "fn f(a: bool, b: bool) {\n    if a {}\n    if b {\n        // later\n    }\n    if a {\n        g();\n    } else if b {\n    }\n    let _ = if a {};\n}\n";
-    assert_eq!(
-        hits(Group::Booleans(u32::MAX), "clippy::needless_ifs", ifs),
-        ["if a {}"]
-    );
+    assert_eq!(hits("clippy::needless_ifs", ifs), ["if a {}"]);
     // `needless_question_mark` needs a `?` that closes the whole argument of `Some` (ttf-parser, object).
     let question = "fn f(a: Option<u8>, b: Option<u8>) -> Option<u8> {\n    Some(a? - b?)\n}\nfn g(a: Option<u8>) -> Option<u8> {\n    Some(a?)\n}\n";
-    assert_eq!(
-        hits(Group::Options, "clippy::needless_question_mark", question),
-        ["Some(a?)"]
-    );
+    assert_eq!(hits("clippy::needless_question_mark", question), ["Some(a?)"]);
     // `BuildHasher::hash_one` is stable since Rust 1.71 (dashmap declares 1.65).
     let hash = "fn f<S: BuildHasher>(s: &S, k: &u8) -> u64 {\n    let mut h = s.build_hasher();\n    k.hash(&mut h);\n    h.finish()\n}\n";
-    assert!(hits(Group::Iterators(70), "clippy::manual_hash_one", hash).is_empty());
+    assert!(hits_with("msrv = \"1.70\"", "clippy::manual_hash_one", hash).is_empty());
     assert_eq!(
-        hits(Group::Iterators(71), "clippy::manual_hash_one", hash),
+        hits_with("msrv = \"1.71\"", "clippy::manual_hash_one", hash),
         ["h.finish()"]
     );
     // `enum_variant_names` compares camel-case words. A one-word variant ends the check (ron), and a name that ends
     // without a lowercase letter is one word (termcolor). The finding starts after the attributes.
     let variants = "#[derive(Debug)]\nenum A {\n    Range,\n    RangeFrom,\n    RangeTo,\n}\nenum B {\n    InvalidName,\n    InvalidAnsi256,\n    InvalidRgb,\n}\n#[derive(Debug)]\nenum C {\n    DarkGreen,\n    DarkRed,\n    DarkBlue,\n}\nenum D {\n    ReadError,\n    WriteError,\n    SeekError,\n}\n";
     assert_eq!(
-        hits(Group::Definitions(u32::MAX), "clippy::enum_variant_names", variants),
+        hits("clippy::enum_variant_names", variants),
         [
             "enum C {\n    DarkGreen,\n    DarkRed,\n    DarkBlue,\n}",
             "enum D {\n    ReadError,\n    WriteError,\n    SeekError,\n}"
@@ -1602,144 +1330,113 @@ fn accepted_forms() {
     // `_0` is a path, not an integer literal (criterion), and a second use of the target keeps the assignment
     // (unicode-segmentation). The pinned rule needs the `AddAssign` trait and one use of the target.
     let assign = "fn f(_0: A, s: &str) {\n    let mut a = _0;\n    a = a + _0;\n    let mut i = 0;\n    i = i + s[i..].len();\n    let mut n = 0;\n    n = n + 1;\n}\n";
-    assert_eq!(
-        hits(Group::Operators(u32::MAX), "clippy::assign_op_pattern", assign),
-        ["n = n + 1"]
-    );
+    assert_eq!(hits("clippy::assign_op_pattern", assign), ["n = n + 1"]);
     // The collapsed pattern moves the binding, so an inner body that uses it keeps the nesting (slab).
     let nested = "fn f(v: Option<Option<u8>>, w: Option<&mut E>) {\n    if let Some(x) = v {\n        if let Some(t) = x {\n            g(t);\n        }\n    }\n    if let Some(e) = w {\n        if let E::A = e {\n            *e = E::B;\n        }\n    }\n}\n";
-    let found = hits(Group::Patterns(u32::MAX), "clippy::collapsible_match", nested);
+    let found = hits("clippy::collapsible_match", nested);
     assert_eq!(found.len(), 1);
     assert!(found.iter().all(|h| h.starts_with("if let Some(t) = x")));
     // An associated type such as `Self::Result` can be any type (iri-string). `Result` is `#[must_use]`.
     let must = "#[must_use]\npub fn g() -> Result<u8, ()> {\n    Ok(1)\n}\npub trait T: Sized {\n    type Result;\n    #[must_use]\n    fn f(self) -> Self::Result {\n        self.r()\n    }\n    fn r(self) -> Self::Result;\n}\n";
-    let found = hits(Group::Signatures, "clippy::double_must_use", must);
+    let found = hits("clippy::double_must_use", must);
     assert_eq!(found.len(), 1);
     assert!(found.iter().all(|h| h.starts_with("pub fn g()")));
     // `needless_return_with_question_mark` checks a statement that does not end the body. A `return` in a match arm
     // keeps the type of its value (plist).
     let early = "fn f(a: bool) -> Result<(), ()> {\n    if a {\n        return Err(())?;\n    }\n    Ok(())\n}\nfn g() -> Result<(), ()> {\n    return Err(())?;\n}\nfn h(a: Option<u8>) -> Result<u8, ()> {\n    let v = match a {\n        Some(v) => v,\n        None => return Err(())?,\n    };\n    Ok(v)\n}\n";
-    assert_eq!(
-        hits(Group::Options, "clippy::needless_return_with_question_mark", early),
-        ["return "]
-    );
+    assert_eq!(hits("clippy::needless_return_with_question_mark", early), ["return "]);
     // The pinned scan consumes each compared token, so a hidden `#` line right before `#[test]` takes its `#` (config).
     let doctest = "/// ```\n/// #\n/// #[test]\n/// fn t() {}\n/// ```\npub fn a() {}\n/// ```\n/// #[test]\n/// fn t() {}\n/// ```\npub fn b() {}\n";
-    assert_eq!(
-        hits(Group::Docs(None), "clippy::test_attr_in_doctest", doctest),
-        ["#[test]"]
-    );
+    assert_eq!(hits("clippy::test_attr_in_doctest", doctest), ["#[test]"]);
     // An attribute on a `let` stands before its pattern, and the pattern is no use of its own name (sdd).
     let underscore = "fn f() {\n    let _a = 1;\n    #[allow(unused)]\n    let _a = 2;\n    let b = _a;\n}\n";
-    assert_eq!(
-        hits(Group::Statements, "clippy::used_underscore_binding", underscore),
-        ["_a"]
-    );
+    assert_eq!(hits("clippy::used_underscore_binding", underscore), ["_a"]);
     // `manual_retain` needs a closure. For a map it needs a tuple parameter, not a reference to one (difflib).
     let retain = "fn f(mut v: Vec<u8>, mut m: HashMap<u8, u8>, p: fn(&u8) -> bool) {\n    v = v.into_iter().filter(|x| *x > 1).collect();\n    m = m.into_iter().filter(|&(k, _)| k > 1).collect();\n    v = v.into_iter().filter(p).collect();\n}\n";
     assert_eq!(
-        hits(Group::Collections, "clippy::manual_retain", retain),
+        hits("clippy::manual_retain", retain),
         ["v = v.into_iter().filter(|x| *x > 1).collect()"]
     );
     // `empty_enums` reports the enum without its documentation (config), and `exhaustive_structs` needs public fields
     // (tinystr: `pub(crate)`).
     let defs = "/// Never.\npub(crate) enum Never {}\npub struct A(pub(crate) u8);\npub struct B(pub u8);\n";
-    assert_eq!(
-        hits(Group::Definitions(u32::MAX), "clippy::empty_enums", defs),
-        ["pub(crate) enum Never {}"]
-    );
-    assert_eq!(
-        hits(Group::Definitions(u32::MAX), "clippy::exhaustive_structs", defs),
-        ["pub struct B(pub u8);"]
-    );
+    assert_eq!(hits("clippy::empty_enums", defs), ["pub(crate) enum Never {}"]);
+    assert_eq!(hits("clippy::exhaustive_structs", defs), ["pub struct B(pub u8);"]);
     // `branches_sharing_code` checks a whole `if` chain from its first `if`, and a shared statement must not change a
     // local of the condition (arrow).
     let shared = "fn f(a: u8, mut n: u8) {\n    if a > 1 {\n        g(1);\n    } else if a > 0 {\n        g(2);\n        h();\n    } else {\n        g(2);\n        k();\n    }\n    if n > 0 {\n        n += 1;\n        h();\n    } else {\n        n += 1;\n        k();\n    }\n    if a > 2 {\n        g(3);\n        h();\n    } else {\n        g(3);\n        k();\n    }\n}\n";
-    let found = hits(Group::Branches, "clippy::branches_sharing_code", shared);
+    let found = hits("clippy::branches_sharing_code", shared);
     assert_eq!(found.len(), 1);
     assert!(found.iter().all(|h| h.starts_with("if a > 2 {")));
     // `similar_names` reads digits as equal (schemars: `schema_obj1`, `schema_obj2`) and keeps `foo_x` and `foo_y` apart.
     let names = "fn f(schema_obj1: u8, schema_obj2: u8, item_a: u8, item_b: u8, input_size: u8) {\n    let input_side = 1;\n}\n";
-    assert_eq!(hits(Group::Bindings(3), "clippy::similar_names", names), ["input_side"]);
+    assert_eq!(
+        hits_with(
+            "single-char-binding-names-threshold = 3",
+            "clippy::similar_names",
+            names
+        ),
+        ["input_side"]
+    );
     // `swap_ptr_to_ref` needs a raw pointer under `&mut *` (aws-config: a `MutexGuard`).
     let swap = "unsafe fn f(p: *mut u8, q: *mut u8, g: MutexGuard<'_, u8>, mut v: u8) {\n    std::mem::swap(&mut *p, &mut *q);\n    std::mem::swap(&mut *g, &mut v);\n}\n";
     assert_eq!(
-        hits(Group::Platform, "clippy::swap_ptr_to_ref", swap),
+        hits("clippy::swap_ptr_to_ref", swap),
         ["std::mem::swap(&mut *p, &mut *q)"]
     );
     // `default_constructed_unit_structs` keeps the constructor of a `#[non_exhaustive]` struct (aws-config).
     let unit = "#[non_exhaustive]\n#[derive(Default)]\npub struct A;\n#[derive(Default)]\npub struct B;\nfn f() {\n    let _ = A::default();\n    let _ = B::default();\n}\n";
-    assert_eq!(
-        hits(
-            Group::Definitions(u32::MAX),
-            "clippy::default_constructed_unit_structs",
-            unit
-        )
-        .len(),
-        1
-    );
+    assert_eq!(hits("clippy::default_constructed_unit_structs", unit).len(), 1);
     // Docs from an included file that the host did not supply can hold the `# Safety` section (radium).
     let included = "#[doc = include_str!(\"../doc/a.md\")]\npub unsafe trait A {}\npub unsafe trait B {}\n";
-    assert_eq!(
-        hits(Group::Docs(None), "clippy::missing_safety_doc", included),
-        ["pub unsafe trait B"]
-    );
+    assert_eq!(hits("clippy::missing_safety_doc", included), ["pub unsafe trait B"]);
     // `collapsible_else_if` keeps an `else` block with a comment around the inner `if` (arrow-select).
     let elses = "fn f(a: bool, b: bool) -> u8 {\n    if a {\n        1\n    } else {\n        // why\n        if b { 2 } else { 3 }\n    }\n}\nfn g(a: bool, b: bool) -> u8 {\n    if a {\n        1\n    } else {\n        if b { 2 } else { 3 }\n    }\n}\n";
-    assert_eq!(
-        hits(Group::Booleans(u32::MAX), "clippy::collapsible_else_if", elses).len(),
-        1
-    );
+    assert_eq!(hits("clippy::collapsible_else_if", elses).len(), 1);
     // `neg_multiply` needs a primitive number (fraction: `BigInt`), and `manual_is_infinite` the constants of a float
     // type (sqlx-postgres: `Self::INFINITY`).
     let negative = "impl S {\n    fn f(a: i32, b: BigInt) {\n        let _ = a * -1;\n        let _ = b * -1;\n    }\n    fn g(&self, x: f64) -> bool {\n        let _ = x == f64::INFINITY || x == f64::NEG_INFINITY;\n        *self == Self::INFINITY || *self == Self::NEG_INFINITY\n    }\n}\n";
-    assert_eq!(hits(Group::Numbers, "clippy::neg_multiply", negative), ["a * -1"]);
+    assert_eq!(hits("clippy::neg_multiply", negative), ["a * -1"]);
     assert_eq!(
-        hits(Group::Numbers, "clippy::manual_is_infinite", negative),
+        hits("clippy::manual_is_infinite", negative),
         ["x == f64::INFINITY || x == f64::NEG_INFINITY"]
     );
     // `matches!` is stable since Rust 1.42 (unicode-normalization declares 1.36).
     let like = "fn f(c: char) -> bool {\n    match c {\n        'a' | 'b' => true,\n        _ => false,\n    }\n}\n";
-    assert!(hits(Group::Patterns(41), "clippy::match_like_matches_macro", like).is_empty());
+    assert!(hits_with("msrv = \"1.41\"", "clippy::match_like_matches_macro", like).is_empty());
     assert_eq!(
-        hits(Group::Patterns(42), "clippy::match_like_matches_macro", like).len(),
+        hits_with("msrv = \"1.42\"", "clippy::match_like_matches_macro", like).len(),
         1
     );
     // `index_refutable_slice` needs a slice or an array. A `Vec` has no slice pattern (bindgen).
     let refutable = "fn f(a: Option<&[u8]>, b: Option<Vec<u8>>) {\n    if let Some(x) = a {\n        g(x[0]);\n    }\n    if let Some(y) = b {\n        g(y[0]);\n    }\n}\n";
-    assert_eq!(hits(Group::Borrows, "clippy::index_refutable_slice", refutable), ["x"]);
+    assert_eq!(hits("clippy::index_refutable_slice", refutable), ["x"]);
     // `needless_range_loop` needs no other use of the local that holds the container (tokio-test: `self.name`). A
     // use of the index in a macro is a use outside an index, as the driver reads the expansion. A field such as `self.v`
     // can be the container (bit-vec).
     let range = "struct S {\n    v: Vec<u8>,\n}\nimpl S {\n    fn f(&self, w: &[u8]) {\n        for i in 0..self.v.len() {\n            g(self.v[i], self.n);\n        }\n        for i in 0..w.len() {\n            g(w[i]);\n            dbg!(i);\n        }\n        for i in 0..w.len() {\n            g(w[i]);\n        }\n    }\n}\n";
-    assert_eq!(
-        hits(Group::Loops, "clippy::needless_range_loop", range),
-        ["0..w.len()", "0..w.len()"]
-    );
+    assert_eq!(hits("clippy::needless_range_loop", range), ["0..w.len()", "0..w.len()"]);
     let field = "struct S {\n    v: Vec<u8>,\n}\nimpl S {\n    fn h(&self) {\n        for i in 0..self.v.len() {\n            g(self.v[i]);\n        }\n    }\n}\n";
-    assert_eq!(
-        hits(Group::Loops, "clippy::needless_range_loop", field),
-        ["0..self.v.len()"]
-    );
+    assert_eq!(hits("clippy::needless_range_loop", field), ["0..self.v.len()"]);
     // `bool_comparison` needs a `bool`. A local of another type can compare with `true` (schemars), and so can the
     // result of a method on a type without a known declaration.
     let truth = "fn f(a: bool, s: Schema, t: &str) {\n    let _ = a == true;\n    let _ = s == true;\n    let _ = s.is_empty() == true;\n    let _ = t.is_empty() == true;\n}\n";
     assert_eq!(
-        hits(Group::Booleans(u32::MAX), "clippy::bool_comparison", truth),
+        hits("clippy::bool_comparison", truth),
         ["a == true", "t.is_empty() == true"]
     );
     // `from_over_into` and `non_canonical_partial_ord_impl` read any self type, also a generic one (ahash, arrayvec).
     // `Some(self.cmp(other))` is the canonical body.
     let generic = "pub struct W<T>(Vec<T>);\nimpl<T> Into<Vec<T>> for W<T> {\n    fn into(self) -> Vec<T> {\n        self.0\n    }\n}\npub struct A<const N: usize>([u8; N]);\nimpl<const N: usize> Ord for A<N> {\n    fn cmp(&self, o: &Self) -> std::cmp::Ordering {\n        self.0.cmp(&o.0)\n    }\n}\nimpl<const N: usize> PartialOrd for A<N> {\n    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {\n        self.0.partial_cmp(&o.0)\n    }\n}\npub struct B;\nimpl Ord for B {\n    fn cmp(&self, _: &Self) -> std::cmp::Ordering {\n        std::cmp::Ordering::Equal\n    }\n}\nimpl PartialOrd for B {\n    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {\n        Some(self.cmp(other))\n    }\n}\n";
     assert_eq!(
-        hits(Group::Traits, "clippy::from_over_into", generic),
+        hits("clippy::from_over_into", generic),
         ["impl<T> Into<Vec<T>> for W<T>"]
     );
-    let found = hits(Group::Traits, "clippy::non_canonical_partial_ord_impl", generic);
+    let found = hits("clippy::non_canonical_partial_ord_impl", generic);
     assert_eq!(found.len(), 1);
     // A generic `Ord` that needs `T: Ord` does not hold under `T: PartialOrd` (allocator-api2, euclid).
     let bounded = "pub struct L<T>(T);\nimpl<T: Ord> Ord for L<T> {\n    fn cmp(&self, o: &Self) -> std::cmp::Ordering {\n        self.0.cmp(&o.0)\n    }\n}\nimpl<T: PartialOrd> PartialOrd for L<T> {\n    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {\n        self.0.partial_cmp(&o.0)\n    }\n}\n";
-    assert!(hits(Group::Traits, "clippy::non_canonical_partial_ord_impl", bounded).is_empty());
+    assert!(hits("clippy::non_canonical_partial_ord_impl", bounded).is_empty());
     assert!(
         found
             .iter()
@@ -1747,60 +1444,60 @@ fn accepted_forms() {
     );
     // `derivable_impls` takes an enum whose `default` gives a unit variant, from Rust 1.62 (`#[default]`).
     let default = "pub enum E<T> {\n    A,\n    B(T),\n}\nimpl<T> Default for E<T> {\n    fn default() -> Self {\n        Self::A\n    }\n}\npub enum F {\n    A(u8),\n}\nimpl Default for F {\n    fn default() -> Self {\n        F::A(0)\n    }\n}\n";
-    assert!(hits(Group::Definitions(61), "clippy::derivable_impls", default).is_empty());
+    assert!(hits_with("msrv = \"1.61\"", "clippy::derivable_impls", default).is_empty());
     assert_eq!(
-        hits(Group::Definitions(62), "clippy::derivable_impls", default),
+        hits_with("msrv = \"1.62\"", "clippy::derivable_impls", default),
         ["impl<T> Default for E<T> {\n    fn default() -> Self {\n        Self::A\n    }\n}"]
     );
     // `manual_non_exhaustive` takes a struct whose only closed field is `()` (http: `_priv: ()`) and an enum with one
     // hidden unit variant that the crate never builds (criterion). It reports the item without its attributes.
     let closed = "#[derive(Clone)]\npub struct P {\n    pub a: u8,\n    _priv: (),\n}\npub enum E {\n    A,\n    B,\n    #[doc(hidden)]\n    __Hidden,\n}\npub enum F {\n    A,\n    #[doc(hidden)]\n    __Hidden,\n}\npub fn f() -> F {\n    F::__Hidden\n}\n";
-    let found = hits(Group::Members, "clippy::manual_non_exhaustive", closed);
+    let found = hits("clippy::manual_non_exhaustive", closed);
     assert_eq!(found.len(), 2);
     assert!(found.iter().any(|h| h.starts_with("pub struct P {")));
     assert!(found.iter().any(|h| h.starts_with("pub enum E {")));
     // A bare name after `use E::*` builds the variant (tungstenite), and so does a derived `Deserialize`.
     let built = "pub enum C {\n    A,\n    #[doc(hidden)]\n    Tls,\n}\nuse self::C::*;\npub fn f() -> C {\n    Tls\n}\n#[derive(Deserialize)]\npub enum D {\n    A,\n    #[doc(hidden)]\n    #[serde(other)]\n    Unknown,\n}\n";
-    assert!(hits(Group::Members, "clippy::manual_non_exhaustive", built).is_empty());
+    assert!(hits("clippy::manual_non_exhaustive", built).is_empty());
     // `mem_replace_with_default` takes `std::mem::replace` by any path and the empty `vec![]` (proptest), but not an
     // unused call or a primitive destination.
     let replace = "fn f(mut v: Vec<u8>, mut n: u32) {\n    let _ = std::mem::replace(&mut v, vec![]);\n    let _ = core::mem::replace(&mut n, Default::default());\n    std::mem::replace(&mut v, Vec::new());\n}\n";
     assert_eq!(
-        hits(Group::Storage, "clippy::mem_replace_with_default", replace),
+        hits("clippy::mem_replace_with_default", replace),
         ["std::mem::replace(&mut v, vec![])"]
     );
     // A `&mut self` receiver is a destination, and `Z::zero()` is the default when `Default` returns it (num-bigint-dig).
     let zero = "pub struct Z;\nimpl Default for Z {\n    fn default() -> Z {\n        Zero::zero()\n    }\n}\nimpl Z {\n    pub fn f(&mut self) -> Z {\n        std::mem::replace(self, Z::zero())\n    }\n}\n";
     assert_eq!(
-        hits(Group::Storage, "clippy::mem_replace_with_default", zero),
+        hits("clippy::mem_replace_with_default", zero),
         ["std::mem::replace(self, Z::zero())"]
     );
     // `mut_from_ref` reads a `&mut` result whose lifetime comes only from shared inputs such as `&self`, in an `unsafe`
     // function or one with an `unsafe` block (bumpalo). A safe body, `&mut self` and a `&'a mut` input keep it.
     let refs = "pub struct B;\nimpl B {\n    pub fn alloc<T>(&self, v: T) -> &mut T {\n        unsafe { g(v) }\n    }\n    pub fn safe(&self) -> &mut u8 {\n        h()\n    }\n    pub fn own(&mut self) -> &mut u8 {\n        unsafe { h() }\n    }\n}\npub fn two<'a>(a: &'a u8, b: &'a mut u8) -> &'a mut u8 {\n    unsafe { h() }\n}\n";
-    assert_eq!(hits(Group::Platform, "clippy::mut_from_ref", refs), ["&mut T"]);
+    assert_eq!(hits("clippy::mut_from_ref", refs), ["&mut T"]);
     // The arguments of `Fn(..)` sugar have their own lifetimes (hashbrown), and a trait impl takes its signature from the
     // trait (pyo3).
     let sugar = "pub struct C;\nimpl C {\n    pub fn g(&self) -> Box<dyn FnMut(&mut Self)> {\n        unsafe { h() }\n    }\n}\nimpl T for C {\n    unsafe fn m(&self) -> &mut u8 {\n        unsafe { h() }\n    }\n}\n";
-    assert!(hits(Group::Platform, "clippy::mut_from_ref", sugar).is_empty());
+    assert!(hits("clippy::mut_from_ref", sugar).is_empty());
     // `missing_safety_doc` reads the methods of an exported trait, also one without a body, which it reports whole
     // (git2, rawpointer). A private trait keeps its methods.
     let methods = "pub trait T {\n    unsafe fn a(&self) -> u8;\n    unsafe fn b(&self) {}\n    /// # Safety\n    ///\n    /// Holds.\n    unsafe fn c(&self);\n}\ntrait P {\n    unsafe fn d(&self);\n}\n";
     assert_eq!(
-        hits(Group::Docs(None), "clippy::missing_safety_doc", methods),
+        hits("clippy::missing_safety_doc", methods),
         ["unsafe fn a(&self) -> u8;", "unsafe fn b(&self)"]
     );
     // A trait method gives the pinned rule no body to search for a panic, and an `async fn` without a body returns a
     // future (cipher, signature).
     let headers = "pub trait T {\n    fn a(&self) {\n        assert!(true);\n    }\n    async fn b(&self) -> Result<u8, ()>;\n    fn c(&self) -> Result<u8, ()>;\n}\n";
-    assert!(hits(Group::Docs(None), "clippy::missing_panics_doc", headers).is_empty());
+    assert!(hits("clippy::missing_panics_doc", headers).is_empty());
     assert_eq!(
-        hits(Group::Docs(None), "clippy::missing_errors_doc", headers),
+        hits("clippy::missing_errors_doc", headers),
         ["fn c(&self) -> Result<u8, ()>;"]
     );
     // `new_without_default` reads a generic type by its name without arguments (futures-intrusive, git2).
     let fresh = "pub struct G<T>(Vec<T>);\nimpl<T> G<T> {\n    pub fn new() -> Self {\n        G(Vec::new())\n    }\n}\npub struct H<T>(Vec<T>);\nimpl<T> H<T> {\n    pub fn new() -> Self {\n        H(Vec::new())\n    }\n}\nimpl<T> Default for H<T> {\n    fn default() -> Self {\n        Self::new()\n    }\n}\n";
-    let found = hits(Group::Definitions(u32::MAX), "clippy::new_without_default", fresh);
+    let found = hits("clippy::new_without_default", fresh);
     assert_eq!(found.len(), 1);
     assert!(
         found
@@ -1811,19 +1508,19 @@ fn accepted_forms() {
     // (criterion, zune-jpeg). A signed dividend needs an unstable feature.
     let ceil = "fn f(x: u64, y: u64, w: u16, s: i64) {\n    let _ = (x + y - 1) / y;\n    let _ = (x + (y - 1)) / y;\n    let _ = (w as usize + 7) / 8;\n    let _ = (s + 7) / 8;\n}\n";
     assert_eq!(
-        hits(Group::Operators(u32::MAX), "clippy::manual_div_ceil", ceil),
+        hits("clippy::manual_div_ceil", ceil),
         ["(x + y - 1) / y", "(x + (y - 1)) / y", "(w as usize + 7) / 8"]
     );
     // `manual_find` stops at a range in the condition, which rustc writes as a desugaring (probe manualfind, combine).
     let find = "fn f(v: &[usize], h: &[u8]) -> Option<usize> {\n    for i in v.iter().copied() {\n        if h[i + 1..].is_empty() {\n            return Some(i);\n        }\n    }\n    None\n}\nfn g(v: &[usize]) -> Option<usize> {\n    for i in v.iter().copied() {\n        if i > 2 {\n            return Some(i);\n        }\n    }\n    None\n}\n";
-    let found = hits(Group::Loops, "clippy::manual_find", find);
+    let found = hits("clippy::manual_find", find);
     assert_eq!(found.len(), 1);
     assert!(found.iter().all(|h| h.contains("if i > 2")));
     // `legacy_numeric_constants` reads `MANTISSA_DIGITS`, each name of `use core::f64::{..}` and its later uses, and the
     // arguments of a standard macro (oorandom, num-rational, aho-corasick).
     let legacy = "fn f(n: usize) -> u32 {\n    use core::f64::{MANTISSA_DIGITS, RADIX};\n    assert_eq!(RADIX, 2);\n    assert!(n <= core::u16::MAX as usize);\n    MANTISSA_DIGITS\n}\n";
     assert_eq!(
-        hits(Group::Arithmetic(43), "clippy::legacy_numeric_constants", legacy),
+        hits_with("msrv = \"1.43\"", "clippy::legacy_numeric_constants", legacy),
         ["MANTISSA_DIGITS", "RADIX", "RADIX", "core::u16::MAX", "MANTISSA_DIGITS"]
     );
 }
@@ -1833,7 +1530,7 @@ fn accepted_forms() {
 #[test]
 fn stated_casts() {
     let cast = "fn f(n: u64) -> u64 {\n    n as u64\n}\nfn g() -> u64 {\n    let a: u64 = ext();\n    a as u64\n}\nfn h(n: u32) -> u64 {\n    n as u64\n}\n";
-    assert_eq!(hits(Group::Numbers, "clippy::unnecessary_cast", cast), ["n as u64"]);
+    assert_eq!(hits("clippy::unnecessary_cast", cast), ["n as u64"]);
 }
 
 /// The pinned `wrong_self_convention` checks the receiver that a name prefix suggests: on each method of a trait
@@ -1846,12 +1543,11 @@ fn stated_casts() {
 fn self_conventions() {
     let source = "pub trait T {\n    fn as_u(self) -> usize;\n    fn is_x(&self) -> bool;\n}\n/// A trait: with a `Copy` supertrait.\npub trait K: Copy {\n    fn as_k(self) -> u8;\n}\n#[derive(Clone, Copy)]\npub struct C;\nimpl C {\n    fn as_c(self) -> u8 {\n        0\n    }\n    fn to_n(&self) -> u8 {\n        0\n    }\n    fn from_n(&self) -> u8 {\n        0\n    }\n    pub fn into_n(&self) -> u8 {\n        0\n    }\n}\nimpl From<u8> for C {\n    fn from(_: u8) -> Self {\n        C\n    }\n}\n#[derive(Clone, Copy)]\npub struct U<S>(pub S);\nimpl<S> U<S> {\n    fn to_s(&self) -> u8 {\n        0\n    }\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let found: Vec<_> = check(tree.root(), Group::Members, |r| r == "clippy::wrong_self_convention")
-        .expect("valid source")
+    let found: Vec<_> = check(tree.root(), |r| r == "clippy::wrong_self_convention")
         .into_iter()
         .map(|hit| {
-            let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
-            (text, hit.finding.message.to_string())
+            let text = source.get(hit.range.clone()).unwrap_or_default().to_owned();
+            (text, hit.message)
         })
         .collect();
     assert_eq!(
@@ -1883,13 +1579,10 @@ fn self_conventions() {
 fn transmute_annotations() {
     let source = "use core::mem::transmute as t;\nuse std::mem;\nfn a(x: u32) -> f32 {\n    let y = t(x);\n    y\n}\nfn b(x: u32) -> f32 {\n    unsafe { mem::transmute(x) }\n}\nfn c(x: u32) -> f32 {\n    let y: f32 = unsafe { t(x) };\n    y\n}\nfn d(x: u32) -> f32 {\n    let y = std::mem::transmute::<u32, f32>(x);\n    let z = std::mem::transmute::<_, f32>(x);\n    y + z\n}\nfn e(x: u32) -> f32 {\n    #[cfg(unix)]\n    let y = t(x);\n    y\n}\nfn g(x: u32) -> f32 {\n    #[allow(clippy::useless_transmute)]\n    unsafe {\n        mem::transmute(x)\n    }\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let found: Vec<_> = check(tree.root(), Group::Platform, |r| {
-        r == "clippy::missing_transmute_annotations"
-    })
-    .expect("valid source")
-    .into_iter()
-    .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
-    .collect();
+    let found: Vec<_> = check(tree.root(), |r| r == "clippy::missing_transmute_annotations")
+        .into_iter()
+        .map(|hit| source.get(hit.range).unwrap_or_default().to_owned())
+        .collect();
     assert_eq!(found, ["t", "transmute::<_, f32>"]);
 }
 
@@ -1905,18 +1598,12 @@ fn formatting_borrows() {
             .replace("DEBUG", &["{", ":?}"].concat())
             .replace("POINTER", &["{", ":p}"].concat());
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let group = Group::Format {
-        minor: u32::MAX,
-        mixed: true,
-        macros: &[],
-    };
-    let found: Vec<_> = check(tree.root(), group, |r| r == "clippy::useless_borrows_in_formatting")
-        .expect("valid source")
+    let found: Vec<_> = check(tree.root(), |r| r == "clippy::useless_borrows_in_formatting")
         .into_iter()
         .map(|hit| {
-            let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
-            let message = hit.finding.message.to_string();
-            let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+            let text = source.get(hit.range.clone()).unwrap_or_default().to_owned();
+            let message = hit.message.to_string();
+            let edits: Vec<_> = hit.edits.into_iter().map(|(_, _, edit)| edit).collect();
             (text, message, edits.join(""))
         })
         .collect();
@@ -1948,12 +1635,11 @@ fn formatting_borrows() {
 fn transmutes_to_the_same_type() {
     let source = "//! Probe: useless_transmute from the types of the crate (run 149).\n#![allow(dead_code, clippy::missing_safety_doc)]\npub mod ctypes {\n    pub type c_uint = u32;\n}\npub type Word = ctypes::c_uint;\npub struct S {\n    bits: u64,\n}\nimpl S {\n    fn get(&self) -> u64 {\n        self.bits\n    }\n    pub fn p00(&self) -> crate::ctypes::c_uint {\n        unsafe { ::core::mem::transmute(self.get() as u32) }\n    }\n    pub fn p01(&mut self, val: Word) {\n        unsafe {\n            let val: u32 = ::core::mem::transmute(val);\n            self.bits = val as u64;\n        }\n    }\n    pub fn p02(&self) -> i32 {\n        unsafe { core::mem::transmute(self.get() as u32) }\n    }\n    pub fn p03(&self, x: &u32) -> &u32 {\n        unsafe { std::mem::transmute(x) }\n    }\n    pub fn p04(&self, x: [u8; 4]) -> [u8; 4] {\n        unsafe { std::mem::transmute::<[u8; 4], [u8; 4]>(x) }\n    }\n    pub fn p05(&self, x: u32) -> u32 {\n        let y: u32 = unsafe { core::mem::transmute(x) };\n        y\n    }\n    pub fn p06(&self, x: f32) -> u32 {\n        let y = unsafe { core::mem::transmute::<f32, u32>(x) };\n        y\n    }\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let hits: Vec<(String, String)> = check(tree.root(), Group::Platform, |r| r == "clippy::useless_transmute")
-        .expect("valid source")
+    let hits: Vec<(String, String)> = check(tree.root(), |r| r == "clippy::useless_transmute")
         .into_iter()
         .map(|hit| {
-            let message = hit.finding.message.to_string();
-            (source.get(hit.finding.range).unwrap_or_default().to_owned(), message)
+            let message = hit.message.to_string();
+            (source.get(hit.range).unwrap_or_default().to_owned(), message)
         })
         .collect();
     let hit = |at: &str, ty: &str| (at.to_owned(), format!("transmute from a type (`{ty}`) to itself"));
@@ -1978,10 +1664,9 @@ fn transmutes_to_the_same_type() {
 fn manual_maps_in_if_let() {
     let source = "//! Probe: manual_map in `if let` and `match` forms (run 149).\n#![allow(dead_code, clippy::missing_safety_doc)]\npub struct Raw;\nimpl Raw {\n    pub fn try_lock(&self) -> Option<u8> {\n        Some(1)\n    }\n}\npub struct M {\n    raw: Raw,\n}\npub struct G(u8);\nimpl M {\n    unsafe fn make(&self, g: u8) -> G {\n        G(g)\n    }\n    pub fn p00(&self) -> Option<G> {\n        if let Some(guard) = self.raw.try_lock() {\n            // SAFETY: The lock is held, as required.\n            Some(unsafe { self.make(guard) })\n        } else {\n            None\n        }\n    }\n    pub fn p01(&self) -> Option<u16> {\n        if let Some(x) = self.raw.try_lock() { Some(u16::from(x)) } else { None }\n    }\n}\nfn size(x: u8) -> Option<u8> {\n    if x > 0 { Some(x) } else { None }\n}\npub fn p02() -> Option<u8> {\n    if let Some(s) = size(1) {\n        Some(s)\n    } else if let Some(s) = size(2) {\n        Some(s)\n    } else {\n        None\n    }\n}\npub fn p03(v: &str) -> Option<(u8, usize)> {\n    match size(v.len() as u8) {\n        Some(d) => Some((1, usize::from(d))),\n        None => None,\n    }\n}\npub fn p04(x: Option<String>) -> Option<usize> {\n    if let Some(s) = x { Some(s.len()) } else { None }\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let hits: Vec<Vec<String>> = check(tree.root(), Group::Patterns(u32::MAX), |r| r == "clippy::manual_map")
-        .expect("valid source")
+    let hits: Vec<Vec<String>> = check(tree.root(), |r| r == "clippy::manual_map")
         .into_iter()
-        .map(|hit| hit.finding.edits().into_iter().map(|(_, _, to)| to).collect())
+        .map(|hit| hit.edits.into_iter().map(|(_, _, to)| to).collect())
         .collect();
     assert_eq!(
         hits,
@@ -1995,10 +1680,9 @@ fn manual_maps_in_if_let() {
     );
     let source = "//! Probe: two `if let` forms where the driver gives no manual_map (run 151).\n#![allow(dead_code, clippy::missing_safety_doc)]\nuse std::path::Path;\npub trait VarInt: Sized {\n    fn decode_var(src: &[u8]) -> Option<(Self, usize)>;\n}\nfn zigzag_decode(from: u64) -> i64 {\n    from as i64\n}\nimpl VarInt for u64 {\n    fn decode_var(src: &[u8]) -> Option<(Self, usize)> {\n        Some((u64::from(src[0]), 1))\n    }\n}\nimpl VarInt for i64 {\n    fn decode_var(src: &[u8]) -> Option<(Self, usize)> {\n        if let Some((result, size)) = u64::decode_var(src) {\n            Some((zigzag_decode(result), size))\n        } else {\n            None\n        }\n    }\n}\nfn pair(src: &[u8]) -> Option<(u64, usize)> {\n    Some((u64::from(src[0]), 1))\n}\npub fn p01(src: &[u8]) -> Option<(i64, usize)> {\n    if let Some((result, size)) = pair(src) {\n        Some((zigzag_decode(result), size))\n    } else {\n        None\n    }\n}\npub fn p02(src: &[u8]) -> Option<i64> {\n    if let Some(result) = src.first() {\n        Some(i64::from(*result))\n    } else {\n        None\n    }\n}\nunsafe fn opt_bytes<'a, T>(_anchor: &'a T, c: *const u8) -> Option<&'a [u8]> {\n    if c.is_null() { None } else { Some(&[]) }\n}\nfn bytes2path(b: &[u8]) -> &Path {\n    Path::new(std::str::from_utf8(b).unwrap_or(\"\"))\n}\npub struct H {\n    raw: *const u8,\n}\nimpl H {\n    pub fn p03(&self) -> Option<&Path> {\n        unsafe {\n            if let Some(bytes) = opt_bytes(self, self.raw) {\n                Some(bytes2path(bytes))\n            } else {\n                None\n            }\n        }\n    }\n    pub fn p04(&self) -> Option<&Path> {\n        if let Some(bytes) = unsafe { opt_bytes(self, self.raw) } {\n            Some(bytes2path(bytes))\n        } else {\n            None\n        }\n    }\n    pub fn p05(&self) -> Option<usize> {\n        unsafe {\n            if let Some(bytes) = opt_bytes(self, self.raw) {\n                Some(bytes.len())\n            } else {\n                None\n            }\n        }\n    }\n}\n";
     let tree = crate::parse(source.as_bytes(), Edition::E2021);
-    let hits: Vec<Vec<String>> = check(tree.root(), Group::Patterns(u32::MAX), |r| r == "clippy::manual_map")
-        .expect("valid source")
+    let hits: Vec<Vec<String>> = check(tree.root(), |r| r == "clippy::manual_map")
         .into_iter()
-        .map(|hit| hit.finding.edits().into_iter().map(|(_, _, to)| to).collect())
+        .map(|hit| hit.edits.into_iter().map(|(_, _, to)| to).collect())
         .collect();
     assert_eq!(
         hits,

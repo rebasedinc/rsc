@@ -5,12 +5,15 @@ use rsc_analysis::{Ty, Types};
 /// The rule that decides whether an edit writes `return`.
 pub(super) const RETURN: &str = "clippy::implicit_return";
 
-pub(super) fn run(root: Node<'_>, exports: Exports<'_>, returns: bool, out: &mut Output) {
-    let types = exports.krate.types;
+pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+
+fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
+    let root = cx.root;
+    let types = cx.krate.types;
     for i in nodes(root, N::Item) {
         if !word(i, "impl") {
-            derives(i, exports, types, out);
-        } else if let Some(own) = types.implementor(exports.file, i.range().start)
+            derives(i, cx, types, out);
+        } else if let Some(own) = types.implementor(cx.file, i.range().start)
             && let Some(definition) = types.declaration(&own)
         {
             let pair = Pair {
@@ -20,9 +23,9 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, returns: bool, out: &mut
                 types,
             };
             if !word(i, "for") {
-                pair.to_string(exports, out);
+                pair.to_string(cx, out);
             } else if !automatic(i) {
-                pair.explicit(exports, returns, out);
+                pair.explicit(cx, out);
             }
         }
     }
@@ -171,8 +174,8 @@ fn holds(need: Node<'_>, have: Node<'_>) -> bool {
 
 // The pinned `derive_ord_xor_partial_ord` and `derived_hash_with_manual_eq` for a derived trait and an implementation of
 // its counterpart.
-fn derives(item: Node<'_>, exports: Exports<'_>, types: &Types<'_>, out: &mut Output) {
-    let ty = Ty::Local(exports.file, item.range().start, Vec::new());
+fn derives(item: Node<'_>, cx: &Cx<'_>, types: &Types<'_>, out: &mut Output) {
+    let ty = Ty::Local(cx.file, item.range().start, Vec::new());
     let rules = [
         (
             "cmp::Ord",
@@ -189,12 +192,9 @@ fn derives(item: Node<'_>, exports: Exports<'_>, types: &Types<'_>, out: &mut Ou
     ];
     for (own, other, rule, message) in rules {
         let Some(range) = types.derived(&ty, own) else { continue };
-        for (file, i) in types.implementations(&ty, other) {
+        for (_, i) in types.implementations(&ty, other) {
             if !automatic(i) && itself(i) && alike(i, item) {
-                let hit = out.add(rule, message, range.clone());
-                if file == exports.file {
-                    hit.also(signature(i));
-                }
+                out.add(rule, message, range.clone());
             }
         }
     }
@@ -231,16 +231,14 @@ impl Pair<'_, '_> {
     }
 
     // The rules for an implementation of a trait that the crate writes.
-    fn explicit(&self, exports: Exports<'_>, returns: bool, out: &mut Output) {
+    fn explicit(&self, cx: &Cx<'_>, out: &mut Output) {
         let i = self.i;
-        let of = |path| self.types.of_trait(exports.file, i, path);
+        let of = |path| self.types.of_trait(cx.file, i, path);
         // A comparison has at most five methods.
         let few = (1..=5).contains(&items(i).count());
         if of("cmp::Ord") {
             let (file, item) = self.definition;
-            if let Some(range) = self.types.derived(&self.own, "cmp::PartialOrd")
-                && alike(i, item)
-            {
+            if self.types.derived(&self.own, "cmp::PartialOrd").is_some() && alike(i, item) {
                 let hit = out.add(
                     "clippy::derive_ord_xor_partial_ord",
                     "you are implementing `Ord` explicitly but have derived `PartialOrd`",
@@ -248,21 +246,18 @@ impl Pair<'_, '_> {
                 );
                 // The rule is also silent when it is off at the type.
                 hit.definition = Some((file, declared(item).start));
-                if file == exports.file {
-                    hit.also(range);
-                }
             }
         } else if few && of("cmp::PartialOrd") {
             if itself(i) && self.has("cmp::Ord") {
-                self.partial_cmp(exports, out);
+                self.partial_cmp(cx, out);
             }
         } else if few && of("clone::Clone") && self.has("marker::Copy") {
-            clone(i, exports, returns, out);
+            clone(i, cx, out);
         }
     }
 
     /// The pinned `non_canonical_partial_ord_impl`: a `partial_cmp` that does not only give the result of `Ord::cmp`.
-    fn partial_cmp(&self, exports: Exports<'_>, out: &mut Output) {
+    fn partial_cmp(&self, cx: &Cx<'_>, out: &mut Output) {
         let method = items(self.i).find(|m| function(*m) && name(*m) == Some("partial_cmp"));
         let Some((method, body)) = method.and_then(|m| Some((m, child(m, N::Block)?))) else {
             return;
@@ -290,7 +285,7 @@ impl Pair<'_, '_> {
         );
         let (Some(pattern), Some(library)) = (
             params(method).nth(1).and_then(|p| child(p, N::Pattern)),
-            exports.krate.facts.library(),
+            cx.krate.facts.library(),
         ) else {
             return;
         };
@@ -350,7 +345,7 @@ impl Pair<'_, '_> {
 
     /// The pinned `inherent_to_string` and `inherent_to_string_shadow_display`: a method `to_string` that takes only
     /// `self` and gives a `String`.
-    fn to_string(&self, exports: Exports<'_>, out: &mut Output) {
+    fn to_string(&self, cx: &Cx<'_>, out: &mut Output) {
         let i = self.i;
         for m in items(i).filter(|m| function(*m) && name(*m) == Some("to_string")) {
             let mut all = params(m);
@@ -360,9 +355,7 @@ impl Pair<'_, '_> {
                 || word(m, "unsafe")
                 || word(m, "extern")
                 || !Parameters::of(m).all.is_empty()
-                || exports
-                    .typed(m)
-                    .is_none_or(|t| t.result() != Ty::Std("String", Vec::new()))
+                || cx.typed(m).is_none_or(|t| t.result() != Ty::Std("String", Vec::new()))
             {
                 continue;
             }
@@ -401,13 +394,13 @@ fn simple(pattern: Node<'_>) -> Option<&str> {
 }
 
 /// The pinned `non_canonical_clone_impl`: a `clone` that is not `*self`, and any `clone_from`, for a type with `Copy`.
-fn clone(i: Node<'_>, exports: Exports<'_>, returns: bool, out: &mut Output) {
+fn clone(i: Node<'_>, cx: &Cx<'_>, out: &mut Output) {
     const RULE: &str = "clippy::non_canonical_clone_impl";
     for m in items(i).filter(|m| function(*m)) {
         let Some(body) = child(m, N::Block) else { continue };
         match name(m) {
             Some("clone") => {
-                let returns = exports.on(RETURN, body.range().start).unwrap_or(returns);
+                let returns = cx.on(RETURN, body.range().start);
                 let mut all = body.child_nodes();
                 let only = all.next().filter(|_| all.next().is_none());
                 let value = only

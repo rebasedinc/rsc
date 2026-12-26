@@ -21,7 +21,7 @@ fn sliced(ty: Option<&Ty>) -> bool {
     matches!(ty, Some(Ty::Slice(_) | Ty::Array(..) | Ty::Std("Vec", _)))
 }
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     // Whether the type of an expression is one of these standard types, and not a reference to one.
     fn owns(&self, n: Node<'a>, names: &[&str]) -> Option<&'static str> {
         self.standard(n).filter(|name| names.contains(name))
@@ -63,7 +63,7 @@ impl<'a> Body<'_, 'a> {
 }
 
 /// The pinned `into_iter_on_ref`.
-pub(super) fn borrowed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn borrowed<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let Some(mut ty) = body.typed.ty(call.receiver) else {
         return;
     };
@@ -98,7 +98,7 @@ pub(super) fn borrowed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Outpu
 }
 
 /// The pinned `iter_count`: `x.iter().count()` on a collection.
-pub(super) fn count<'a>(body: &Body<'_, 'a>, call: &Call<'a>, iter: &Call<'a>, out: &mut Output) {
+pub(super) fn count<'a>(body: &Body<'a>, call: &Call<'a>, iter: &Call<'a>, out: &mut Output) {
     let owner = match body.slice(iter.receiver) {
         Some(_) => Some("slice"),
         None => body.owns(iter.receiver, &COUNTED),
@@ -186,7 +186,7 @@ fn mirrors(a: Node<'_>, b: Node<'_>, pairs: &[(&str, &str)]) -> bool {
 }
 
 /// The pinned `unnecessary_sort_by`: a comparison of two mirrored values, which `sort` or `sort_by_key` states.
-pub(super) fn sorted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn sorted<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let Some(closure) = Closure::of(f).filter(|_| sliced(body.own(call).as_ref())) else {
         return;
     };
@@ -266,10 +266,10 @@ pub(super) fn sorted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out:
     );
 }
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     /// The crate that an edit names for an item of `core`.
     pub(super) fn library(&self) -> &'static str {
-        if self.exports.krate.no_std == Some(true) {
+        if self.cx.krate.no_std == Some(true) {
             "core"
         } else {
             "std"
@@ -278,7 +278,7 @@ impl<'a> Body<'_, 'a> {
 }
 
 /// The pinned `stable_sort_primitive`.
-pub(super) fn stable<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn stable<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     fn plain(ty: &Ty) -> bool {
         match ty {
             Ty::Ref(_, inner) => matches!(**inner, Ty::Std("str", _)),
@@ -310,7 +310,7 @@ pub(super) fn stable<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output)
 }
 
 /// The pinned `get_first` and `get_last_with_len`.
-pub(super) fn ends<'a>(body: &Body<'_, 'a>, call: &Call<'a>, index: Node<'a>, out: &mut Output) {
+pub(super) fn ends<'a>(body: &Body<'a>, call: &Call<'a>, index: Node<'a>, out: &mut Output) {
     let source = src(call.receiver);
     let Some(front) = body
         .typed
@@ -347,7 +347,7 @@ pub(super) fn ends<'a>(body: &Body<'_, 'a>, call: &Call<'a>, index: Node<'a>, ou
 }
 
 /// The pinned `iter_next_slice`: `x.iter().next()`.
-pub(super) fn head<'a>(body: &Body<'_, 'a>, call: &Call<'a>, iter: &Call<'a>, out: &mut Output) {
+pub(super) fn head<'a>(body: &Body<'a>, call: &Call<'a>, iter: &Call<'a>, out: &mut Output) {
     let mut around = body
         .around(call.node)
         .take_while(|p| !matches!(p.kind(), N::Statement | N::Block | N::Item));
@@ -403,13 +403,7 @@ pub(super) fn head<'a>(body: &Body<'_, 'a>, call: &Call<'a>, iter: &Call<'a>, ou
 }
 
 /// The pinned `iter_nth` and `iter_nth_zero`.
-pub(super) fn nth<'a>(
-    body: &Body<'_, 'a>,
-    call: &Call<'a>,
-    iter: Option<&Call<'a>>,
-    index: Node<'a>,
-    out: &mut Output,
-) {
+pub(super) fn nth<'a>(body: &Body<'a>, call: &Call<'a>, iter: Option<&Call<'a>>, index: Node<'a>, out: &mut Output) {
     if let Some(iter) = iter {
         let owner = match body.typed.ty(iter.receiver).as_ref().map(Ty::peeled) {
             Some(Ty::Std("Vec", _)) => Some("`Vec`"),
@@ -429,8 +423,7 @@ pub(super) fn nth<'a>(
         }
     }
     let free = body
-        .exports
-        .item(body.function)
+        .facts(body.function)
         .is_some_and(|i| i.owner == rsc_resolve::Owner::Module);
     if free && body.counted(index) == Some(0) && body.iterates(call) {
         out.add(
@@ -444,7 +437,7 @@ pub(super) fn nth<'a>(
 }
 
 /// The pinned `iter_out_of_bounds` and `iter_skip_zero`: `skip` or `take` with more items than the iterator has.
-pub(super) fn beyond<'a>(body: &Body<'_, 'a>, call: &Call<'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn beyond<'a>(body: &Body<'a>, call: &Call<'a>, n: Node<'a>, out: &mut Output) {
     if !body.iterates(call) {
         return;
     }
@@ -470,7 +463,7 @@ pub(super) fn beyond<'a>(body: &Body<'_, 'a>, call: &Call<'a>, n: Node<'a>, out:
     }
 }
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     // The number of items of an iterator over an array or a `vec!`, of `empty()` or of `once(x)`.
     fn length(&self, iterator: Node<'a>) -> Option<u128> {
         let source = self.initial(iterator);
@@ -541,7 +534,7 @@ impl<'a> Body<'_, 'a> {
 }
 
 /// The pinned `iter_skip_next`.
-pub(super) fn skipped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, skip: &Call<'a>, out: &mut Output) {
+pub(super) fn skipped<'a>(body: &Body<'a>, call: &Call<'a>, skip: &Call<'a>, out: &mut Output) {
     let ([count], true) = (&skip.args[..], body.iterates(skip)) else {
         return;
     };
@@ -560,7 +553,7 @@ pub(super) fn skipped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, skip: &Call<'a>,
 }
 
 /// The pinned `iterator_step_by_zero`.
-pub(super) fn stepped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, step: Node<'a>, out: &mut Output) {
+pub(super) fn stepped<'a>(body: &Body<'a>, call: &Call<'a>, step: Node<'a>, out: &mut Output) {
     if body.typed.value(step) == Some(0) && body.iterates(call) {
         out.add(
             "clippy::iterator_step_by_zero",
@@ -571,7 +564,7 @@ pub(super) fn stepped<'a>(body: &Body<'_, 'a>, call: &Call<'a>, step: Node<'a>, 
 }
 
 /// The pinned `manual_contains`: `x.iter().any(|p| *p == value)`.
-pub(super) fn contains<'a>(body: &Body<'_, 'a>, call: &Call<'a>, iter: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn contains<'a>(body: &Body<'a>, call: &Call<'a>, iter: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let Some(closure) = Closure::of(f).filter(|_| iter.args.is_empty()) else {
         return;
     };
@@ -620,7 +613,7 @@ pub(super) fn contains<'a>(body: &Body<'_, 'a>, call: &Call<'a>, iter: &Call<'a>
 }
 
 /// The pinned `unnecessary_as_slice`: a view of a `Vec` before a method that the `Vec` has.
-pub(super) fn viewed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn viewed<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let Some(next) = body
         .next(call.node)
         .filter(|c| !matches!(c.name, "as_ptr" | "as_mut_ptr"))
@@ -645,7 +638,7 @@ pub(super) fn viewed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output)
 }
 
 /// The pinned `manual_clear` and `vec_resize_to_zero`.
-pub(super) fn cleared<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn cleared<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let (rule, message, mode) = match (body.own(call), &call.args[..]) {
         (Some(Ty::Std("Vec" | "VecDeque" | "OsString" | "String", _)), [length])
             if call.name == "truncate" && body.number(*length) == Some(0) =>
@@ -664,7 +657,7 @@ pub(super) fn cleared<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output
 }
 
 /// The pinned `drain_collect`: `x.drain(..).collect()` to a collection of the same type.
-pub(super) fn drained<'a>(body: &Body<'_, 'a>, call: &Call<'a>, drain: &Call<'a>, out: &mut Output) {
+pub(super) fn drained<'a>(body: &Body<'a>, call: &Call<'a>, drain: &Call<'a>, out: &mut Output) {
     const TYPES: [&str; 6] = ["String", "HashMap", "HashSet", "BinaryHeap", "Vec", "VecDeque"];
     let Some(ty) = body.typed.ty(drain.receiver) else {
         return;
@@ -700,7 +693,7 @@ pub(super) fn drained<'a>(body: &Body<'_, 'a>, call: &Call<'a>, drain: &Call<'a>
 }
 
 /// The pinned `extend_with_drain`: `x.extend(y.drain(..))`.
-pub(super) fn appended<'a>(body: &Body<'_, 'a>, call: &Call<'a>, value: Node<'a>, out: &mut Output) {
+pub(super) fn appended<'a>(body: &Body<'a>, call: &Call<'a>, value: Node<'a>, out: &mut Output) {
     let Some(drain) = Call::any(value).filter(|c| c.name == "drain") else {
         return;
     };
@@ -729,7 +722,7 @@ pub(super) fn appended<'a>(body: &Body<'_, 'a>, call: &Call<'a>, value: Node<'a>
 }
 
 /// The pinned `clear_with_drain` for a statement, and `iter_with_drain` for another place.
-pub(super) fn emptied<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn emptied<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let statement = body
         .around(call.node)
         .next()
@@ -759,7 +752,7 @@ pub(super) fn emptied<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output
 }
 
 /// The pinned `chunks_exact_to_as_chunks`: chunks of a constant size.
-pub(super) fn chunks<'a>(body: &Body<'_, 'a>, call: &Call<'a>, size: Node<'a>, out: &mut Output) {
+pub(super) fn chunks<'a>(body: &Body<'a>, call: &Call<'a>, size: Node<'a>, out: &mut Output) {
     let constant = |n| body.typed.value(n).is_some() || body.typed.constant(n) || body.typed.parameter(n);
     // The size of a type without a parameter.
     let measured = |n: Node<'a>| {
@@ -805,7 +798,7 @@ pub(super) fn chunks<'a>(body: &Body<'_, 'a>, call: &Call<'a>, size: Node<'a>, o
 }
 
 /// The pinned `get_unwrap`: `x.get(i).unwrap()`.
-pub(super) fn indexed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, get: &Call<'a>, index: Node<'a>, out: &mut Output) {
+pub(super) fn indexed<'a>(body: &Body<'a>, call: &Call<'a>, get: &Call<'a>, index: Node<'a>, out: &mut Output) {
     let exclusive = get.name == "get_mut";
     let owner = match body.slice(get.receiver) {
         Some(_) => "slice",

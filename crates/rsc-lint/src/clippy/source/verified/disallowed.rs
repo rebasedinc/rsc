@@ -49,17 +49,21 @@ const TRAITS: &str = "AddAssign Allocator AsFd AsHandle AsRawFd AsRawHandle AsRa
 struct Uses<'a, 'e> {
     /// Each entry with its kind, its rule and its canonical path.
     entries: Vec<(&'static str, &'static str, String, Disallowed<'a>)>,
-    exports: Exports<'e>,
+    cx: Cx<'e>,
     /// The names of the type parameters of the file. Such a name can hide an item of the prelude.
     parameters: BTreeSet<&'a str>,
     /// The crates whose macros `#[macro_use]` brings into scope.
     macros: &'e [&'e str],
 }
 
-pub(super) fn run(root: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, out: &mut Output) {
+pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+
+fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
+    let root = cx.root;
+    let config = cx.config;
     placeholders(root, &config.strings("disallowed-names"), out);
     // Without `std`, none of its paths names an item.
-    let std = exports.krate.no_std == Some(false);
+    let std = cx.krate.no_std == Some(false);
     let lists = [
         ("macro", "clippy::disallowed_macros", "disallowed-macros"),
         ("method", "clippy::disallowed_methods", "disallowed-methods"),
@@ -79,13 +83,13 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, o
     }
     let uses = Uses {
         entries,
-        exports,
+        cx: *cx,
         parameters: nodes(root, N::TypeParameter).map(src).collect(),
-        macros: &exports.krate.macro_use,
+        macros: &cx.krate.macro_use,
     };
     for item in nodes(root, N::Item) {
         // A macro call has no facts. Its names resolve as those of an item beside it.
-        let known = |i: &Node<'_>| exports.item(*i).is_some();
+        let known = |i: &Node<'_>| cx.facts(*i).is_some();
         let beside = || {
             items(
                 ancestors(root, item)
@@ -148,8 +152,8 @@ impl Uses<'_, '_> {
 
     // Report each use in an item, without the items inside it. Its names resolve as in the item at `scope`.
     fn item(&self, item: Node<'_>, scope: usize, out: &mut Output) {
-        let Exports { krate, file, .. } = self.exports;
-        let typed = self.exports.typed(item);
+        let Cx { krate, file, .. } = self.cx;
+        let typed = self.cx.typed(item);
         // Only the typed view knows the names of a block with items.
         if typed.is_none() && child(item, N::Block).is_some() && nodes(item, N::Item).nth(1).is_some() {
             return;

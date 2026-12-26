@@ -5,6 +5,19 @@ use rsc_analysis::{SelfKind, Ty, Typed};
 
 use super::*;
 
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        &["clippy::explicit_auto_deref"],
+        Check::Body(&[Form::Prefix], |body, n, out| check(body, n, true, out)),
+    ),
+    Row(
+        &["clippy::needless_borrow"],
+        Check::Body(&[Form::Prefix], |body, n, out| check(body, n, false, out)),
+    ),
+    Row(&["clippy::borrow_deref_ref"], Check::Body(&[Form::Prefix], reborrow)),
+    Row(&["clippy::deref_addrof"], Check::Node(&[Form::Prefix], deref_addrof)),
+];
+
 const DEREFERENCED: &str = "this expression creates a reference which is immediately dereferenced by the compiler";
 const BORROWED: &str = "this expression borrows a value the compiler would automatically borrow";
 
@@ -12,23 +25,6 @@ const BORROWED: &str = "this expression borrows a value the compiler would autom
 pub(super) fn prefix(n: Node<'_>) -> Option<(&str, Node<'_>)> {
     let operand = n.child_nodes().last().filter(|_| n.kind() == N::Prefix)?;
     Some((slice(n, n.range().start..operand.range().start).trim(), operand))
-}
-
-// The expression with the parentheses around it, and the nodes above them. rustc gives a parenthesized expression the
-// range of its parentheses and no node of its own.
-pub(super) fn enclosed<'a, 'b>(above: &'b [Node<'a>], n: Node<'a>) -> (Node<'a>, &'b [Node<'a>]) {
-    let parentheses = above
-        .iter()
-        .rev()
-        .take_while(|p| bare(**p).range() != p.range())
-        .count();
-    let (up, own) = above.split_at(above.len() - parentheses);
-    (own.first().copied().unwrap_or(n), up)
-}
-
-/// The range of the expression `n` of `item` with the parentheses around it.
-pub(super) fn spanned(item: Node<'_>, n: Node<'_>) -> Span {
-    enclosed(&ancestors(item, n), n).0.range()
 }
 
 /// The number of references around a type.
@@ -41,17 +37,17 @@ pub(super) fn layers(ty: &Ty) -> usize {
         - 1
 }
 
-/// Check the chain of `&` and `*` that starts at the prefix expression `n` of function `f`. With `auto`, report
+/// Check the chain of `&` and `*` that starts at a prefix expression. With `auto`, report
 /// `explicit_auto_deref`, else `needless_borrow`.
 ///
 /// The driver counts the dereferences that the compiler adds to `&x`. Two of them make the borrow needless, and on the
 /// receiver of an inherent method, one is enough. `&*x` and `*x` are needless where the stated type lets the compiler
 /// dereference by itself.
-pub(super) fn check(typed: &Typed<'_>, f: Node<'_>, n: Node<'_>, auto: bool, out: &mut Output) {
-    let above = ancestors(f, n);
+fn check<'a>(body: &Body<'a>, n: Node<'a>, auto: bool, out: &mut Output) {
+    let typed = body.typed;
     let Some((head, value)) = prefix(n) else { return };
-    let chained = |p: &Node<'_>| prefix(*p).is_some_and(|(o, _)| matches!(o, "&" | "&mut" | "*"));
-    if !matches!(head, "&" | "&mut" | "*") || above.last().is_some_and(chained) {
+    let chained = |p| prefix(p).is_some_and(|(o, _)| matches!(o, "&" | "&mut" | "*"));
+    if !matches!(head, "&" | "&mut" | "*") || body.parents(n).next().is_some_and(chained) {
         return;
     }
     // The dereferences below the head, outermost first. The depth of the tree bounds the loop.
@@ -61,7 +57,8 @@ pub(super) fn check(typed: &Typed<'_>, f: Node<'_>, n: Node<'_>, auto: bool, out
         stars.push(unwrapped(operand));
         operand = next;
     }
-    let (outer, up) = enclosed(&above, n);
+    let outer = body.enclosed(n);
+    let parent = body.parents(outer).next();
     let stated = typed.expected(outer);
     let raw = |t: &Ty| matches!(t, Ty::Std("*const" | "*mut", _));
     if auto {
@@ -115,11 +112,8 @@ pub(super) fn check(typed: &Typed<'_>, f: Node<'_>, n: Node<'_>, auto: bool, out
     let Some((count, mutable)) = typed.dereferences(outer) else {
         return;
     };
-    let same = |r: Node<'_>| r.range() == outer.range();
-    let receiver = match up {
-        [.., call, _] => Some(*call).filter(|c| c.method_receiver().is_some_and(same)),
-        _ => None,
-    };
+    let call = body.parents(outer).nth(1);
+    let receiver = call.filter(|c| c.method_receiver().is_some_and(|r| r.range() == outer.range()));
     // The compiler borrows a receiver by itself. Another place needs one reference, or two where a new `&mut` of the
     // same value can move it. A method of a trait can select another method without the borrow.
     let needed = match receiver {
@@ -147,9 +141,9 @@ pub(super) fn check(typed: &Typed<'_>, f: Node<'_>, n: Node<'_>, auto: bool, out
     }
     // A receiver, an argument of a method and a field value bind tighter than a prefix or a binary expression.
     let tight = receiver.is_some()
-        || up.last().is_some_and(|p| match p.kind() {
-            N::Postfix => method_name(*p).is_some(),
-            N::Aggregate => word(*p, "{"),
+        || parent.is_some_and(|p| match p.kind() {
+            N::Postfix => method_name(p).is_some(),
+            N::Aggregate => word(p, "{"),
             _ => false,
         });
     let text = if tight && !atom(operand) {
@@ -172,8 +166,9 @@ fn blocklike(n: Node<'_>) -> bool {
     }
 }
 
-/// The pinned `borrow_deref_ref` on the prefix expression `n` of function `f`: `&*x` of a shared reference `x`.
-pub(super) fn reborrow(typed: &Typed<'_>, f: Node<'_>, n: Node<'_>, out: &mut Output) {
+/// The pinned `borrow_deref_ref`: `&*x` of a shared reference `x`.
+fn reborrow<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let (typed, f) = (body.typed, body.function);
     let Some(("&", target)) = prefix(n) else { return };
     let Some(("*", value)) = prefix(unwrapped(target)) else {
         return;
@@ -183,8 +178,8 @@ pub(super) fn reborrow(typed: &Typed<'_>, f: Node<'_>, n: Node<'_>, out: &mut Ou
     if again || !matches!(typed.ty(operand), Some(Ty::Ref(false, _))) {
         return;
     }
-    let above = ancestors(f, n);
-    let (outer, up) = enclosed(&above, n);
+    let outer = body.enclosed(n);
+    let parent = body.parents(outer).next();
     let locals = typed.locals();
     let root = std::iter::successors(Some(operand), |v| base(*v).map(unwrapped)).last();
     let local = root
@@ -192,15 +187,15 @@ pub(super) fn reborrow(typed: &Typed<'_>, f: Node<'_>, n: Node<'_>, out: &mut Ou
         .and_then(|i| locals.get(i));
     // Without the reborrow, a closure keeps the borrow of a local that it captures, and `&mut` or `ref mut` gives access
     // to the reference itself.
-    let captured = up.iter().rev().find(|p| closure(**p)).map(|c| c.range().start);
+    let captured = body.parents(outer).find(|p| closure(*p)).map(|c| c.range().start);
     let place = operand.kind() == N::Path || base(operand).is_some();
     let mutable = |at| slice(f, f.range().start..at).trim_end().ends_with("mut");
-    let exclusive = match up.last().and_then(|p| prefix(*p)) {
+    let exclusive = match parent.and_then(prefix) {
         Some(("*", _)) => return,
         Some(("&mut", _)) => true,
-        _ => up
-            .last()
-            .is_some_and(|p| child(*p, N::Pattern).is_some_and(|p| word(p, "ref"))),
+        _ => parent
+            .and_then(|p| child(p, N::Pattern))
+            .is_some_and(|p| word(p, "ref")),
     };
     let adjusted = typed.dereferences(n).is_some_and(|(_, mutable)| mutable);
     if local.is_some_and(|l| captured.is_some_and(|c| l.name.start < c) || adjusted && !mutable(l.name.start))
@@ -217,19 +212,12 @@ pub(super) fn reborrow(typed: &Typed<'_>, f: Node<'_>, n: Node<'_>, out: &mut Ou
     .replace(MACHINE, src(value).to_owned());
 }
 
-/// The pinned `deref_addrof` on the prefix expression `n` of function or item `f`: `*&x`, also with `&mut` and with a
-/// raw borrow. A list of elements stays, because `*&[a, b]` reads static memory.
+/// The pinned `deref_addrof`: `*&x`, also with `&mut` and with a raw borrow. A list of elements stays, because `*&[a, b]` reads static memory.
 ///
 /// A place in a union takes no implicit `DerefMut` of a `ManuallyDrop`. Where the expression takes one, the edit states
 /// it. Where a later field or index takes one, the borrow stays. An unknown type in `unsafe` code gives no finding.
-pub(super) fn deref_addrof(
-    f: Node<'_>,
-    typed: Option<&Typed<'_>>,
-    n: Node<'_>,
-    exports: Exports<'_>,
-    out: &mut Output,
-) {
-    let (Some(borrow), above) = (prefix(n).filter(|(o, _)| *o == "*").map(|(_, v)| v), ancestors(f, n)) else {
+fn deref_addrof<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let (Some(item), Some(("*", borrow))) = (cx.item, prefix(n)) else {
         return;
     };
     let mut parts = std::iter::successors(Some(borrow), |v| Some(bare(*v)).filter(|b| b.range() != v.range()));
@@ -242,22 +230,24 @@ pub(super) fn deref_addrof(
     if called(value).is_some() || (value.kind() == N::Aggregate && src(value).starts_with('[') && !word(value, ";")) {
         return;
     }
-    let (outer, up) = enclosed(&above, n);
-    let explicit = match in_union(typed, value, exports) {
+    let typed = cx.typed(item);
+    let outer = cx.enclosed(n);
+    let explicit = match in_union(typed, value, cx) {
         Some(false) => false,
         Some(true) => match typed
             .and_then(|t| Some((t, t.ty(value)?)))
-            .and_then(|(t, ty)| implicit(t, &above, n, ty))
+            .and_then(|(t, ty)| implicit(t, cx, n, ty))
         {
             Some(None) => false,
             Some(Some(0)) => true,
             _ => return,
         },
-        None if token(f, "unsafe").is_some() => return,
+        None if token(item, "unsafe").is_some() => return,
         None => false,
     };
-    let operand = up
-        .last()
+    let operand = cx
+        .parents(outer)
+        .next()
         .is_some_and(|p| matches!(p.kind(), N::Prefix | N::Binary | N::Postfix));
     let text = match (explicit, outer.range() != n.range()) {
         (true, true) => format!("(*{})", src(target)),
@@ -283,7 +273,7 @@ fn base(n: Node<'_>) -> Option<Node<'_>> {
 }
 
 // Whether a field or an index of the place reads a union. `None` when the type of a base is unknown.
-fn in_union(typed: Option<&Typed<'_>>, place: Node<'_>, exports: Exports<'_>) -> Option<bool> {
+fn in_union(typed: Option<&Typed<'_>>, place: Node<'_>, cx: &Cx<'_>) -> Option<bool> {
     let mut known = true;
     for at in std::iter::successors(base(place), |at| base(bare(*at))) {
         let Some((typed, ty)) = typed.and_then(|t| Some((t, t.ty(at)?))) else {
@@ -294,8 +284,7 @@ fn in_union(typed: Option<&Typed<'_>>, place: Node<'_>, exports: Exports<'_>) ->
         let mut targets =
             std::iter::successors(Some(ty), |t| Some(typed.deref(t)).filter(|t| *t != Ty::Unknown)).take(16);
         let union = |t: Ty| {
-            exports
-                .krate
+            cx.krate
                 .types
                 .declaration(&t)
                 .is_some_and(|(_, item)| word(item, "union"))
@@ -309,9 +298,9 @@ fn in_union(typed: Option<&Typed<'_>>, place: Node<'_>, exports: Exports<'_>) ->
 
 // The number of fields and indexes after the expression `n` before the place takes an implicit `DerefMut` of a
 // `ManuallyDrop`. The inner `None` stands for no such place, and the outer one for an unknown type or method.
-fn implicit(typed: &Typed<'_>, above: &[Node<'_>], n: Node<'_>, ty: Ty) -> Option<Option<usize>> {
+fn implicit(typed: &Typed<'_>, cx: &Cx<'_>, n: Node<'_>, ty: Ty) -> Option<Option<usize>> {
     let (mut at, mut ty, mut found, mut depth) = (n, Some(ty), None, 0);
-    let mut parents = above.iter().rev().copied().peekable();
+    let mut parents = cx.parents(n).peekable();
     while let Some(parent) = parents.next() {
         if bare(parent).range() != parent.range() {
             at = parent;

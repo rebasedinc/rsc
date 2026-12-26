@@ -3,7 +3,7 @@ use super::*;
 #[derive(Default)]
 struct Names<'a> {
     single: Vec<(&'a str, Span)>,
-    other: Vec<(&'a str, Span)>,
+    other: Vec<&'a str>,
 }
 
 impl<'a> Names<'a> {
@@ -20,77 +20,76 @@ impl<'a> Names<'a> {
                 self.single.push((value, span));
             }
         } else if value.len() >= 3 && value.is_ascii() {
-            if let Some(q) = self.other.iter().find(|old| similar(old.0, value)) {
+            if self.other.iter().any(|old| similar(old, value)) {
                 out.add(
                     "clippy::similar_names",
                     "binding's name is too similar to existing binding",
-                    span.clone(),
-                )
-                .also(q.1.clone());
+                    span,
+                );
             }
-            self.other.push((value, span));
+            self.other.push(value);
         }
     }
-    fn finish(&mut self, counts: (usize, usize), limit: u64, out: &mut Output) {
-        if let Some((head, rest)) = self.single.split_first()
+    fn finish(&mut self, counts: (usize, usize), limit: usize, out: &mut Output) {
+        if let Some(head) = self.single.first()
             && self.single.len() > counts.0
-            && self.single.len() as u64 > limit
+            && self.single.len() > limit
         {
-            let report = out.add(
+            out.add(
                 "clippy::many_single_char_names",
                 format!("{} bindings with single-character names in scope", self.single.len()),
                 head.1.clone(),
             );
-            report.locations.extend(rest.iter().map(|n| n.1.clone()));
         }
         self.single.truncate(counts.0);
         self.other.truncate(counts.1);
     }
 }
 
-pub(super) fn run(root: Node<'_>, limit: u64, out: &mut Output) {
-    for item in items(root) {
-        let Some(body) = child(item, N::Block) else { continue };
-        if item
-            .child_nodes()
-            .any(|n| n.kind() == N::Attribute && src(n) == "#[test]")
-        {
-            continue;
-        }
-        let mut names = Names::default();
-        for p in params(item).filter_map(|p| child(p, N::Pattern)) {
-            names.bind(p, out);
-        }
-        // Process each initializer before its binding. Restore the visible names on block exit.
-        let mut stack = vec![(body, false)];
-        let mut scopes = Vec::new();
-        while let Some((n, exit)) = stack.pop() {
-            if exit {
-                if let Some(counts) = scopes.pop() {
-                    names.finish(counts, limit, out);
-                }
-            } else if n.kind() == N::Pattern {
-                names.bind(n, out);
-            } else if matches!(n.kind(), N::Block | N::Statement) {
-                if n.kind() == N::Block {
-                    let counts = if n.range() == body.range() {
-                        (0, 0)
-                    } else {
-                        (names.single.len(), names.other.len())
-                    };
-                    scopes.push(counts);
-                    stack.push((n, true));
-                } else if let Some(p) = child(n, N::Pattern) {
-                    stack.push((p, false));
-                }
-                let start = stack.len();
-                stack.extend(
-                    n.child_nodes()
-                        .filter(|c| matches!(c.kind(), N::Block | N::Statement))
-                        .map(|c| (c, false)),
-                );
-                stack[start..].reverse();
+pub(super) const ROWS: &[Row] = &[Row(
+    &["clippy::many_single_char_names", "clippy::similar_names"],
+    Check::Node(&[Form::Fn], names),
+)];
+
+fn names<'a>(cx: &Cx<'a>, item: Node<'a>, out: &mut Output) {
+    let test = |n: Node<'_>| n.kind() == N::Attribute && src(n) == "#[test]";
+    let Some(body) = child(item, N::Block).filter(|_| cx.item.is_none() && !item.child_nodes().any(test)) else {
+        return;
+    };
+    let limit = cx.limit("single-char-binding-names-threshold");
+    let mut names = Names::default();
+    for p in params(item).filter_map(|p| child(p, N::Pattern)) {
+        names.bind(p, out);
+    }
+    // Process each initializer before its binding. Restore the visible names on block exit.
+    let mut stack = vec![(body, false)];
+    let mut scopes = Vec::new();
+    while let Some((n, exit)) = stack.pop() {
+        if exit {
+            if let Some(counts) = scopes.pop() {
+                names.finish(counts, limit, out);
             }
+        } else if n.kind() == N::Pattern {
+            names.bind(n, out);
+        } else if matches!(n.kind(), N::Block | N::Statement) {
+            if n.kind() == N::Block {
+                let counts = if n.range() == body.range() {
+                    (0, 0)
+                } else {
+                    (names.single.len(), names.other.len())
+                };
+                scopes.push(counts);
+                stack.push((n, true));
+            } else if let Some(p) = child(n, N::Pattern) {
+                stack.push((p, false));
+            }
+            let start = stack.len();
+            stack.extend(
+                n.child_nodes()
+                    .filter(|c| matches!(c.kind(), N::Block | N::Statement))
+                    .map(|c| (c, false)),
+            );
+            stack[start..].reverse();
         }
     }
 }

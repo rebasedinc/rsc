@@ -1,17 +1,21 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, complexity: usize) {
-    for f in functions(root) {
-        if let Some(score) = cognitive(f)
-            && score > complexity
-            && let Some(r) = ident(f)
-        {
-            out.add(
-                "clippy::cognitive_complexity",
-                format!("the function has a cognitive complexity of ({score}/{complexity})"),
-                r,
-            );
-        }
+pub(super) const ROWS: &[Row] = &[Row(
+    &["clippy::cognitive_complexity"],
+    Check::Node(&[Form::Fn], complexity),
+)];
+
+fn complexity<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    let limit = cx.limit("cognitive-complexity-threshold");
+    if cx.outer.is_none()
+        && let Some(score) = cognitive(f).filter(|score| *score > limit)
+        && let Some(r) = ident(f)
+    {
+        out.add(
+            "clippy::cognitive_complexity",
+            format!("the function has a cognitive complexity of ({score}/{limit})"),
+            r,
+        );
     }
 }
 
@@ -34,9 +38,8 @@ fn cognitive(f: Node<'_>) -> Option<usize> {
             .iter()
             .any(|r| r.start <= n.range().start && n.range().end <= r.end)
     }) {
-        let text = src(n);
-        match n.kind() {
-            N::Expression if word(n, "match") => {
+        match form(n) {
+            Form::Match => {
                 let guards = n
                     .children()
                     .filter(|c| matches!(c, Element::Token(Kind::Keyword, r) if slice(n, r.clone()) == "if"))
@@ -44,9 +47,9 @@ fn cognitive(f: Node<'_>) -> Option<usize> {
                 let arms = n.child_nodes().count().saturating_sub(1 + guards) / 2;
                 score += usize::from(arms > 1) + guards;
             }
-            N::Expression if word(n, "if") || word(n, "while") || word(n, "for") => score += 1,
-            N::Expression if word(n, "return") => returns += 1,
-            N::Expression if child(n, N::TokenTree).is_some() => {
+            Form::If | Form::While | Form::For => score += 1,
+            Form::Jump if word(n, "return") => returns += 1,
+            Form::Macro => {
                 let tokens = child(n, N::TokenTree)?;
                 if tokens
                     .tokens()
@@ -62,11 +65,11 @@ fn cognitive(f: Node<'_>) -> Option<usize> {
                     _ => return None,
                 };
             }
-            N::Postfix if text.ends_with('?') => {
+            Form::Try => {
                 score += 1;
                 returns += 1;
             }
-            N::Postfix if text.ends_with(".await") => score += 1,
+            Form::Member if word(n, "await") => score += 1,
             _ => {}
         }
     }

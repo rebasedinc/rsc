@@ -4,138 +4,134 @@
 use std::collections::BTreeSet;
 
 use rsc_analysis::{Ty, stability};
+use rsc_resolve::Named;
 
-use super::{minimum::Scopes, *};
+use super::*;
 
-/// `scopes` gives the minimum version at each place.
-pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, scopes: &Scopes) {
-    if scopes.minors() == [u32::MAX] {
+const RULE: &str = "clippy::incompatible_msrv";
+
+pub(super) const ROWS: &[Row] = &[
+    Row(&[RULE], Check::Node(&[Form::Path], path)),
+    Row(&[RULE], Check::Body(&[Form::Method], call)),
+];
+
+fn report(cx: &Cx<'_>, span: Span, found: Option<stability::Stable>, constant: bool, out: &mut Output) {
+    let Some((found, item)) = found.zip(cx.item) else {
         return;
-    }
-    // The single glob import of the standard library in the file can bind a single name.
-    let globs: BTreeSet<&str> = nodes(root, N::Item)
-        .filter_map(|i| src(i).strip_prefix("use ")?.strip_suffix("::*;"))
-        .filter(|p| ["std::", "core::", "alloc::"].iter().any(|c| p.starts_with(c)))
-        .collect();
-    let mut report = |span: Span, found: Option<stability::Stable>, constant: bool| {
-        let Some(found) = found else { return };
-        let (minor, patch) = scopes.at(span.start);
-        let since = found.constant.filter(|_| constant).unwrap_or(found.since);
-        if u32::from(since) > minor {
-            let context = if constant { " in a `const` context" } else { "" };
-            out.add(
-                "clippy::incompatible_msrv",
-                format!(
-                    "current MSRV (Minimum Supported Rust Version) is `1.{minor}.{patch}` but this item is stable{context} since `1.{since}.0`"
-                ),
-                span,
-            );
-        }
     };
-    let skipped = ["use", "mod", "macro_rules", "extern"];
+    let since = found.constant.filter(|_| constant).unwrap_or(found.since);
     // An attribute macro, such as `rustversion::since`, can rewrite its item.
-    let rewritten = |i: Node<'_>| {
-        let mut attributes = i.child_nodes().filter(|a| a.kind() == N::Attribute);
+    let rewritten = || {
+        let mut attributes = item.child_nodes().filter(|a| a.kind() == N::Attribute);
         attributes.any(|a| gaps::path(a).is_some_and(gaps::external))
     };
-    let imported = |name: &str| nodes(root, N::Item).any(|i| word(i, "use") && src(i).contains(name));
-    let free = |start: usize, name: &str| {
-        exports.krate.facts.named(exports.file, start, &[name], false) == Some(rsc_resolve::Named::Free)
-    };
-    for item in nodes(root, N::Item)
-        .filter(|i| exports.item(*i).is_some() && !skipped.iter().any(|w| word(*i, w)) && !rewritten(*i))
+    if u32::from(since) > cx.minor && cx.facts(item).is_some() && !rewritten() {
+        let context = if constant { " in a `const` context" } else { "" };
+        let (minor, patch) = cx.krate.files[cx.file].scopes.at(span.start);
+        out.add(
+            RULE,
+            format!(
+                "current MSRV (Minimum Supported Rust Version) is `1.{minor}.{patch}` but this item is stable{context} since `1.{since}.0`"
+            ),
+            span,
+        );
+    }
+}
+
+fn call<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    if body.minor != u32::MAX
+        && let (Some(receiver), Some(name)) = (n.method_receiver(), method_name(n))
+        && let Some(ty) = body.typed.ty(receiver)
     {
-        let start = item.range().start;
-        let constant = const_context(item);
-        let typed = exports.typed(item);
-        let trait_of = (word(item, "impl") && word(item, "for"))
-            .then(|| child(item, N::Type))
-            .flatten();
-        // Each nested item is a unit of its own. A pattern and an attribute hold no checked path.
-        let mut top = true;
-        let walk = item.descendants_pruned(|k| {
-            let skip = matches!(k, N::Attribute | N::Visibility | N::Pattern) || k == N::Item && !top;
-            top = false;
-            skip
-        });
-        for parent in walk.filter(|p| child(*p, N::TokenTree).is_none()) {
-            if let (Some(receiver), Some(typed), Some(name)) =
-                (parent.method_receiver(), typed, rsc_analysis::method_name(parent))
-                && let Some(ty) = typed.ty(receiver)
-            {
-                let rest = slice(parent, receiver.range().end..parent.range().end);
-                if let Some(dot) = rest.find('.')
-                    && let Some(after) = rest.get(dot + 1..)
-                {
-                    let at = receiver.range().end + dot + 1 + after.len() - after.trim_start().len();
-                    let found = owners(&ty).iter().find_map(|o| stability::method(o, name));
-                    report(at..parent.range().end, found, constant);
-                }
-            }
-            // A path is a type under a type node and a value under an expression node. A bound has no such node.
-            let value = match parent.kind() {
-                N::Type => false,
-                N::Expression
-                | N::Postfix
-                | N::Binary
-                | N::Prefix
-                | N::Statement
-                | N::Aggregate
-                | N::Let
-                | N::Condition
-                | N::Range
-                | N::Block => true,
-                _ => continue,
-            };
-            for path in parent.child_nodes().filter(|c| c.kind() == N::Path) {
-                let text = src(path);
-                let first_child = first(parent).is_some_and(|f| f.range() == path.range());
-                let after = slice(parent, path.range().end..parent.range().end).trim_start();
-                // The trait of `impl Trait`, of `dyn Trait` and of an `impl` item is no type for the pinned rule.
-                // Neither is the path of a struct literal.
-                if (!value && (src(parent).starts_with("impl ") || src(parent).starts_with("dyn ")))
-                    || trait_of.is_some_and(|t| t.range() == parent.range())
-                    || (parent.kind() == N::Aggregate && first_child && after.starts_with('{'))
-                    || (text.contains('<') && !text.ends_with('>'))
-                    // The pinned rule skips the types `CStr` and `CString`, which moved but exist since Rust 1.0.
-                    || (!value && (text.ends_with("CStr") || text.ends_with("CString")))
-                {
-                    continue;
-                }
-                let segments: Vec<&str> = text
-                    .split('<')
-                    .next()
-                    .unwrap_or_default()
-                    .split("::")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                let called = parent.kind() == N::Postfix && first_child && after.starts_with('(');
-                let found = match (
-                    exports.krate.facts.named(exports.file, start, &segments, value),
-                    segments.as_slice(),
-                ) {
-                    // An associated function by the path of its type, such as `std::sync::LazyLock::new`.
-                    (Some(rsc_resolve::Named::Foreign(whole)), _) => stability::item(&whole).or_else(|| {
-                        let (owner, name) = whole.rsplit_once("::")?;
-                        let (_, owner) = owner
-                            .split_once("::")
-                            .filter(|(k, _)| matches!(*k, "std" | "core" | "alloc"))?;
-                        stability::method(owner.rsplit("::").next()?, name)
-                    }),
-                    // A glob import of the standard library binds a name that no other import names.
-                    (Some(rsc_resolve::Named::Glob(true)), [name]) if globs.len() == 1 && !imported(name) => {
-                        globs.first().and_then(|g| stability::item(&format!("{g}::{name}")))
-                    }
-                    // A primitive or a type of the prelude, such as `u32::MAX`, where nothing binds its name.
-                    (None, [owner, name]) if free(start, owner) => owners(&Ty::Std(standard_type(owner), Vec::new()))
-                        .iter()
-                        .find_map(|o| stability::method(o, name)),
-                    _ => None,
-                };
-                report(path.range(), found, called && constant);
-            }
+        let rest = slice(n, receiver.range().end..n.range().end);
+        if let Some(after) = rest.find('.').and_then(|dot| rest.get(dot + 1..)) {
+            let found = owners(&ty).iter().find_map(|o| stability::method(o, name));
+            let at = n.range().end - after.trim_start().len();
+            report(body, at..n.range().end, found, const_context(body.function), out);
         }
+    }
+}
+
+fn path<'a>(cx: &Cx<'a>, path: Node<'a>, out: &mut Output) {
+    let (Some(item), Some(parent)) = (cx.item, cx.parents(path).next()) else {
+        return;
+    };
+    if cx.minor == u32::MAX || word(item, "extern") || child(parent, N::TokenTree).is_some() {
+        return;
+    }
+    // A path is a type under a type node and a value under an expression node. A bound has no such node.
+    let value = match parent.kind() {
+        N::Type => false,
+        N::Expression
+        | N::Postfix
+        | N::Binary
+        | N::Prefix
+        | N::Statement
+        | N::Aggregate
+        | N::Let
+        | N::Condition
+        | N::Range
+        | N::Block => true,
+        _ => return,
+    };
+    let text = src(path);
+    let first_child = first(parent).is_some_and(|f| f.range() == path.range());
+    let after = slice(parent, path.range().end..parent.range().end).trim_start();
+    // The trait of `impl Trait`, of `dyn Trait` and of an `impl` item is no type for the pinned rule. Neither is the
+    // path of a struct literal.
+    if (!value && (src(parent).starts_with("impl ") || src(parent).starts_with("dyn ")))
+        || (!value && word(item, "for") && child(item, N::Type).is_some_and(|t| t.range() == parent.range()))
+        || (parent.kind() == N::Aggregate && first_child && after.starts_with('{'))
+        || (text.contains('<') && !text.ends_with('>'))
+        // The pinned rule skips the types `CStr` and `CString`, which moved but exist since Rust 1.0.
+        || (!value && (text.ends_with("CStr") || text.ends_with("CString")))
+    {
+        return;
+    }
+    let segments: Vec<&str> = text
+        .split('<')
+        .next()
+        .unwrap_or_default()
+        .split("::")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let named = |path: &[&str], value| cx.krate.facts.named(cx.file, item.range().start, path, value);
+    let find = || match (named(&segments, value), segments.as_slice()) {
+        // An associated function by the path of its type, such as `std::sync::LazyLock::new`.
+        (Some(Named::Foreign(whole)), _) => stability::item(&whole).or_else(|| {
+            let (owner, name) = whole.rsplit_once("::")?;
+            let (_, owner) = owner
+                .split_once("::")
+                .filter(|(k, _)| matches!(*k, "std" | "core" | "alloc"))?;
+            stability::method(owner.rsplit("::").next()?, name)
+        }),
+        // The single glob import of the standard library binds a name that no other import names.
+        (Some(Named::Glob(true)), [name]) => {
+            let uses = &cx.krate.files[cx.file].uses;
+            let globs: BTreeSet<&str> = uses
+                .iter()
+                .filter_map(|u| src(*u).strip_prefix("use ")?.strip_suffix("::*;"))
+                .filter(|p| ["std::", "core::", "alloc::"].iter().any(|c| p.starts_with(c)))
+                .collect();
+            let glob = globs.first().filter(|_| globs.len() == 1)?;
+            let imported = uses.iter().any(|u| src(*u).contains(name));
+            stability::item(&format!("{glob}::{name}")).filter(|_| !imported)
+        }
+        // A primitive or a type of the prelude, such as `u32::MAX`, where nothing binds its name.
+        (None, [owner, name]) if named(&[owner], false) == Some(Named::Free) => {
+            owners(&Ty::Std(standard_type(owner), Vec::new()))
+                .iter()
+                .find_map(|o| stability::method(o, name))
+        }
+        _ => None,
+    };
+    let found = find();
+    // A pattern and an attribute hold no checked path.
+    let mut around = cx.parents(path).take_while(|p| p.range() != item.range());
+    if found.is_some() && !around.any(|p| matches!(p.kind(), N::Attribute | N::Visibility | N::Pattern)) {
+        let called = parent.kind() == N::Postfix && first_child && after.starts_with('(');
+        report(cx, path.range(), found, called && const_context(item), out);
     }
 }
 

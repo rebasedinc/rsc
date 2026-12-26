@@ -3,19 +3,30 @@
 use super::*;
 use rsc_analysis::{Ty, Typed};
 
-/// The pinned `needless_return` on the body of a function: the last statement of a block, both branches of an `if` and
-/// each arm of a `match`.
-pub(super) fn function_end(body: Node<'_>, typed: Option<&Typed<'_>>, out: &mut Output) {
-    End { typed }.block(body, &[], out);
-}
+pub(super) const ROWS: &[Row] = &[
+    Row(&[NEEDLESS], Check::Node(&[Form::Fn, Form::Closure], end)),
+    Row(&["clippy::let_and_return"], Check::Node(&[Form::Block], bound_value)),
+];
 
-/// The same rule on the body of a closure. A bare `return` that is the whole body becomes an empty block.
-pub(super) fn closure_end(value: Node<'_>, typed: Option<&Typed<'_>>, out: &mut Output) {
-    if word(value, "return") && one(value).is_none() {
-        out.add("clippy::needless_return", "unneeded `return` statement", value.range())
-            .replace(MACHINE, "{}");
-    } else {
-        End { typed }.value(value, Vec::new(), None, out);
+const NEEDLESS: &str = "clippy::needless_return";
+
+/// The pinned `needless_return` on the body of a function or a closure: the last statement of a block, both branches of
+/// an `if` and each arm of a `match`. An async block is no closure body here (yasna, corpus run 99).
+fn end<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    if let Some(body) = child(n, N::Block).filter(|_| function(n)) {
+        End { typed: cx.typed(n) }.block(body, &[], out);
+    } else if n.kind() == N::Expression
+        && !word(n, "async")
+        && let Some(f) = cx.item.filter(|f| function(*f))
+        && let Some(value) = n.child_nodes().last()
+    {
+        if word(value, "return") && one(value).is_none() {
+            // A bare `return` that is the whole body becomes an empty block.
+            out.add(NEEDLESS, "unneeded `return` statement", value.range())
+                .replace(MACHINE, "{}");
+        } else {
+            End { typed: cx.typed(f) }.value(value, Vec::new(), None, out);
+        }
     }
 }
 
@@ -107,7 +118,7 @@ impl End<'_, '_> {
             let parts = std::iter::once((span, value))
                 .chain(semis.into_iter().map(|s| (s, String::new())))
                 .collect();
-            out.add("clippy::needless_return", "unneeded `return` statement", e.range())
+            out.add(NEEDLESS, "unneeded `return` statement", e.range())
                 .parts(MACHINE, parts);
         }
     }
@@ -130,70 +141,67 @@ pub(super) fn block_like_left(v: Node<'_>) -> bool {
                 .any(|k| word(left, k)))
 }
 
-/// The pinned `let_and_return` on each block of a function body: a `let` whose value the block returns at once.
-pub(super) fn bound_values(f: Node<'_>, typed: Option<&Typed<'_>>, exports: Exports<'_>, out: &mut Output) {
-    let Some(body) = child(f, N::Block) else { return };
-    // The compiler converts a returned pointer to a trait object. The analysis has no type for such an object.
-    let object = child(f, N::Type).is_some_and(|t| token(t, "dyn").is_some());
-    for block in body
-        .descendants_pruned(|k| k == N::Item)
-        .filter(|n| n.kind() == N::Block)
+/// The pinned `let_and_return` on a block of a function body: a `let` whose value the block returns at once.
+fn bound_value<'a>(cx: &Cx<'a>, block: Node<'a>, out: &mut Output) {
+    let Some(f) = cx.item.filter(|f| function(*f)) else {
+        return;
+    };
+    let parts: Vec<_> = block.child_nodes().filter(|c| c.kind() != N::Attribute).collect();
+    let [.., declaration, end] = *parts.as_slice() else {
+        return;
+    };
+    if [declaration, end].iter().any(|s| s.kind() != N::Statement)
+        || !word(declaration, "let")
+        || word(declaration, "else")
+        || word(end, "let")
+        || word(end, ";")
+        || child(declaration, N::Attribute).is_some()
+        || child(declaration, N::Type).is_some()
     {
-        let parts: Vec<_> = block.child_nodes().filter(|c| c.kind() != N::Attribute).collect();
-        let [.., declaration, end] = *parts.as_slice() else {
-            continue;
-        };
-        if [declaration, end].iter().any(|s| s.kind() != N::Statement)
-            || !word(declaration, "let")
-            || word(declaration, "else")
-            || word(end, "let")
-            || word(end, ";")
-            || child(declaration, N::Attribute).is_some()
-            || child(declaration, N::Type).is_some()
-        {
-            continue;
-        }
-        let Some((pattern, value)) = binding(declaration) else {
-            continue;
-        };
-        let (attributes, rest): (Vec<_>, Vec<_>) = end.child_nodes().partition(|c| c.kind() == N::Attribute);
-        let [returned] = *rest.as_slice() else { continue };
-        let same = bound(pattern).first().is_some_and(|(name, at)| {
-            at.range() == pattern.range()
-                && identifier(bare(returned))
-                && symbol(slice(pattern, name.clone())) == symbol(src(bare(returned)))
-        });
-        if !same || !adjacent(declaration, returned, &attributes) {
-            continue;
-        }
-        // The driver gives no finding for the value of a macro of another crate.
-        if called(value).is_some_and(|name| !exports.krate.types.defines_macro(name)) {
-            continue;
-        }
-        // Before Rust 2024, a borrow in the value would live until the end of the block.
-        if value.edition() < rsc_syntax::Edition::E2024 && may_borrow(value, typed) {
-            continue;
-        }
-        let coerced = typed
-            .and_then(|t| t.coerces(returned))
-            .unwrap_or_else(|| object && block.range() == body.range());
-        let text = match (src(value), bare(value).range() != value.range()) {
-            (text, true) if coerced => format!("{text} as _"),
-            (text, false) if coerced => format!("({text}) as _"),
-            (text, false) if block_like_left(value) => format!("({text})"),
-            (text, _) => text.to_owned(),
-        };
-        out.add(
-            "clippy::let_and_return",
-            "returning the result of a `let` binding from a block",
-            returned.range(),
-        )
-        .also(declaration.range())
-        .parts(
-            MACHINE,
-            vec![(declaration.range(), String::new()), (returned.range(), text)],
-        );
+        return;
     }
+    let Some((pattern, value)) = binding(declaration) else {
+        return;
+    };
+    let (attributes, rest): (Vec<_>, Vec<_>) = end.child_nodes().partition(|c| c.kind() == N::Attribute);
+    let [returned] = *rest.as_slice() else { return };
+    let same = bound(pattern).first().is_some_and(|(name, at)| {
+        at.range() == pattern.range()
+            && identifier(bare(returned))
+            && symbol(slice(pattern, name.clone())) == symbol(src(bare(returned)))
+    });
+    if !same || !adjacent(declaration, returned, &attributes) {
+        return;
+    }
+    let typed = cx.typed(f);
+    // The driver gives no finding for the value of a macro of another crate.
+    if called(value).is_some_and(|name| !cx.krate.types.defines_macro(name)) {
+        return;
+    }
+    // Before Rust 2024, a borrow in the value would live until the end of the block.
+    if value.edition() < rsc_syntax::Edition::E2024 && may_borrow(value, typed) {
+        return;
+    }
+    // The compiler converts a returned pointer to a trait object. The analysis has no type for such an object.
+    let object = || child(f, N::Type).is_some_and(|t| token(t, "dyn").is_some());
+    let coerced = typed
+        .and_then(|t| t.coerces(returned))
+        .unwrap_or_else(|| cx.parents(block).next().is_some_and(function) && object());
+    let text = match (src(value), bare(value).range() != value.range()) {
+        (text, true) if coerced => format!("{text} as _"),
+        (text, false) if coerced => format!("({text}) as _"),
+        (text, false) if block_like_left(value) => format!("({text})"),
+        (text, _) => text.to_owned(),
+    };
+    out.add(
+        "clippy::let_and_return",
+        "returning the result of a `let` binding from a block",
+        returned.range(),
+    )
+    .parts(
+        MACHINE,
+        vec![(declaration.range(), String::new()), (returned.range(), text)],
+    );
 }
 
 // Whether only white space stands between the `let` and the returned name, or the name has an attribute of a lint level.

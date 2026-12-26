@@ -3,7 +3,7 @@
 use super::*;
 use references::prefix;
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     /// Whether a function, or a closure without parameters, gives the default value of its type.
     fn empty(&self, f: Node<'a>) -> bool {
         let f = unwrapped(f);
@@ -29,7 +29,7 @@ impl<'a> Body<'_, 'a> {
 }
 
 /// The pinned `unwrap_or_default` and `or_fun_call`: a call in the argument of a method that often does not need it.
-pub(super) fn computed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn computed<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let (method, called) = match call.name {
         "unwrap_or" => ("unwrap_or_default", true),
         "unwrap_or_else" => ("unwrap_or_default", false),
@@ -94,7 +94,7 @@ pub(super) fn computed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Outpu
     .replace(PLACEHOLDERS, format!("{}_{suffix}({text})", call.name));
 }
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     // Whether the type of a receiver has this method, which takes only the receiver. The call does not stand in it.
     fn defaults(&self, call: &Call<'a>, method: &str) -> bool {
         match self.own(call) {
@@ -162,7 +162,7 @@ impl<'a> Body<'_, 'a> {
                         return None;
                     }
                 } else if let Some((file, start)) = self.typed.function(path) {
-                    let item = self.exports.definition(file, start)?;
+                    let item = self.cx.definition(file, start)?;
                     if constant && word(item, "const") {
                         return None;
                     }
@@ -186,7 +186,7 @@ impl<'a> Body<'_, 'a> {
 }
 
 /// The pinned `expect_fun_call`: a message for `expect` that a call computes.
-pub(super) fn message<'a>(body: &Body<'_, 'a>, call: &Call<'a>, argument: Node<'a>, out: &mut Output) {
+pub(super) fn message<'a>(body: &Body<'a>, call: &Call<'a>, argument: Node<'a>, out: &mut Output) {
     let mut root = unblocked(argument);
     // Each step enters a child, so the depth of the tree bounds the loop.
     loop {

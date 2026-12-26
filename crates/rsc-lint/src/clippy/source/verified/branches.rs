@@ -1,45 +1,14 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
-    for f in functions(root) {
-        // An or-pattern needs one binding mode in each alternative.
-        let mut alternatives = 0..0;
-        // The start of each `else if` that the walk still has to reach.
-        let mut chained = Vec::new();
-        for n in f.descendants() {
-            if n.kind() == N::Pattern && word(n, "|") && !alternatives.contains(&n.range().start) {
-                alternatives = n.range();
-            }
-            if let Some((pat, v)) = binding(n) {
-                if src(pat) == "_" && ty(f, src(v)) == Some("()") {
-                    out.add(
-                        "clippy::ignored_unit_patterns",
-                        "matching over `()` is more explicit",
-                        pat.range(),
-                    )
-                    .replace(MACHINE, "()");
-                }
-                if let Some((input, bound, body)) = option_match(v, "return") {
-                    let hit = out.add(
-                        "clippy::manual_let_else",
-                        "this could be rewritten as `let...else`",
-                        n.range(),
-                    );
-                    if identifier(pat)
-                        && body.text() == bound.text()
-                        && child(n, N::Type).is_none()
-                        && nodes(n, N::Attribute).next().is_none()
-                        && ty(f, src(input)).is_some_and(|t| t.starts_with("Option<"))
-                    {
-                        hit.replace(
-                            PLACEHOLDERS,
-                            format!("let Some({}) = {} else {{ return }};", src(pat), src(input)),
-                        );
-                    }
-                }
-            }
-            if n.kind() == N::Expression
-                && src(n).starts_with("match &")
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        &["clippy::ignored_unit_patterns", "clippy::manual_let_else"],
+        Check::Node(&[Form::Statement], statement),
+    ),
+    Row(
+        &["clippy::pattern_type_mismatch"],
+        Check::Node(&[Form::Match], |_, n, out| {
+            if src(n).starts_with("match &")
                 && let Some(p) = nodes(n, N::Pattern).next()
                 && src(p).starts_with("Some(")
             {
@@ -49,85 +18,135 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                     p.range(),
                 );
             }
-            if n.kind() == N::Expression && word(n, "if") {
-                let head = chained.pop_if(|start| *start == n.range().start).is_none();
-                if let Some((_, _, Some(other))) = branches(n)
-                    && other.kind() == N::Expression
-                {
-                    chained.push(other.range().start);
-                }
-                condition(f, n, head, out);
-            }
-            if n.kind() == N::Expression {
-                braces(f, n, exports, out);
-            }
-            if n.kind() == N::Pattern {
-                pattern(root, n, alternatives.contains(&n.range().start), out);
-            }
-            // A field pattern such as `S { ref a, .. }` binds by reference too.
-            if n.kind() == N::PatternField && src(n).starts_with("ref ") && !src(n).starts_with("ref mut ") {
-                out.add("clippy::ref_patterns", "usage of ref pattern", n.range());
-            }
-            if n.kind() == N::Block {
-                let mut s = n.child_nodes();
-                if let (Some(a), Some(b)) = (s.next(), s.next())
-                    && let Some((pat, v)) = binding(a)
-                    && integer(v).is_some()
-                    && let Some(key) = src(pat).strip_prefix("mut ")
-                    && let Some((test, body, None)) = one(b).and_then(branches)
-                    && let Some((l, r)) = inner(body).and_then(|v| op(v, "="))
-                    && src(l) == key
-                    && integer(r).is_some()
-                {
-                    let hit = out.add(
-                        "clippy::useless_let_if_seq",
-                        "`if _ { .. } else { .. }` is an expression",
-                        a.range().start..b.range().end,
-                    );
-                    if ty(f, src(test)) == Some("bool")
-                        && src(test) != key
-                        && child(a, N::Type).is_none()
-                        && child(a, N::Attribute).is_none()
-                        && child(b, N::Attribute).is_none()
-                        && s.next().is_some_and(|tail| src(tail) == key)
-                        && s.next().is_none()
-                    {
-                        hit.replace(
-                            REVIEW,
-                            format!("let {key} = if {} {{ {} }} else {{ {} }};", src(test), src(r), src(v)),
-                        );
-                    }
-                }
-            }
-        }
-        for p in params(f) {
-            if let Some(pat) = child(p, N::Pattern)
-                && let Some(key) = src(pat).strip_prefix("&ref ")
-                && child(p, N::Type).is_some_and(|t| src(t).starts_with("&&"))
-                && let Some(b) = child(f, N::Block)
-                && let Some((a, z)) = two_uses(b, key)
-                && b.source()[z.start - 1] == b'*'
-            {
-                let r = pat.range().start + 1..pat.range().end;
-                out.add(
-                    "clippy::ref_binding_to_reference",
-                    "this pattern creates a reference to a reference",
-                    r.clone(),
-                )
-                .parts(
-                    MACHINE,
-                    vec![
-                        (r, key.into()),
-                        (a, format!("&{key}")),
-                        (z.start - 1..z.end, key.into()),
-                    ],
-                );
-            }
+        }),
+    ),
+    Row(
+        &[
+            "clippy::block_scrutinee",
+            "clippy::branches_sharing_code",
+            "clippy::equatable_if_let",
+            "clippy::redundant_else",
+            "clippy::same_functions_in_if_condition",
+        ],
+        Check::Node(&[Form::If], condition),
+    ),
+    Row(
+        &["clippy::blocks_in_conditions"],
+        Check::Body(&[Form::If, Form::Match], braces),
+    ),
+    Row(
+        &[
+            "clippy::manual_range_patterns",
+            "clippy::needless_borrowed_reference",
+            "clippy::ref_patterns",
+            "clippy::rest_pattern_accessible_field",
+            "clippy::unnecessary_rest_pattern",
+        ],
+        Check::Node(&[Form::Pattern, Form::PatternField], pattern),
+    ),
+    Row(
+        &["clippy::useless_let_if_seq"],
+        Check::Node(&[Form::Block], initialized),
+    ),
+    Row(
+        &["clippy::ref_binding_to_reference"],
+        Check::Node(&[Form::Fn], referenced),
+    ),
+];
+
+fn statement<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let Some((pat, v)) = binding(n) else { return };
+    let ty = |v: Node<'_>| cx.inner.and_then(|f| ty(f, src(v)));
+    if src(pat) == "_" && ty(v) == Some("()") {
+        out.add(
+            "clippy::ignored_unit_patterns",
+            "matching over `()` is more explicit",
+            pat.range(),
+        )
+        .replace(MACHINE, "()");
+    }
+    if let Some((input, bound, body)) = option_match(v, "return") {
+        let hit = out.add(
+            "clippy::manual_let_else",
+            "this could be rewritten as `let...else`",
+            n.range(),
+        );
+        if identifier(pat)
+            && body.text() == bound.text()
+            && child(n, N::Type).is_none()
+            && nodes(n, N::Attribute).next().is_none()
+            && ty(input).is_some_and(|t| t.starts_with("Option<"))
+        {
+            hit.replace(
+                PLACEHOLDERS,
+                format!("let Some({}) = {} else {{ return }};", src(pat), src(input)),
+            );
         }
     }
 }
+
+// A local with a number that the next `if` can replace.
+fn initialized<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let mut s = n.child_nodes();
+    if let (Some(a), Some(b)) = (s.next(), s.next())
+        && let Some((pat, v)) = binding(a)
+        && integer(v).is_some()
+        && let Some(key) = src(pat).strip_prefix("mut ")
+        && let Some((test, body, None)) = one(b).and_then(branches)
+        && let Some((l, r)) = inner(body).and_then(|v| op(v, "="))
+        && src(l) == key
+        && integer(r).is_some()
+    {
+        let hit = out.add(
+            "clippy::useless_let_if_seq",
+            "`if _ { .. } else { .. }` is an expression",
+            a.range().start..b.range().end,
+        );
+        if cx.inner.and_then(|f| ty(f, src(test))) == Some("bool")
+            && src(test) != key
+            && child(a, N::Type).is_none()
+            && child(a, N::Attribute).is_none()
+            && child(b, N::Attribute).is_none()
+            && s.next().is_some_and(|tail| src(tail) == key)
+            && s.next().is_none()
+        {
+            hit.replace(
+                REVIEW,
+                format!("let {key} = if {} {{ {} }} else {{ {} }};", src(test), src(r), src(v)),
+            );
+        }
+    }
+}
+
+fn referenced<'a>(_: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    for p in params(f) {
+        if let Some(pat) = child(p, N::Pattern)
+            && let Some(key) = src(pat).strip_prefix("&ref ")
+            && child(p, N::Type).is_some_and(|t| src(t).starts_with("&&"))
+            && let Some(b) = child(f, N::Block)
+            && let Some((a, z)) = two_uses(b, key)
+            && b.source()[z.start - 1] == b'*'
+        {
+            let r = pat.range().start + 1..pat.range().end;
+            out.add(
+                "clippy::ref_binding_to_reference",
+                "this pattern creates a reference to a reference",
+                r.clone(),
+            )
+            .parts(
+                MACHINE,
+                vec![
+                    (r, key.into()),
+                    (a, format!("&{key}")),
+                    (z.start - 1..z.end, key.into()),
+                ],
+            );
+        }
+    }
+}
+
 // The pinned `blocks_in_conditions`: a plain block as the condition of an `if` or as the scrutinee of a `match`.
-fn braces(f: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
+fn braces<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     const RULE: &str = "clippy::blocks_in_conditions";
     let (word, place, test) = if let Some((test, ..)) = branches(n) {
         ("if", "an `if` condition", test)
@@ -155,11 +174,7 @@ fn braces(f: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
                 return;
             };
             // Without the block, a value such as a guard lives until the end of the `if`.
-            if !leaves(v)
-                && holder(f, n.range().start)
-                    .and_then(|f| exports.typed(f))
-                    .is_some_and(|t| temporaries::kept(t, v, temporaries::Kept::Droppable) == Some(false))
-            {
+            if !leaves(v) && temporaries::kept(body.typed, v, temporaries::Kept::Droppable) == Some(false) {
                 out.add(RULE, "omit braces around single expression condition", test.range())
                     .replace(MACHINE, options::reindent(src(v), indent(n).len()));
             }
@@ -175,10 +190,8 @@ fn braces(f: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
                 span,
             );
             // A new `let` can stand before a statement only.
-            if ancestors(f, n)
-                .last()
-                .is_some_and(|p| p.kind() == N::Statement && !super::word(*p, "let"))
-            {
+            let statement = |p: Node<'_>| p.kind() == N::Statement && !super::word(p, "let");
+            if body.parents(n).next().is_some_and(statement) {
                 let block = options::reindent(src(block), indent(n).len());
                 hit.replace(MACHINE, format!("let res = {block}; {word} res"));
             }
@@ -200,7 +213,7 @@ fn contains(outer: Node<'_>, n: Node<'_>) -> bool {
     outer.range().start <= n.range().start && n.range().end <= outer.range().end
 }
 
-fn condition(f: Node<'_>, n: Node<'_>, head: bool, out: &mut Output) {
+fn condition<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let Some(c) = child(n, N::Condition).and_then(one) else {
         return;
     };
@@ -236,18 +249,17 @@ fn condition(f: Node<'_>, n: Node<'_>, head: bool, out: &mut Output) {
         .replace(MACHINE, format!("{} == {}", src(rhs), src(p)));
     }
     if let Some((test, then, Some(other))) = branches(n) {
+        let head = cx.chained(n).is_none();
         // Clippy checks a whole `if` chain from its first `if`. `ifs_same_cond` reports equal values.
         if head {
             let (tests, _) = equal::chain(n);
             for group in equal::groups(&tests, |a, b| !equal::value(a, b) && equal::code(a, b)) {
-                let mut spans = group.iter().map(|n| n.range());
-                let Some(first) = spans.next() else { continue };
-                let hit = out.add(
+                let Some(first) = group.first() else { continue };
+                out.add(
                     "clippy::same_functions_in_if_condition",
                     "these `if` branches have the same function call",
-                    first,
+                    first.range(),
                 );
-                hit.locations.extend(spans);
             }
         }
         // A shared statement must not change a local of the condition (arrow).
@@ -263,12 +275,12 @@ fn condition(f: Node<'_>, n: Node<'_>, head: bool, out: &mut Output) {
             );
             // Only move a complete call across a pure comparison in a standalone statement.
             if let Some((x, limit)) = op(test, ">")
-                && ty(f, src(x)).is_some_and(integer_type)
+                && cx.inner.and_then(|f| ty(f, src(x))).is_some_and(integer_type)
                 && limit.kind() == N::Literal
                 && let Some(call) = one(a)
                 && word(a, ";")
                 && arg(call).is_some_and(|v| v.kind() == N::Literal && passes(call, v))
-                && standalone(f, n)
+                && cx.parents(n).next().and_then(|s| cx.owner(s)).is_some()
             {
                 let prefix = slice(n, n.range().start..a.range().start);
                 hit.parts(
@@ -292,18 +304,28 @@ fn condition(f: Node<'_>, n: Node<'_>, head: bool, out: &mut Output) {
         }
     }
 }
-fn pattern(root: Node<'_>, n: Node<'_>, alternative: bool, out: &mut Output) {
+fn pattern<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let s = src(n);
-    if !alternative
-        && s.starts_with('&')
-        && !s.starts_with("&mut")
-        && let Some(inner) = one(n)
-    {
-        borrowed(n, inner, out);
-    }
-    // Clippy reports a shared `ref` binding only.
+    // Clippy reports a shared `ref` binding only. A field pattern such as `S { ref a, .. }` binds by reference too.
     if s.starts_with("ref ") && !s.starts_with("ref mut ") {
         out.add("clippy::ref_patterns", "usage of ref pattern", n.range());
+    }
+    if n.kind() == N::PatternField {
+        return;
+    }
+    // An or-pattern needs one binding mode in each alternative.
+    let alternative = || {
+        let around = cx
+            .parents(n)
+            .take_while(|p| matches!(p.kind(), N::Pattern | N::PatternField));
+        std::iter::once(n).chain(around).any(|p| word(p, "|"))
+    };
+    if s.starts_with('&')
+        && !s.starts_with("&mut")
+        && let Some(inner) = one(n)
+        && !alternative()
+    {
+        borrowed(n, inner, out);
     }
     if s.contains('|')
         && let Some(nums) = s
@@ -322,7 +344,7 @@ fn pattern(root: Node<'_>, n: Node<'_>, alternative: bool, out: &mut Output) {
     }
     if let Some((key, rest)) = s.split_once('{')
         && rest.ends_with("..}")
-        && let Some(def) = items(root).find(|d| name(*d) == Some(key))
+        && let Some(def) = items(cx.root).find(|d| name(*d) == Some(key))
         && let Some(r) = sub(n, "..")
     {
         let missing = fields(def)

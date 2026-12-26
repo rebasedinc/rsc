@@ -19,38 +19,61 @@ struct Operation<'a> {
     left: Node<'a>,
     sign: &'a str,
     right: Node<'a>,
-    /// The range that the driver reports, with the parentheses around the expression.
-    span: Span,
 }
 
-pub(super) fn run<'a>(root: Node<'a>, exports: Exports<'a>, config: &ClippyConfig, minor: u32, out: &mut Output) {
-    for (function, block) in bodies(root) {
-        let found: Vec<_> = block
-            .descendants_pruned(|k| k == N::Item)
-            .filter(|n| matches!(n.kind(), N::Binary | N::Postfix | N::Prefix) || called(*n).is_some())
-            .collect();
-        let Some(typed) = exports.typed(function).filter(|_| !found.is_empty()) else {
-            continue;
-        };
-        let body = Body {
-            root,
-            function,
-            typed,
-            exports,
-            config,
-            minor,
-        };
-        for n in found {
-            check(&body, n, out);
-        }
-    }
-}
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        &["clippy::arithmetic_side_effects"],
+        Check::Body(&[Form::Binary, Form::Prefix, Form::Method], arithmetic::risky),
+    ),
+    Row(
+        &["clippy::float_arithmetic"],
+        Check::Body(&[Form::Binary, Form::Prefix], arithmetic::floating_point),
+    ),
+    Row(
+        &["clippy::eq_op", "clippy::float_cmp_const"],
+        Check::Body(&[Form::Macro], comparisons::asserted),
+    ),
+    Row(
+        &[
+            "clippy::absurd_extreme_comparisons",
+            "clippy::assign_op_pattern",
+            "clippy::bad_bit_mask",
+            "clippy::cmp_owned",
+            "clippy::decimal_bitwise_operands",
+            "clippy::double_comparisons",
+            "clippy::duration_subsec",
+            "clippy::eq_op",
+            "clippy::erasing_op",
+            "clippy::float_cmp",
+            "clippy::float_cmp_const",
+            "clippy::float_equality_without_abs",
+            "clippy::identity_op",
+            "clippy::impossible_comparisons",
+            "clippy::ineffective_bit_mask",
+            "clippy::integer_division",
+            "clippy::integer_division_remainder_used",
+            "clippy::invalid_upcast_comparisons",
+            "clippy::manual_div_ceil",
+            "clippy::manual_is_multiple_of",
+            "clippy::manual_isolate_lowest_one",
+            "clippy::manual_midpoint",
+            "clippy::misrefactored_assign_op",
+            "clippy::modulo_arithmetic",
+            "clippy::modulo_one",
+            "clippy::needless_bitwise_bool",
+            "clippy::new_instead_of_clear",
+            "clippy::op_ref",
+            "clippy::redundant_comparisons",
+            "clippy::self_assignment",
+            "clippy::verbose_bit_mask",
+        ],
+        Check::Body(&[Form::Binary], check),
+    ),
+];
 
-fn check<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
-    arithmetic::risky(body, n, out);
+fn check<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let Some([left, operator, right]) = binary(n) else {
-        comparisons::asserted(body, n, out);
-        arithmetic::floating_point(body, n, out);
         return;
     };
     let o = Operation {
@@ -58,7 +81,6 @@ fn check<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
         left,
         sign: src(operator),
         right,
-        span: body.span(n),
     };
     if o.sign == "=" {
         return assignments::assigned(body, &o, out);
@@ -84,7 +106,6 @@ fn check<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
     arithmetic::multiple(body, &o, out);
     arithmetic::lowest(body, &o, out);
     arithmetic::decimal(body, &o, out);
-    arithmetic::floating_point(body, n, out);
     constants::masked(body, &o, out);
     constants::verbose(body, &o, out);
     comparisons::doubled(body, &o, out);
@@ -99,7 +120,7 @@ fn check<'a>(body: &Body<'_, 'a>, n: Node<'a>, out: &mut Output) {
 }
 
 /// The types of two numbers, also behind references.
-fn numbers(body: &Body<'_, '_>, [a, b]: [Node<'_>; 2]) -> Option<[&'static str; 2]> {
+fn numbers(body: &Body<'_>, [a, b]: [Node<'_>; 2]) -> Option<[&'static str; 2]> {
     Some([body.typed.number(a)?, body.typed.number(b)?])
 }
 
@@ -124,7 +145,7 @@ fn turned(sign: &str) -> &str {
 
 /// Whether a number can be a constant whose value is unknown here: it names no local and no constant parameter, and it
 /// holds no call and no cast.
-fn hidden(body: &Body<'_, '_>, n: Node<'_>) -> bool {
+fn hidden(body: &Body<'_>, n: Node<'_>) -> bool {
     let read = |c: Node<'_>| match c.kind() {
         N::Path => {
             let local = src(c) == "self" || body.typed.locals().at(c.range().start).is_some();

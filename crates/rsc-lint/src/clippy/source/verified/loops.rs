@@ -3,7 +3,10 @@ use rsc_analysis::{Ty, Typed};
 use super::copies::Copies;
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
+pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+
+fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
+    let root = cx.root;
     // A method and a function of an inline module have loops too.
     for f in functions(root) {
         let Some(block) = child(f, N::Block) else { continue };
@@ -12,7 +15,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             if word(n, "for") {
                 // The innermost function item that holds the loop gives its types.
                 let own = holder(f, n.range().start).unwrap_or(f);
-                let typed = exports.typed(own);
+                let typed = cx.typed(own);
                 if let (Some(p), Some(v)) = (first(n), arg(n)) {
                     for_loop(f, n, (p, v), body, typed, out);
                 }
@@ -24,7 +27,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 }
             } else if word(n, "while") {
                 if let Some(test) = first(n).and_then(one) {
-                    let typed = exports.typed(holder(f, n.range().start).unwrap_or(f));
+                    let typed = cx.typed(holder(f, n.range().start).unwrap_or(f));
                     while_loop((f, n), test, body, typed, out);
                 }
             } else if word(n, "loop") {
@@ -235,7 +238,6 @@ fn for_loop(
             "unnecessary `if let` since only the `Some` variant of the iterator element is used",
             n.range(),
         )
-        .also(nested.range())
         .parts(
             MACHINE,
             vec![
@@ -390,8 +392,6 @@ fn enumerate(p: Node<'_>, v: Node<'_>, body: Node<'_>, out: &mut Output) {
                     "indexing into a string with a character position where a byte index is expected",
                     i.range(),
                 )
-                .also(index.range())
-                .also(base.range().end + 1..v.range().end)
                 .edit(s.range().end + 1..v.range().end, REVIEW, "char_indices()");
             }
         }

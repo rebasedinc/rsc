@@ -66,11 +66,11 @@ pub(super) fn value(a: Node<'_>, b: Node<'_>) -> bool {
 
 /// The same decision with the types of the function: two constant numbers can have different code, and the operands of
 /// `a + b` can change places.
-pub(super) fn typed(body: &super::body::Body<'_, '_>, a: Node<'_>, b: Node<'_>) -> bool {
+pub(super) fn typed(body: &super::body::Body<'_>, a: Node<'_>, b: Node<'_>) -> bool {
     matching(a, b, &|a, b| joined(body, a, b)) && !a.descendants().any(effect)
 }
 
-fn joined(body: &super::body::Body<'_, '_>, a: Node<'_>, b: Node<'_>) -> bool {
+fn joined(body: &super::body::Body<'_>, a: Node<'_>, b: Node<'_>) -> bool {
     let typed = body.typed;
     let constant = |n| typed.evaluated(n).filter(|_| typed.fixed(n));
     if let (Some(x), Some(y)) = (typed.number(a), typed.number(b))

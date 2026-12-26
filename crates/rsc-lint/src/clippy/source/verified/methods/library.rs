@@ -24,7 +24,7 @@ fn passed(args: &[Node<'_>], out: &mut Output) {
 }
 
 /// The checks of a call of a method.
-pub(super) fn method<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn method<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     passed(&call.args, out);
     let span = body.span(call.node);
     let text = |n: Node<'a>| slice(n, body.span(n));
@@ -104,7 +104,7 @@ pub(super) fn method<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output)
 }
 
 /// The checks of a call of a path.
-pub(super) fn function<'a>(body: &Body<'_, 'a>, n: Node<'a>, path: Node<'a>, args: &[Node<'a>], out: &mut Output) {
+pub(super) fn function<'a>(body: &Body<'a>, n: Node<'a>, path: Node<'a>, args: &[Node<'a>], out: &mut Output) {
     let Some(name) = path.tokens().filter(|(k, _)| *k == Kind::Ident).last().map(|(_, r)| r) else {
         return;
     };
@@ -199,13 +199,13 @@ fn short(n: Node<'_>) -> bool {
 }
 
 // The pinned `endian_bytes` rules. An order whose rule is off here can replace the order of the call.
-fn endian(body: &Body<'_, '_>, way: &str, order: &str, name: Span, out: &mut Output) {
+fn endian(body: &Body<'_>, way: &str, order: &str, name: Span, out: &mut Output) {
     let Some((_, rule)) = ORDERS.iter().find(|(o, _)| *o == order) else {
         return;
     };
     let others = ORDERS
         .iter()
-        .filter(|(_, other)| other != rule && body.exports.on(other, name.start) == Some(false));
+        .filter(|(_, other)| other != rule && !body.on(other, name.start));
     let edits: Vec<_> = others
         .map(|(o, _)| (name.clone(), format!("{way}_{o}_bytes")))
         .collect();
@@ -216,7 +216,7 @@ fn endian(body: &Body<'_, '_>, way: &str, order: &str, name: Span, out: &mut Out
 }
 
 // The pinned `single_char_pattern` and `manual_pattern_char_comparison`: the pattern of a method of `str`.
-fn pattern<'a>(body: &Body<'_, 'a>, value: Node<'a>, out: &mut Output) {
+fn pattern<'a>(body: &Body<'a>, value: Node<'a>, out: &mut Output) {
     let span = body.span(value);
     if string(unwrapped(value)).is_some_and(|text| text.len() == 1)
         && let Some(edit) = character(unwrapped(value))
@@ -246,7 +246,7 @@ fn pattern<'a>(body: &Body<'_, 'a>, value: Node<'a>, out: &mut Output) {
     }
 }
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     // The characters that a test compares with the local `name`, when it does nothing else.
     fn characters(&self, test: Node<'a>, name: &str) -> Option<Vec<&'a str>> {
         let test = unwrapped(test);

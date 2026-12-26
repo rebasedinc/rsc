@@ -1,15 +1,15 @@
-//! One crate as the driver checks it in one build: each group, [`SourceChecks`], [`AttributeChecks`] and
+//! One crate as the driver checks it in one build: the walk of the rows, [`SourceChecks`], [`AttributeChecks`] and
 //! [`types::Limits`] on each module file, and rustc `unreachable_pub`, with the levels of the package, the crate and each
 //! file.
 
 use std::collections::BTreeSet;
 
-use super::{minimum::Scopes, *};
+use super::*;
 use crate::{
     CheckError,
-    catalog::clippy,
+    catalog::{Entry, clippy},
     clippy::{
-        AttributeChecks, SourceChecks,
+        AttributeChecks, Decision, SourceChecks, SourcePolicy,
         source::{SINGLE_COMPONENT_PATH_IMPORTS, direct_imports},
         types,
     },
@@ -42,16 +42,6 @@ const EARLY: [&str; 5] = [
     "clippy::deprecated_clippy_cfg_attr",
     "clippy::unnecessary_clippy_cfg",
     "clippy::nonstandard_macro_braces",
-];
-
-// The rules whose level another rule reads at its place.
-const READ: [&str; 6] = [
-    pairs::RETURN,
-    must_use::REASON,
-    matches::REDUNDANT,
-    "clippy::manual_unwrap_or_default",
-    "clippy::match_bool",
-    "clippy::match_same_arms",
 ];
 
 // Whether a rule is off in test code, by the settings of the package.
@@ -91,6 +81,208 @@ fn in_tests(root: Node<'_>, at: usize) -> bool {
         .any(|n| matches!(n.kind(), N::File | N::Item | N::Statement | N::Block) && n.range().contains(&at) && test(n))
 }
 
+/// The levels of the rules at each place of a crate.
+pub(super) struct Levels<'a> {
+    policies: Vec<Result<SourcePolicy<'a>, CheckError<'static>>>,
+    start: &'a dyn Fn(Entry<'static>) -> Level,
+}
+
+impl Levels<'_> {
+    /// The level of a rule at an offset of a file. A file inherits the levels at the `mod` items above it, as the driver
+    /// applies `#[allow(..)] mod m;` to `m.rs`. A rule that the source expects has no level.
+    pub(super) fn at(
+        &self,
+        facts: &rsc_resolve::Crate<'_>,
+        file: usize,
+        e: Entry<'static>,
+        at: usize,
+    ) -> Option<Level> {
+        let mut places = vec![(file, at)];
+        while let Some(above) = places.last().and_then(|p| facts.declaration(p.0)) {
+            // A chain of files is no longer than the crate.
+            if places.len() > self.policies.len() {
+                return None;
+            }
+            places.push(above);
+        }
+        let mut level = self.above(e)?;
+        for (file, at) in places.into_iter().rev() {
+            let policy = self.policies.get(file)?.as_ref().ok()?;
+            let Decision::Level(own) = policy.at(at, e.name, e.groups, level)? else {
+                return None;
+            };
+            level = own;
+        }
+        Some(level)
+    }
+
+    // The level of a rule after the attributes of the crate root.
+    fn above(&self, e: Entry<'static>) -> Option<Level> {
+        let root = self.policies.first()?.as_ref().ok()?;
+        match root.crate_level(e.name, e.groups, (self.start)(e)) {
+            Decision::Level(level) => Some(level),
+            Decision::Expect(_) => None,
+        }
+    }
+}
+
+const ROWS: &[&[Row]] = &[
+    amounts::ROWS,
+    arithmetic::ROWS,
+    bindings::ROWS,
+    booleans::ROWS,
+    borrows::ROWS,
+    branches::ROWS,
+    collections::ROWS,
+    comparisons::ROWS,
+    definitions::ROWS,
+    disallowed::ROWS,
+    docs::ROWS,
+    expressions::ROWS,
+    external::ROWS,
+    flow::ROWS,
+    format::ROWS,
+    futures::ROWS,
+    gaps::ROWS,
+    imports::ROWS,
+    indexing::ROWS,
+    iterators::ROWS,
+    layout::ROWS,
+    lengths::ROWS,
+    lets::ROWS,
+    lifetimes::ROWS,
+    loops::ROWS,
+    matches::ROWS,
+    members::ROWS,
+    methods::ROWS,
+    modules::ROWS,
+    must_use::ROWS,
+    numbers::ROWS,
+    operands::ROWS,
+    operators::ROWS,
+    options::ROWS,
+    pairs::ROWS,
+    platform::ROWS,
+    recursion::ROWS,
+    references::ROWS,
+    repetitions::ROWS,
+    returns::ROWS,
+    settings::ROWS,
+    signatures::ROWS,
+    spans::ROWS,
+    spelling::ROWS,
+    standard::ROWS,
+    statements::ROWS,
+    storage::ROWS,
+    strings::ROWS,
+    stripping::ROWS,
+    traits::ROWS,
+    units::ROWS,
+    versions::ROWS,
+];
+
+/// The checks of each module that can report a rule that is on in a part of the crate.
+struct Selected {
+    files: Vec<OnFile>,
+    nodes: Vec<Vec<OnNode>>,
+    bodies: Vec<Vec<OnBody>>,
+}
+
+impl Selected {
+    fn new(on: impl Fn(&str) -> bool) -> Self {
+        let mut all = Self {
+            files: Vec::new(),
+            nodes: vec![Vec::new(); FORMS],
+            bodies: vec![Vec::new(); FORMS],
+        };
+        for Row(_, check) in ROWS
+            .iter()
+            .copied()
+            .flatten()
+            .filter(|r| r.0.is_empty() || r.0.iter().any(|r| on(r)))
+        {
+            match check {
+                Check::File(run) => all.files.push(*run),
+                Check::Node(forms, run) => forms.iter().for_each(|f| all.nodes[*f as usize].push(*run)),
+                Check::Body(forms, run) => forms.iter().for_each(|f| all.bodies[*f as usize].push(*run)),
+            }
+        }
+        all
+    }
+}
+
+/// An item that the walk stands in.
+struct Open<'a> {
+    // The position behind the item, and the place around it.
+    end: u32,
+    around: Cx<'a>,
+    // The positions of the body of a function or of the value of a constant, and that body with its types.
+    inside: Range<u32>,
+    body: OnceCell<Option<Body<'a>>>,
+}
+
+// Call each selected check for a file, one time for each node of its forms, in the order of the source.
+fn walk<'a>(mut cx: Cx<'a>, selected: &Selected, out: &mut Output) {
+    let scopes = &cx.krate.files[cx.file].scopes;
+    for &minor in &scopes.minors() {
+        let start = out.0.len();
+        cx.minor = minor;
+        for run in &selected.files {
+            run(&cx, out);
+        }
+        // A finding counts in the run of the version at its place.
+        let found = out.0.split_off(start);
+        out.0.extend(
+            found
+                .into_iter()
+                .filter(|r| scopes.at(r.finding.range.start).0 == minor),
+        );
+    }
+    let mut open: Vec<Open<'a>> = Vec::new();
+    for n in cx.root.descendants() {
+        let at = n.positions();
+        while let Some(item) = open.pop_if(|i| i.end <= at.start) {
+            cx = item.around;
+        }
+        let form = form(n);
+        let (nodes, bodies) = (&selected.nodes[form as usize], &selected.bodies[form as usize]);
+        if !nodes.is_empty() || !bodies.is_empty() {
+            cx.minor = scopes.at(n.range().start).0;
+        }
+        for run in nodes {
+            run(&cx, n, out);
+        }
+        if !bodies.is_empty()
+            && let Some(item) = open.last().filter(|i| i.inside.contains(&at.start))
+            && let Some(body) = item.body.get_or_init(|| Body::of(&cx, cx.item?))
+        {
+            let body = Body { cx, ..*body };
+            for run in bodies {
+                run(&body, n, out);
+            }
+        }
+        if n.kind() == N::Item {
+            let body = match form {
+                Form::Fn => child(n, N::Block),
+                Form::Const | Form::Static if word(n, "=") => n.child_nodes().last(),
+                _ => None,
+            };
+            open.push(Open {
+                end: at.end,
+                around: cx,
+                inside: body.map_or(0..0, |b| b.positions()),
+                body: OnceCell::new(),
+            });
+            cx.item = Some(n);
+            cx.top = cx.top.or(Some(n));
+            if form == Form::Fn {
+                cx.inner = Some(n);
+                cx.outer = cx.outer.or(Some(n));
+            }
+        }
+    }
+}
+
 /// Check each module file of a crate in one build, with its types. `level` gives the level of a rule before
 /// source attributes: from the `[lints]` table of Cargo, the command line or the default of the pinned driver.
 /// Apply the attributes of the crate root, of each `mod` item above a file and of the file. Drop each finding in code
@@ -106,126 +298,77 @@ pub fn check_crate<'f>(
     package: &Package<'_>,
     level: impl Fn(Entry<'static>) -> Level,
 ) -> Vec<(usize, Found<'f>)> {
-    let config = package.config;
-    let patch = match config.msrv() {
-        Some([1, _, patch]) => u32::try_from(patch).unwrap_or(0),
-        _ => package.patch,
-    };
-    let version = (msrv(config, package.minor), patch);
     // A conditional attribute that the host cannot decide counts as inactive.
     let policies: Vec<_> = facts
         .files()
         .enumerate()
         .map(|(file, (_, tree))| SourcePolicy::read(tree, 1 << 24, |r| facts.active(file, &r) == Some(true)))
         .collect();
-    let crate_policy = match policies.first() {
-        Some(Ok(policy)) => policy,
+    match policies.first() {
+        Some(Ok(_)) => {}
         Some(Err(e)) => return vec![(0, Err(e.clone()))],
         None => return Vec::new(),
+    }
+    let errors: Vec<_> = policies.iter().map(|p| p.as_ref().err().cloned()).collect();
+    let levels = Levels {
+        policies,
+        start: &level,
     };
-    // A file inherits the levels at the `mod` items above it, as the driver applies `#[allow(..)] mod m;` to `m.rs`.
-    let inherit = |file: usize, e: Entry<'static>| -> Option<Level> {
-        let Decision::Level(mut inherited) = crate_policy.crate_level(e.name, e.groups, level(e)) else {
-            return None;
-        };
-        let mut chain = Vec::new();
-        let mut at = facts.declaration(file);
-        while let Some(d) = at.filter(|_| chain.len() < 64) {
-            chain.push(d);
-            at = facts.declaration(d.0);
-        }
-        for (parent, offset) in chain.into_iter().rev() {
-            match policies
-                .get(parent)?
-                .as_ref()
-                .ok()?
-                .at(offset, e.name, e.groups, inherited)?
-            {
-                Decision::Level(l) => inherited = l,
-                Decision::Expect(_) => return None,
-            }
-        }
-        Some(inherited)
-    };
-    // The level of a rule at an offset of a file, or none where the rule is off or expected.
-    let on = |file: usize, e: Entry<'static>, at: usize| -> Option<Level> {
-        let policy = policies.get(file)?.as_ref().ok()?;
-        match policy.at(at, e.name, e.groups, inherit(file, e)?)? {
-            Decision::Level(l) if l != Level::Allow => Some(l),
-            _ => None,
-        }
-    };
-    let read = |file| {
-        READ.into_iter()
-            .filter_map(clippy)
-            .map(move |e| (e, inherit(file, e)))
-            .collect()
-    };
-    let above: Vec<Vec<_>> = (0..policies.len()).map(read).collect();
-    let types = rsc_analysis::Types::new(facts, code, store);
-    let krate = Krate::new(facts, &types);
-    let limits = types::Limits {
-        avoid_breaking_exported_api: config
-            .boolean("avoid-breaking-exported-api")
-            .filter(|_| config.sets("avoid-breaking-exported-api"))
-            .unwrap_or(true),
-        complexity: setting(config, "type-complexity-threshold", 250),
-        vec_box: setting(config, "vec-box-size-threshold", 4096),
-    };
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    // A file has the version of its `mod` item, which stands in an earlier file.
-    let mut scopes: Vec<Scopes> = Vec::new();
-    for (file, ((path, tree), policy)) in facts.files().zip(&policies).enumerate() {
-        let around = facts
-            .declaration(file)
-            .and_then(|(parent, offset)| Some(scopes.get(parent)?.at(offset)));
-        scopes.push(Scopes::read(tree.root(), around.unwrap_or(version)));
-        // The selected branch of a `cfg_if!` is a second tree of its file. The file holds it as a macro call.
-        if !seen.insert(path) {
-            continue;
-        }
-        let policy = match policy {
-            Ok(policy) => policy,
-            Err(e) => {
-                out.push((file, Err(e.clone())));
-                continue;
-            }
-        };
-        let root = tree.root();
-        let scopes = &scopes[file];
-        // A check that reads one version runs once for each version of the file. A finding counts in the run of the
-        // version at its place.
-        let minors = scopes.minors();
-        let counts = |minor: u32, hit: &SourceMatch<'_>| scopes.at(hit.range.start).0 == minor;
-        let levels = Levels {
-            above: &above[file],
-            policy,
-        };
-        let exports = Exports {
-            krate: &krate,
-            file,
-            levels: Some(levels),
-        };
-        // A rule can be on in part of the file when the file names it or one of its groups.
-        let text = src(root);
-        let named: BTreeSet<&str> = text
-            .match_indices("clippy::")
-            .filter_map(|(i, _)| {
+    // A rule can be on in a part of the crate when a file names it or one of its groups.
+    let named: BTreeSet<&str> = facts
+        .files()
+        .flat_map(|(_, tree)| {
+            let text = src(tree.root());
+            text.match_indices("clippy::").filter_map(move |(i, _)| {
                 text.get(i..)?
                     .split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':')
                     .next()
             })
-            .collect();
-        let enabled = |rule: &'static str| {
-            clippy(rule).is_some_and(|e| {
-                inherit(file, e).is_none_or(|l| l != Level::Allow) || e.selectors().any(|s| named.contains(s))
-            })
+        })
+        .collect();
+    let selected = Selected::new(|rule| {
+        clippy(rule).is_some_and(|e| levels.above(e) != Some(Level::Allow) || e.selectors().any(|s| named.contains(s)))
+    });
+    let types = rsc_analysis::Types::new(facts, code, store);
+    let krate = Krate::new(facts, &types, package, levels);
+    let config = package.config;
+    let limits = types::Limits {
+        avoid_breaking_exported_api: config.boolean("avoid-breaking-exported-api") != Some(false),
+        complexity: config.integer("type-complexity-threshold").unwrap_or(u64::MAX),
+        vec_box: config.integer("vec-box-size-threshold").unwrap_or(u64::MAX),
+    };
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (file, (path, tree)) in facts.files().enumerate() {
+        // The selected branch of a `cfg_if!` is a second tree of its file. The file holds it as a macro call.
+        if !seen.insert(path) {
+            continue;
+        }
+        if let Some(error) = &errors[file] {
+            out.push((file, Err(error.clone())));
+            continue;
+        }
+        let root = tree.root();
+        let scopes = &krate.files[file].scopes;
+        let cx = Cx {
+            krate: &krate,
+            config,
+            file,
+            root,
+            minor: u32::MAX,
+            item: None,
+            top: None,
+            inner: None,
+            outer: None,
         };
+        let mut found = Output::default();
+        walk(cx, &selected, &mut found);
+        let found = found.0;
         // The driver lints after `cfg` removes code. An item without facts is removed.
         // A macro call, a `macro_rules!` and an extern block have no facts of their own.
         let dead: Vec<Span> = nodes(root, N::Item)
-            .filter(|n| facts.item(file, *n).is_none() && !word(*n, "!") && !(word(*n, "extern") && word(*n, "{")))
+            .filter(|n| facts.item(file, *n).is_none())
+            .filter(|n| !matches!(form(*n), Form::Item | Form::MacroRules | Form::ExternBlock))
             .map(|n| n.range())
             .collect();
         let mut emit = |site: usize, since: u32, definition: Option<(usize, usize)>, hit: SourceMatch<'f>| {
@@ -239,137 +382,42 @@ pub fn check_crate<'f>(
             if removed && !EARLY.contains(&hit.rule) {
                 return;
             }
-            if off_in_tests(hit.rule, config) && (in_tests(root, r.start) || exports.above(in_tests)) {
+            if off_in_tests(hit.rule, config) && (in_tests(root, r.start) || cx.above(in_tests)) {
                 return;
             }
             let Some(e) = clippy(hit.rule) else { return };
-            let off = |(f, at): (usize, usize)| on(f, e, at).is_none();
-            if let Some(l) = on(file, e, site).filter(|_| !definition.is_some_and(off)) {
+            let on = |file, at| krate.levels.at(facts, file, e, at).filter(|l| *l != Level::Allow);
+            if let Some(l) = on(file, site).filter(|_| definition.is_none_or(|(f, at)| on(f, at).is_some())) {
                 out.push((file, Ok((l, hit))));
             }
         };
-        // The files below the directory of the module, by their path in that directory.
-        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let dir = match name {
-            "mod.rs" | "lib.rs" | "main.rs" => parent,
-            _ => path.strip_suffix(".rs").unwrap_or(path),
-        };
-        let files: Vec<(&str, &str)> = facts
-            .files()
-            .filter_map(|(p, t)| {
-                let p = if dir.is_empty() {
-                    p
-                } else {
-                    p.strip_prefix(dir)?.strip_prefix('/')?
-                };
-                Some((p, str::from_utf8(t.source()).ok()?))
-            })
-            .collect::<BTreeMap<_, _>>()
-            .into_iter()
-            .collect();
-        for mut group in [
-            // `0` is a start value: a group that depends on the Rust version gets each version before its run.
-            Group::Signatures,
-            Group::Bindings(4),
-            Group::Operators(0),
-            Group::Patterns(0),
-            Group::Loops,
-            Group::Format {
-                minor: 0,
-                mixed: true,
-                macros: package.macros,
-            },
-            Group::Docs(None),
-            Group::Numbers,
-            Group::Booleans(0),
-            Group::Spans,
-            Group::Statements,
-            Group::Storage,
-            Group::Definitions(0),
-            Group::Strings,
-            Group::Lifetimes,
-            Group::Traits,
-            Group::Members,
-            Group::Branches,
-            Group::Options,
-            Group::Arithmetic(0),
-            Group::Expressions,
-            Group::Collections,
-            Group::Iterators(0),
-            Group::Methods(0),
-            Group::Borrows,
-            Group::Platform,
-            Group::External,
-            Group::Standard,
-            Group::Imports {
-                limit: 2,
-                rename: ("", ""),
-                crates: package.crates,
-            },
-            Group::Spelling {
-                minimum: 1,
-                nesting: 0,
-                module: None,
-                allowed: &["i", "j", "x", "y", "z", "w", "n"],
-            },
-            Group::Modules {
-                files: &files,
-                limit: 1_000_000,
-                braces: &[],
-                ordering: &["enum", "impl", "module", "struct", "trait"],
-            },
-            Group::Settings(25),
-            Group::Futures {
-                sizes: &[],
-                limit: 16_384,
-                held: &[],
-            },
-            Group::Layout {
-                frames: &[],
-                array: 16_384,
-                stack: 512_000,
-                by_value: 256,
-                variant: 200,
-            },
-            Group::Flow(&[]),
-            Group::Macros(&[]),
-        ] {
-            let runs = if group.minor().is_some() {
-                &minors[..]
-            } else {
-                &minors[..1]
-            };
-            for &minor in runs {
-                if let Some(m) = group.minor() {
-                    *m = minor;
-                }
-                for report in compare(root, group, enabled, exports, config) {
-                    let hit = report.finding;
-                    // An included report refers to other source.
-                    if !report.included && (runs.len() == 1 || counts(minor, &hit)) {
-                        let site = hit.range.end.saturating_sub(1).max(hit.range.start);
-                        emit(site, report.since, report.definition, hit);
-                    }
-                }
+        for mut report in found {
+            if nested(root, &report) {
+                continue;
             }
-        }
-        let mut versions = Output::default();
-        versions::run(root, &mut versions, exports, scopes);
-        for report in versions.0 {
+            // The text of a rule on documentation is itself a comment.
+            if !docs::ROWS
+                .iter()
+                .chain(gaps::ROWS)
+                .any(|r| r.0.contains(&report.finding.rule))
+            {
+                keep_comments(root, &mut report.finding);
+            }
             let hit = report.finding;
-            emit(hit.range.start, 0, None, hit);
+            let site = hit.range.end.saturating_sub(1).max(hit.range.start);
+            emit(site, report.since, report.definition, hit);
         }
-        for &minor in &minors {
+        for &minor in &scopes.minors() {
             let mut own = |mut hit: SourceMatch<'f>| {
                 hit.proved |= hit.rule == SINGLE_COMPONENT_PATH_IMPORTS
                     && facts.files().nth(1).is_none()
                     && matches!(hit.change, Change::Remove(_))
                     && direct_imports(tree);
-                if counts(minor, &hit) {
+                if scopes.at(hit.range.start).0 == minor {
                     emit(hit.site, 0, None, hit);
                 }
             };
-            let mut checks = SourceChecks::default().minimum(minor).exports(exports);
+            let mut checks = SourceChecks::default().minimum(minor).exports(cx.public_module());
             for node in root.descendants() {
                 checks.visit(node, |_, _| true, &mut own);
             }
@@ -406,7 +454,7 @@ pub fn check_crate<'f>(
             {
                 for hit in found {
                     // `core` has the trait `Error` from this version.
-                    let error = hit.rule == "clippy::result_unit_err" && exports.krate.no_std != Some(false);
+                    let error = hit.rule == "clippy::result_unit_err" && krate.no_std != Some(false);
                     emit(hit.site, if error { 81 } else { 0 }, None, hit);
                 }
             }
@@ -414,9 +462,41 @@ pub fn check_crate<'f>(
     }
     // This rule also reads the selected branch of a `cfg_if!`.
     for (file, report) in reachability::run(facts) {
-        if let Some(level) = on(file, reachability::RULE, report.finding.range.start) {
+        let level = krate
+            .levels
+            .at(facts, file, reachability::RULE, report.finding.range.start);
+        if let Some(level) = level.filter(|l| *l != Level::Allow) {
             out.push((file, Ok((level, report.finding))));
         }
     }
     out
+}
+
+// Drop an edit that removes a comment. An edit can move one.
+fn keep_comments(root: Node<'_>, hit: &mut SourceMatch<'_>) {
+    let comments = |r: &Span| {
+        let r = r.clone();
+        let holds = |c: &Node<'_>| c.range().start <= r.start && r.end <= c.range().end;
+        let around = std::iter::successors(Some(root), |n| n.child_nodes().find(holds)).last();
+        let around = around.unwrap_or(root);
+        around
+            .tokens()
+            .filter(|(k, _)| matches!(k, Kind::LineComment(_) | Kind::BlockComment(_)))
+            .map(|(_, c)| c)
+            .filter(move |c| r.start < c.end && c.start < r.end)
+    };
+    let lost =
+        |r: &Span, texts: &[&str]| comments(r).any(|c| !texts.iter().any(|t| t.contains(slice(root, c.clone()))));
+    if match &hit.change {
+        Change::Proposal(_, text) => lost(&hit.range, &[text.as_ref()]),
+        Change::Suggest(r, _, text) => lost(r, &[text.as_str()]),
+        Change::Multipart(_, parts) => {
+            let texts: Vec<_> = parts.iter().map(|(_, t)| t.as_str()).collect();
+            parts.iter().any(|(r, _)| lost(r, &texts))
+        }
+        Change::Alternatives(_, choices) => choices.iter().flatten().any(|(r, t)| lost(r, &[t.as_str()])),
+        _ => false,
+    } {
+        (hit.change, hit.proved) = (Change::None, false);
+    }
 }

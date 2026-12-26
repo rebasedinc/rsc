@@ -1,7 +1,11 @@
 use super::*;
 use rsc_resolve::{Named, PRELUDE};
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, api: bool) {
+pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+
+fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
+    let root = cx.root;
+    let api = cx.config.boolean("avoid-breaking-exported-api").unwrap_or(true);
     // A trait fixes the parameters of its methods.
     let fixed: Vec<usize> = nodes(root, N::Item)
         .filter(|n| word(*n, "trait") || word(*n, "impl") && word(*n, "for"))
@@ -25,10 +29,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, api: b
                 let trait_impl = traits
                     .iter()
                     .any(|r| r.start < i.range().start && i.range().end <= r.end);
-                lifetime(i, g, trait_impl, exports, out);
+                lifetime(i, g, trait_impl, cx, out);
                 // The setting `avoid-breaking-exported-api` keeps the parameters of an exported function.
-                if !fixed.contains(&i.range().start) && (!api || exports.private(i)) {
-                    parameters::unused(i, g, exports, out);
+                if !fixed.contains(&i.range().start) && (!api || cx.private(i)) {
+                    parameters::unused(i, g, cx, out);
                 }
                 bounds(i, g, out);
             } else if word(i, "impl") {
@@ -158,7 +162,7 @@ struct Lifetimes<'a> {
 }
 
 impl<'a> Lifetimes<'a> {
-    fn scan(&mut self, n: Node<'a>, i: Node<'_>, exports: Exports<'_>) {
+    fn scan(&mut self, n: Node<'a>, i: Node<'_>, cx: &Cx<'_>) {
         // The path at its last name, with whether it names a trait.
         let paths: Vec<(usize, Node<'_>, bool)> = nodes(n, N::Type)
             .flat_map(|t| {
@@ -230,7 +234,7 @@ impl<'a> Lifetimes<'a> {
                     );
                     if !(path || explicit || keyword) {
                         self.uncertain |= match paths.iter().find(|(at, ..)| *at == r.start) {
-                            Some((_, p, bounds)) => hides(*p, *bounds, i, exports),
+                            Some((_, p, bounds)) => hides(*p, *bounds, i, cx),
                             None => !FREE.contains(t),
                         };
                     }
@@ -255,11 +259,11 @@ fn last_name(path: Node<'_>) -> Option<usize> {
 
 /// Whether a path without a lifetime argument in the signature of `i` can hide a lifetime. The declaration of the crate
 /// decides. No trait of the standard library has a lifetime parameter, and `bounds` tells that the path names a trait.
-fn hides(path: Node<'_>, bounds: bool, i: Node<'_>, exports: Exports<'_>) -> bool {
+fn hides(path: Node<'_>, bounds: bool, i: Node<'_>, cx: &Cx<'_>) -> bool {
     let names = defaults::words(path);
     let known = names.last().is_some_and(|name| FREE.contains(name));
-    match exports.krate.facts.named(exports.file, i.range().start, &names, false) {
-        Some(Named::Local(file, start)) => exports
+    match cx.krate.facts.named(cx.file, i.range().start, &names, false) {
+        Some(Named::Local(file, start)) => cx
             .definition(file, start)
             .is_none_or(|d| child(d, N::Generics).is_some_and(|g| child(g, N::LifetimeParameter).is_some())),
         // A generic parameter or a name of the prelude.
@@ -291,7 +295,7 @@ fn parameter(i: Node<'_>, names: &[&str]) -> bool {
 /// Elision is impossible with a lifetime in a bound or a `where` clause, a lifetime of the enclosing item, a trait
 /// object with its own lifetime, an own lifetime in `impl`, `dyn` or `fn(..)`, or a named lifetime in the body.
 /// The edit removes each elidable parameter and its comma, `'a ` after `&`, and turns other uses into `'_`.
-fn lifetime(i: Node<'_>, g: Node<'_>, trait_impl: bool, exports: Exports<'_>, out: &mut Output) {
+fn lifetime(i: Node<'_>, g: Node<'_>, trait_impl: bool, cx: &Cx<'_>, out: &mut Output) {
     let names: Vec<_> = g.child_nodes().filter(|n| n.kind() == N::LifetimeParameter).collect();
     if names.is_empty() {
         return;
@@ -318,7 +322,7 @@ fn lifetime(i: Node<'_>, g: Node<'_>, trait_impl: bool, exports: Exports<'_>, ou
                 && occurrences(i, id).take(2).count() == 1
         })
         .collect();
-    elide(i, g, &names, &ids, exports, out);
+    elide(i, g, &names, &ids, cx, out);
     for n in unused {
         out.add(
             "clippy::extra_unused_lifetimes",
@@ -328,7 +332,7 @@ fn lifetime(i: Node<'_>, g: Node<'_>, trait_impl: bool, exports: Exports<'_>, ou
     }
 }
 
-fn elide(i: Node<'_>, g: Node<'_>, names: &[Node<'_>], ids: &[&str], exports: Exports<'_>, out: &mut Output) {
+fn elide(i: Node<'_>, g: Node<'_>, names: &[Node<'_>], ids: &[&str], cx: &Cx<'_>, out: &mut Output) {
     let sig = signature(i);
     let uses_own = |n: Node<'_>| ids.iter().any(|id| occurrences(n, id).next().is_some());
     let foreign = i.tokens().any(|(k, r)| {
@@ -369,14 +373,14 @@ fn elide(i: Node<'_>, g: Node<'_>, names: &[Node<'_>], ids: &[&str], exports: Ex
     let mut inputs = Lifetimes::default();
     for p in params(i) {
         match child(p, N::Type) {
-            Some(t) => inputs.scan(t, i, exports),
+            Some(t) => inputs.scan(t, i, cx),
             // `&self`, `&'a self` or `&mut self`.
-            None => inputs.scan(p, i, exports),
+            None => inputs.scan(p, i, cx),
         }
     }
     let mut output = Lifetimes::default();
     if let Some(t) = child(i, N::Type) {
-        output.scan(t, i, exports);
+        output.scan(t, i, cx);
     }
     if inputs.object || output.object || inputs.nested.iter().chain(&output.nested).any(|n| ids.contains(n)) {
         return;
@@ -476,10 +480,8 @@ fn report(
             }
         }
     }
-    let mut spans = defs;
     let mut named = false;
     for (r, by_ref) in uses {
-        spans.push(r.clone());
         if *by_ref {
             let gap = slice(i, r.end..i.range().end);
             edits.push((r.start..r.end + gap.len() - gap.trim_start().len(), String::new()));
@@ -497,9 +499,10 @@ fn report(
     } else {
         "clippy::needless_lifetimes"
     };
-    let first = spans.remove(0);
+    let Some(first) = defs.into_iter().chain(uses.iter().map(|(r, _)| r.clone())).next() else {
+        return;
+    };
     let hit = out.add(rule, message, first);
-    hit.locations = spans;
     if edit {
         hit.parts(MACHINE, edits);
     }
@@ -572,13 +575,12 @@ fn bounds(i: Node<'_>, g: Node<'_>, out: &mut Output) {
             }
         }
     }
-    if let (Some(r), Some(copy), Some(edit)) = (sub(g, "?Sized"), token(g, "Copy"), sub(g, " + ?Sized")) {
+    if let (Some(r), Some(_), Some(edit)) = (sub(g, "?Sized"), token(g, "Copy"), sub(g, " + ?Sized")) {
         out.add(
             "clippy::needless_maybe_sized",
             "`?Sized` bound is ignored because of a `Sized` requirement",
             r,
         )
-        .also(copy)
         .edit(edit, REVIEW, "");
     }
     let mut seen = Vec::new();

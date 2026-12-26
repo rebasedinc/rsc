@@ -20,7 +20,7 @@ fn leading(root: Node<'_>, range: Span) -> Span {
 }
 
 /// The pinned `map_with_unused_argument_over_ranges`: a `map` over a range whose closure ignores each number.
-pub(super) fn counted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn counted<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let (range, Some(closure)) = (unwrapped(call.receiver), Closure::of(f)) else {
         return;
     };
@@ -76,7 +76,7 @@ pub(super) fn counted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out
 }
 
 /// The pinned `map_err_ignore`: a closure that ignores the error that it replaces.
-pub(super) fn ignored<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn ignored<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let closure = Closure::of(f).filter(|c| matches!(c.parameters[..], [p] if src(p) == "_") && !word(c.node, "move"));
     if let (Some(closure), Some(Ty::Std("Result", _))) = (closure, body.own(call)) {
         let start = closure.node.range().start;
@@ -89,7 +89,7 @@ pub(super) fn ignored<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out
 }
 
 /// The pinned `format_collect`: a `String` for each item of an iterator.
-pub(super) fn formatted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn formatted<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let mut value = Closure::of(f).map(|c| unwrapped(c.body));
     // Each step enters a child, so the depth of the tree bounds the loop.
     while let Some(block) = value.filter(|v| v.kind() == N::Block) {
@@ -105,7 +105,7 @@ pub(super) fn formatted<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, o
 }
 
 /// The pinned `manual_inspect`: a `map` whose closure reads its parameter and gives it back.
-pub(super) fn inspected<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+pub(super) fn inspected<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
     let typed = body.typed;
     let own = matches!(body.own(call), Some(Ty::Std("Option" | "Result", _)));
     let Some(closure) = Closure::of(f).filter(|c| c.body.kind() == N::Block) else {
@@ -157,7 +157,7 @@ pub(super) fn inspected<'a>(body: &Body<'_, 'a>, call: &Call<'a>, f: Node<'a>, o
             }
             N::Postfix if base && reference => {}
             N::Postfix if base && text.ends_with(')') => return,
-            N::Postfix if base && !text.ends_with(']') => match usage(typed, closure.body, &at) {
+            N::Postfix if base && !text.ends_with(']') => match usage(body, closure.body, &at) {
                 Use::Shared => {}
                 Use::Unknown | Use::Exclusive => return,
                 Use::Value => copied = true,

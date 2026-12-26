@@ -5,7 +5,7 @@ use references::prefix;
 use std::cmp::Ordering;
 
 /// The pinned `unnecessary_min_or_max`: `min` or `max` with a limit of the type, or on two known numbers.
-pub(super) fn limited<'a>(body: &Body<'_, 'a>, call: &Call<'a>, other: Node<'a>, out: &mut Output) {
+pub(super) fn limited<'a>(body: &Body<'a>, call: &Call<'a>, other: Node<'a>, out: &mut Output) {
     let known = [call.receiver, other].map(|n| body.counted(n));
     // A literal without a suffix takes the type of the other side.
     let ty = match body.typed.ty(call.receiver) {
@@ -45,7 +45,7 @@ pub(super) fn limited<'a>(body: &Body<'_, 'a>, call: &Call<'a>, other: Node<'a>,
 }
 
 /// The pinned `manual_saturating_arithmetic`: a checked operation with the limit in the place of `None`.
-pub(super) fn saturating<'a>(body: &Body<'_, 'a>, call: &Call<'a>, checked: &Call<'a>, out: &mut Output) {
+pub(super) fn saturating<'a>(body: &Body<'a>, call: &Call<'a>, checked: &Call<'a>, out: &mut Output) {
     let (Some(operator), [operand], Some((least, greatest))) = (
         checked.name.strip_prefix("checked_"),
         &checked.args[..],
@@ -98,7 +98,7 @@ pub(super) fn saturating<'a>(body: &Body<'_, 'a>, call: &Call<'a>, checked: &Cal
 }
 
 /// The pinned `swap_with_temporary` for two references to values of the type `own`.
-pub(super) fn swapped<'a>(body: &Body<'_, 'a>, n: Node<'a>, own: &Ty, sides: [Node<'a>; 2], out: &mut Output) {
+pub(super) fn swapped<'a>(body: &Body<'a>, n: Node<'a>, own: &Ty, sides: [Node<'a>; 2], out: &mut Output) {
     // The place of a side with a `*` for each further dereference, or the temporary value behind its `&mut`.
     let side = |n: Node<'a>| {
         let Some((_, value)) = prefix(unwrapped(n)).filter(|(sign, _)| *sign == "&mut") else {
@@ -159,7 +159,7 @@ pub(super) fn swapped<'a>(body: &Body<'_, 'a>, n: Node<'a>, own: &Ty, sides: [No
 }
 
 /// The pinned `unnecessary_fallible_conversions` for a call of `try_into` or of a `path` to `try_from` or `try_into`.
-pub(super) fn converted<'a>(body: &Body<'_, 'a>, n: Node<'a>, path: Option<Node<'a>>, out: &mut Output) {
+pub(super) fn converted<'a>(body: &Body<'a>, n: Node<'a>, path: Option<Node<'a>>, out: &mut Output) {
     let selected = |name: &str| body.typed.selected(path.unwrap_or(n), &format!("convert::Try{name}"));
     let (title, short, types) = match (selected("From::try_from"), selected("Into::try_into")) {
         (Some(types), _) => ("From", "from", types),
@@ -215,7 +215,7 @@ pub(super) fn converted<'a>(body: &Body<'_, 'a>, n: Node<'a>, path: Option<Node<
     }
 }
 
-impl<'a> Body<'_, 'a> {
+impl<'a> Body<'a> {
     // Whether a value of a type has no bytes.
     fn sizeless(&self, ty: &Ty) -> bool {
         match ty {
@@ -260,7 +260,7 @@ impl<'a> Body<'_, 'a> {
 }
 
 /// The pinned `useless_nonzero_new_unchecked`.
-pub(super) fn nonzero<'a>(body: &Body<'_, 'a>, n: Node<'a>, path: Node<'a>, value: Node<'a>, out: &mut Output) {
+pub(super) fn nonzero<'a>(body: &Body<'a>, n: Node<'a>, path: Node<'a>, value: Node<'a>, out: &mut Output) {
     let Some((owner, _)) = src(path).rsplit_once("::") else {
         return;
     };
@@ -284,7 +284,7 @@ pub(super) fn nonzero<'a>(body: &Body<'_, 'a>, n: Node<'a>, path: Node<'a>, valu
 }
 
 /// The pinned `zst_offset`, `ptr_offset_with_cast` and `ptr_offset_by_literal`.
-pub(super) fn offset<'a>(body: &Body<'_, 'a>, call: &Call<'a>, by: Node<'a>, out: &mut Output) {
+pub(super) fn offset<'a>(body: &Body<'a>, call: &Call<'a>, by: Node<'a>, out: &mut Output) {
     let Some(ty) = body.typed.ty(call.receiver) else { return };
     let whole = body.span(call.node);
     if let Ty::Std("*const" | "*mut" | "NonNull", args) = &ty
@@ -345,7 +345,7 @@ pub(super) fn offset<'a>(body: &Body<'_, 'a>, call: &Call<'a>, by: Node<'a>, out
 }
 
 /// The pinned `unit_hash`.
-pub(super) fn hashed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, state: Node<'a>, out: &mut Output) {
+pub(super) fn hashed<'a>(body: &Body<'a>, call: &Call<'a>, state: Node<'a>, out: &mut Output) {
     if body.typed.ty(call.receiver) == Some(Ty::Tuple(Vec::new())) {
         out.add(
             "clippy::unit_hash",
@@ -357,7 +357,7 @@ pub(super) fn hashed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, state: Node<'a>, 
 }
 
 /// The pinned `uninit_assumed_init`: `MaybeUninit::uninit().assume_init()`.
-pub(super) fn assumed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn assumed<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let uninit = unwrapped(call.receiver);
     let path = first(uninit).filter(|p| p.kind() == N::Path && src(uninit).ends_with("()"));
     if path.is_some_and(|p| leaf(p) == Some("uninit"))
@@ -378,7 +378,7 @@ pub(super) fn assumed<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output
 }
 
 /// The pinned `mut_mutex_lock`: a lock through `&mut`, which no other owner can hold.
-pub(super) fn locked<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output) {
+pub(super) fn locked<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
     let ty = body.typed.ty(call.receiver);
     let mut at = ty.as_ref().filter(|ty| ty.is_ref());
     // Each step enters a part of the type.
@@ -396,7 +396,7 @@ pub(super) fn locked<'a>(body: &Body<'_, 'a>, call: &Call<'a>, out: &mut Output)
 }
 
 /// The pinned `waker_clone_wake`.
-pub(super) fn woken<'a>(body: &Body<'_, 'a>, call: &Call<'a>, clone: &Call<'a>, out: &mut Output) {
+pub(super) fn woken<'a>(body: &Body<'a>, call: &Call<'a>, clone: &Call<'a>, out: &mut Output) {
     if body.standard(call.receiver) == Some("Waker") {
         out.add(
             "clippy::waker_clone_wake",
@@ -408,7 +408,7 @@ pub(super) fn woken<'a>(body: &Body<'_, 'a>, call: &Call<'a>, clone: &Call<'a>, 
 }
 
 /// The pinned `seek_from_current` and `seek_to_start_instead_of_rewind`.
-pub(super) fn sought<'a>(body: &Body<'_, 'a>, call: &Call<'a>, to: Node<'a>, out: &mut Output) {
+pub(super) fn sought<'a>(body: &Body<'a>, call: &Call<'a>, to: Node<'a>, out: &mut Output) {
     let to = unwrapped(to);
     let (Some(path), true) = (first(to), arg(to).is_some_and(|n| src(unwrapped(n)) == "0")) else {
         return;
@@ -438,13 +438,7 @@ pub(super) fn sought<'a>(body: &Body<'_, 'a>, call: &Call<'a>, to: Node<'a>, out
 }
 
 /// The pinned `io_other_error`: `io::Error::new(ErrorKind::Other, error)`.
-pub(super) fn failed<'a>(
-    body: &Body<'_, 'a>,
-    n: Node<'a>,
-    path: Node<'a>,
-    [kind, error]: [Node<'a>; 2],
-    out: &mut Output,
-) {
+pub(super) fn failed<'a>(body: &Body<'a>, n: Node<'a>, path: Node<'a>, [kind, error]: [Node<'a>; 2], out: &mut Output) {
     if body.minor >= 74
         && body.foreign(path, "io::Error::new")
         && body.foreign(body.initial(kind), "io::ErrorKind::Other")

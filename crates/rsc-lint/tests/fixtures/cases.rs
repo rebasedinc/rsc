@@ -92,12 +92,6 @@ pub(super) fn spelling(native: bool) -> Vec<Finding> {
         ),
         warning("clippy::excessive_nesting", 247..282, "this block is too nested", &[]),
         warning(
-            "clippy::definition_in_module_root",
-            0..17,
-            "definition in module root file",
-            &[],
-        ),
-        warning(
             "clippy::four_forward_slashes",
             18..56,
             "this item has comments with 4 forward slashes (`////`). These look like doc comments, but they aren't",
@@ -1116,18 +1110,6 @@ pub(super) fn modules(_native: bool) -> Vec<Finding> {
             &[(146..161, MACHINE, "print!{\"hello\"}")],
         ),
         warning(
-            "clippy::mod_module_files",
-            0..0,
-            "`mod.rs` files are not allowed, found `tree/mod.rs`",
-            &[],
-        ),
-        warning(
-            "clippy::self_named_module_files",
-            0..0,
-            "`mod.rs` files are required, found `other.rs`",
-            &[],
-        ),
-        warning(
             "clippy::crate_in_macro_def",
             118..123,
             "`crate` references the macro call's crate",
@@ -1144,12 +1126,6 @@ pub(super) fn modules(_native: bool) -> Vec<Finding> {
             339..348,
             "items after a test module",
             &[(325..325, MACHINE, "\nfn after(){}"), (369..382, MACHINE, "")],
-        ),
-        warning(
-            "clippy::large_include_file",
-            179..203,
-            "attempted to include a large file",
-            &[],
         ),
         warning(
             "clippy::arbitrary_source_item_ordering",
@@ -1290,12 +1266,6 @@ pub(super) fn futures(native: bool) -> Vec<Finding> {
             802..820,
             "non-binding `let` on a synchronization lock",
             &[],
-        ),
-        warning(
-            "clippy::large_futures",
-            980..985,
-            "large future with a size of 2050 bytes",
-            &[(980..985, UNSPECIFIED, "Box::pin(big())")],
         ),
         warning(
             "clippy::manual_noop_waker",
@@ -1529,12 +1499,6 @@ pub(super) fn layout(native: bool) -> Vec<Finding> {
             if native { &[] } else { &[(391..399, UNSPECIFIED, "u32")] },
         ),
         warning(
-            "clippy::large_unopt_stack_frames",
-            416..421,
-            "this function may allocate 49160 bytes on the stack",
-            &[],
-        ),
-        warning(
             "clippy::large_stack_arrays",
             438..449,
             "allocating a local array larger than 1024 bytes",
@@ -1626,18 +1590,6 @@ pub(super) fn flow(native: bool) -> Vec<Finding> {
             &[],
         ),
         warning(
-            "clippy::unit_return_expecting_ord",
-            462..465,
-            "this closure returns the unit type which also implements Ord",
-            &[],
-        ),
-        warning(
-            "clippy::diverging_sub_expression",
-            2260..2324,
-            "sub-expression diverges",
-            &[],
-        ),
-        warning(
             "clippy::missing_const_for_thread_local",
             564..587,
             "initializer for `thread_local` value can be made `const`",
@@ -1658,12 +1610,6 @@ pub(super) fn flow(native: bool) -> Vec<Finding> {
             } else {
                 &[(753..769, PLACEHOLDERS, "writeln!(f, ..)")]
             },
-        ),
-        warning(
-            "clippy::recursive_format_impl",
-            21923..21969,
-            "using `self` as `Display` in `impl Display` will cause infinite recursion",
-            &[],
         ),
         warning(
             "clippy::suspicious_arithmetic_impl",
@@ -2143,13 +2089,4 @@ pub(super) fn standard(native: bool) -> Vec<Finding> {
             ],
         ),
     ]
-}
-
-pub(super) fn macros(_native: bool) -> Vec<Finding> {
-    vec![warning(
-        "clippy::macro_use_imports",
-        34..46,
-        "`macro_use` attributes are no longer needed in the Rust 2018 edition",
-        &[(34..46, REVIEW, "use std::{panic, print};")],
-    )]
 }

@@ -34,9 +34,12 @@ const DEFAULTED: [&str; 22] = [
     "ops::SubAssign",
 ];
 
-pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
-    let types = exports.krate.types;
-    let entry = entry(exports);
+pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+
+fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
+    let root = cx.root;
+    let types = cx.krate.types;
+    let entry = entry(cx);
     // The implementation or the trait of each method, by the start of the method.
     let mut owners = BTreeMap::new();
     for f in nodes(root, N::Item) {
@@ -51,7 +54,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
         if !again && !main {
             continue;
         }
-        let Some(typed) = exports.typed(f) else { continue };
+        let Some(typed) = cx.typed(f) else { continue };
         if main {
             for call in nodes(body, N::Postfix).filter(|n| word(*n, "(") && arg(*n).is_none()) {
                 if let Some(path) = first(call).filter(|p| p.kind() == N::Path)
@@ -65,15 +68,15 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
         let owner = match owners.get(&f.range().start) {
             Some(o) if word(*o, "trait") => child(*o, N::Generics).is_none().then_some(Owner::Trait),
             Some(o) if word(*o, "for") => types
-                .implementor(exports.file, o.range().start)
-                .filter(|_| single(*o, exports, types))
+                .implementor(cx.file, o.range().start)
+                .filter(|_| single(*o, cx, types))
                 .map(Owner::Implementation),
             _ => Some(Owner::Function),
         };
         if let Some(owner) = owner.filter(|_| again) {
             let function = Function {
                 types,
-                here: (exports.file, f.range().start),
+                here: (cx.file, f.range().start),
                 node: f,
                 name: own,
                 typed,
@@ -86,14 +89,14 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
 
 // Whether a type can have only one implementation of the trait that `implementation` names, because the trait has no
 // parameter.
-fn single(implementation: Node<'_>, exports: Exports<'_>, types: &Types<'_>) -> bool {
-    let (file, start) = (exports.file, implementation.range().start);
+fn single(implementation: Node<'_>, cx: &Cx<'_>, types: &Types<'_>) -> bool {
+    let (file, start) = (cx.file, implementation.range().start);
     let path = child(implementation, N::Type).and_then(|t| child(t, N::Path));
     let Some(path) = path.filter(|p| !src(*p).contains('<')) else {
         return false;
     };
-    let plain = match exports.krate.facts.named(file, start, &defaults::words(path), false) {
-        Some(Named::Local(file, start)) => exports
+    let plain = match cx.krate.facts.named(file, start, &defaults::words(path), false) {
+        Some(Named::Local(file, start)) => cx
             .definition(file, start)
             .is_some_and(|t| child(t, N::Generics).is_none()),
         Some(Named::Foreign(whole)) => ["std::", "core::", "alloc::"].iter().any(|c| whole.starts_with(c)),
@@ -104,14 +107,14 @@ fn single(implementation: Node<'_>, exports: Exports<'_>, types: &Types<'_>) -> 
 }
 
 // The `main` function of a program. A crate without the standard library can call it again.
-fn entry(exports: Exports<'_>) -> Option<(usize, usize)> {
-    let (_, tree) = exports
+fn entry(cx: &Cx<'_>) -> Option<(usize, usize)> {
+    let (_, tree) = cx
         .krate
         .facts
         .files()
         .next()
-        .filter(|_| exports.krate.no_std == Some(false))?;
-    let root = Exports { file: 0, ..exports };
+        .filter(|_| cx.krate.no_std == Some(false))?;
+    let root = cx.other(0)?;
     let main = |i: &Node<'_>| function(*i) && name(*i) == Some("main") && root.active(*i);
     Some((0, items(tree.root()).find(main)?.range().start))
 }
@@ -208,7 +211,7 @@ impl<'n> Function<'_, 'n> {
                 }
             }
         }
-        for (name, local, calls) in kept.into_values() {
+        for (name, local, _) in kept.into_values() {
             let key = slice(root, name.clone());
             let (rule, message) = if key == "self" {
                 (
@@ -222,9 +225,6 @@ impl<'n> Function<'_, 'n> {
             let new = format!("_{}", symbol(key));
             let free = !self.typed.global(name.start, &new) && occurrences(self.node, &new).next().is_none();
             let hit = out.add(rule, message, name);
-            for (r, _) in calls {
-                hit.also(r);
-            }
             if key != "self" && free {
                 hit.parts(REVIEW, locals.names(local).map(|r| (r, new.clone())).collect());
             }

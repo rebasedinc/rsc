@@ -8,7 +8,7 @@ const FIELDS: &str = "clippy::struct_field_names";
 
 // The settings of the package for these rules.
 struct Names<'a> {
-    exports: Exports<'a>,
+    cx: Cx<'a>,
     // The smallest number of variants and of fields.
     variants: u64,
     fields: u64,
@@ -22,9 +22,13 @@ struct Names<'a> {
     prefixes: Vec<String>,
 }
 
-pub(super) fn run(root: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, out: &mut Output) {
+pub(super) const ROWS: &[Row] = &[Row(&[], Check::File(run))];
+
+fn run<'a>(cx: &Cx<'a>, out: &mut Output) {
+    let root = cx.root;
+    let config = cx.config;
     let names = Names {
-        exports,
+        cx: *cx,
         variants: config.integer("enum-variant-name-threshold").unwrap_or(3),
         fields: config.integer("struct-field-name-threshold").unwrap_or(3),
         api: config.boolean("avoid-breaking-exported-api").unwrap_or(true),
@@ -32,7 +36,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, o
         private: config.boolean("allow-private-module-inception").unwrap_or(false),
         prefixes: config.strings("allowed-prefixes").into_iter().map(camel).collect(),
     };
-    if let Some(module) = exports.declaring() {
+    if let Some(module) = cx.declaring() {
         names.module(module, root, out);
     }
     for i in nodes(root, N::Item) {
@@ -49,7 +53,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, o
 impl Names<'_> {
     // The setting keeps a name that the crate exports. Partial facts prove no private name.
     fn kept(&self, n: Node<'_>) -> bool {
-        self.api && exported(n).is_some() && !self.exports.private(n)
+        self.api && exported(n).is_some() && !self.cx.private(n)
     }
 
     // The items of a module: `declaration` is its `mod` item, and `content` is this item or its file.
@@ -168,7 +172,7 @@ impl Names<'_> {
     // The active variants or fields of a type with their names.
     fn members<'a>(&self, i: Node<'a>) -> Vec<(Node<'a>, &'a str)> {
         fields(i)
-            .filter(|f| self.exports.active(*f))
+            .filter(|f| self.cx.active(*f))
             .filter_map(|f| Some((f, label(f)?.1)))
             .collect()
     }

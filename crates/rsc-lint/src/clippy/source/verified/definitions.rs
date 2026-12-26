@@ -1,72 +1,83 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, minor: u32) {
-    let mut impls = std::collections::BTreeMap::new();
-    let mut late = Output::default();
-    let mut empty = Vec::new();
-    for i in root.descendants().filter(|n| n.kind() == N::Item) {
-        if word(i, "struct") || word(i, "enum") {
-            declaration(i, exports, out, &mut empty);
-        } else if word(i, "trait") {
-            super::lengths::declaration(i, exports, out);
-        } else if word(i, "impl") {
-            if !word(i, "for") {
-                super::lengths::implementation(i, exports, out);
-            }
-            implementation(root, i, exports, minor, out);
-            if !word(i, "for")
-                && let Some(t) = child(i, N::Type)
-                && let Some(first) = impls.insert(src(t), i)
-            {
-                late.add(
-                    "clippy::multiple_inherent_impl",
-                    "multiple implementations of this structure",
-                    i.range(),
-                )
-                .also(first.range());
-            }
-        } else if word(i, "fn") {
-            if let (Some(attr), Some(key)) = (child(i, N::Attribute), name(i))
-                && src(attr) == "#[inline]"
-                && child(i, N::Block).is_none()
-            {
-                let end = first_after(i, attr.range().end);
-                out.add(
-                    "clippy::inline_fn_without_body",
-                    format!("use of `#[inline]` on trait method `{key}` which has no body"),
-                    attr.range(),
-                )
-                .edit(attr.range().start..end, MACHINE, "");
-            }
-            if params(i).filter(is_bool).count() > 3 {
-                out.add(
-                    "clippy::fn_params_excessive_bools",
-                    "more than 3 bools in function parameters",
-                    i.range(),
-                );
-            }
-            // Each function reads its own body, so an inner function gives its findings once.
-            let typed = src(i).contains("default").then(|| exports.typed(i)).flatten();
-            let nodes = child(i, N::Block)
-                .into_iter()
-                .flat_map(|b| b.descendants_pruned(|k| k == N::Item));
-            for n in nodes {
-                if n.kind() == N::Aggregate {
-                    constructor(root, n, out);
-                } else if let Some(typed) = typed {
-                    super::defaults::unit(n, typed, exports, out);
-                }
-            }
-        }
-    }
-    out.0.extend(late.0);
-    for r in empty {
-        out.add(
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        &[
             "clippy::empty_enum_variants_with_brackets",
-            "enum variant has empty brackets",
-            r,
+            "clippy::empty_enums",
+            "clippy::empty_structs_with_brackets",
+            "clippy::exhaustive_enums",
+            "clippy::exhaustive_structs",
+            "clippy::pub_underscore_fields",
+            "clippy::struct_excessive_bools",
+            "clippy::upper_case_acronyms",
+        ],
+        Check::Node(&[Form::Struct, Form::Enum], declaration),
+    ),
+    Row(
+        &[
+            "clippy::derivable_impls",
+            "clippy::empty_drop",
+            "clippy::new_without_default",
+        ],
+        Check::Node(&[Form::Impl], implementation),
+    ),
+    Row(
+        &["clippy::multiple_inherent_impl"],
+        Check::Node(&[Form::Impl], repeated),
+    ),
+    Row(
+        &["clippy::fn_params_excessive_bools", "clippy::inline_fn_without_body"],
+        Check::Node(&[Form::Fn], signature),
+    ),
+    Row(
+        &[
+            "clippy::inconsistent_struct_constructor",
+            "clippy::init_numbered_fields",
+        ],
+        Check::Node(&[Form::Aggregate], constructor),
+    ),
+    Row(
+        &["clippy::default_constructed_unit_structs"],
+        Check::Body(&[Form::Call], super::defaults::unit),
+    ),
+];
+
+fn repeated<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let own = |i: Node<'a>| {
+        child(i, N::Type)
+            .map(src)
+            .filter(|_| form(i) == Form::Impl && !word(i, "for"))
+    };
+    let mut before = cx.krate.files[cx.file].items.range(..i.range().start);
+    if own(i).is_some() && before.any(|(_, (other, _))| own(*other) == own(i)) {
+        out.add(
+            "clippy::multiple_inherent_impl",
+            "multiple implementations of this structure",
+            i.range(),
+        );
+    }
+}
+
+fn signature<'a>(_: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    if let (Some(attr), Some(key)) = (child(i, N::Attribute), name(i))
+        && src(attr) == "#[inline]"
+        && child(i, N::Block).is_none()
+    {
+        let end = first_after(i, attr.range().end);
+        out.add(
+            "clippy::inline_fn_without_body",
+            format!("use of `#[inline]` on trait method `{key}` which has no body"),
+            attr.range(),
         )
-        .replace(REVIEW, "");
+        .edit(attr.range().start..end, MACHINE, "");
+    }
+    if params(i).filter(is_bool).count() > 3 {
+        out.add(
+            "clippy::fn_params_excessive_bools",
+            "more than 3 bools in function parameters",
+            i.range(),
+        );
     }
 }
 
@@ -78,7 +89,7 @@ fn is_bool(n: &Node<'_>) -> bool {
     child(*n, N::Type).is_some_and(|t| src(t) == "bool")
 }
 
-fn declaration(i: Node<'_>, exports: Exports<'_>, out: &mut Output, empty: &mut Vec<Span>) {
+fn declaration<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
     let Some(id) = ident(i) else { return };
     let key = slice(i, id.clone());
     let fields: Vec<_> = i.child_nodes().filter(|f| f.kind() == N::Field).collect();
@@ -86,7 +97,7 @@ fn declaration(i: Node<'_>, exports: Exports<'_>, out: &mut Output, empty: &mut 
     if enumeration && fields.is_empty() {
         out.add("clippy::empty_enums", "enum with no variants", declared(i));
     }
-    if let Some(public) = open(i, exports) {
+    if let Some(public) = open(i, cx) {
         let start = public.range().start;
         if !i
             .child_nodes()
@@ -145,7 +156,12 @@ fn declaration(i: Node<'_>, exports: Exports<'_>, out: &mut Output, empty: &mut 
         let Some(r) = ident(*f) else { continue };
         let value = slice(*f, r.clone());
         if enumeration && src(*f).ends_with("{}") {
-            empty.push(r.end..f.range().end);
+            out.add(
+                "clippy::empty_enum_variants_with_brackets",
+                "enum variant has empty brackets",
+                r.end..f.range().end,
+            )
+            .replace(REVIEW, "");
         }
         if !enumeration && child(*f, N::Visibility).is_some() && value.starts_with('_') {
             out.add(
@@ -157,13 +173,14 @@ fn declaration(i: Node<'_>, exports: Exports<'_>, out: &mut Output, empty: &mut 
     }
 }
 
-fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, minor: u32, out: &mut Output) {
+fn implementation<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
+    let root = cx.root;
     let Some(t) = i.child_nodes().filter(|n| n.kind() == N::Type).last().map(src) else {
         return;
     };
     // The pinned `check_enum` needs `#[default]` on a variant, stable since Rust 1.62.
     // The pinned edit removes the impl, derives `Default` and marks the variant with `#[default]`.
-    if minor >= 62
+    if cx.minor >= 62
         && let Some((def, v)) = enum_default(root, i, t)
     {
         let (at, mark) = (declared(def).start, declared(v).start);
@@ -221,7 +238,7 @@ fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, minor: u32,
         }
         return;
     }
-    for m in items(i).filter(|m| open(*m, exports).is_some()) {
+    for m in items(i).filter(|m| open(*m, cx).is_some()) {
         if child(m, N::Block).is_none() {
             continue;
         }
@@ -301,9 +318,10 @@ fn without_default(root: Node<'_>, t: &str) -> bool {
         })
 }
 
-fn constructor(root: Node<'_>, n: Node<'_>, out: &mut Output) {
-    let Some(t) = first(n).map(src) else { return };
-    let Some(def) = items(root).find(|i| word(*i, "struct") && name(*i) == Some(t)) else {
+fn constructor<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    let path = first(n).filter(|p| p.kind() == N::Path && src(n).ends_with('}') && cx.inner.is_some());
+    let Some(t) = path.map(src) else { return };
+    let Some(def) = items(cx.root).find(|i| word(*i, "struct") && name(*i) == Some(t)) else {
         return;
     };
     let Some((_, rest)) = src(n).split_once('{') else {

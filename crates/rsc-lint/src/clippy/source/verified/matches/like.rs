@@ -6,13 +6,7 @@ pub(super) const RULE: &str = "clippy::match_like_matches_macro";
 
 /// Check a `match`: the last arm is `_`, and each other arm gives the opposite `bool`. Only the first of two arms can have
 /// a guard. The answer tells whether the match has this form.
-pub(super) fn matched(
-    function: Node<'_>,
-    body: Option<&Body<'_, '_>>,
-    m: &Match<'_>,
-    on: On<'_>,
-    out: &mut Output,
-) -> bool {
+pub(super) fn matched(body: &Body<'_>, m: &Match<'_>, out: &mut Output) -> bool {
     let [front, middle @ .., last] = m.arms.as_slice() else {
         return false;
     };
@@ -26,7 +20,9 @@ pub(super) fn matched(
         return false;
     }
     let patterns: Vec<_> = tests().filter_map(|a| a.pattern).collect();
-    if last.pattern.map(src) != Some("_") || patterns.iter().any(|p| full(*p) && on(REDUNDANT, *p)) || commented(m.node)
+    if last.pattern.map(src) != Some("_")
+        || patterns.iter().any(|p| full(*p) && body.on(REDUNDANT, p.range().start))
+        || commented(m.node)
     {
         return false;
     }
@@ -36,33 +32,22 @@ pub(super) fn matched(
         pattern.push_str(src(guard));
     }
     let text = matches(yes, m.scrutinee, &pattern, body);
-    out.add(
-        RULE,
-        "match expression looks like `matches!` macro",
-        references::spanned(function, m.node),
-    )
-    .replace(REVIEW, text);
+    out.add(RULE, "match expression looks like `matches!` macro", body.span(m.node))
+        .replace(REVIEW, text);
     true
 }
 
 /// Check `if let P = v { true } else { false }`.
-pub(super) fn tested<'a>(
-    function: Node<'a>,
-    body: Option<&Body<'_, 'a>>,
-    n: Node<'a>,
-    [pattern, value, yes, no]: [Node<'a>; 4],
-    on: On<'_>,
-    out: &mut Output,
-) {
+pub(super) fn tested<'a>(body: &Body<'a>, n: Node<'a>, [pattern, value, yes, no]: [Node<'a>; 4], out: &mut Output) {
     let (Some(yes), Some(no)) = (constant(yes), constant(no)) else {
         return;
     };
-    if yes == no || full(pattern) && on(REDUNDANT, pattern) || commented(n) {
+    if yes == no || full(pattern) && body.on(REDUNDANT, pattern.range().start) || commented(n) {
         return;
     }
     let text = matches(yes, value, src(pattern), body);
     // The `else` part of another `if` needs its block.
-    let text = if maps::otherwise(function, n) {
+    let text = if maps::otherwise(body, n) {
         format!("{{ {text} }}")
     } else {
         text
@@ -70,17 +55,17 @@ pub(super) fn tested<'a>(
     out.add(
         RULE,
         "`if let .. else` expression looks like `matches!` macro",
-        references::spanned(function, n),
+        body.span(n),
     )
     .replace(REVIEW, text);
 }
 
 // `matches!(value, pattern)`, or its negation. A borrow of a reference goes.
-fn matches(yes: bool, value: Node<'_>, pattern: &str, body: Option<&Body<'_, '_>>) -> String {
+fn matches(yes: bool, value: Node<'_>, pattern: &str, body: &Body<'_>) -> String {
     let borrowed = prefix(bare(value))
         .filter(|(operator, _)| matches!(*operator, "&" | "&mut"))
         .map(|(_, v)| v)
-        .filter(|v| body.and_then(|b| b.typed.ty(*v)).is_some_and(|ty| ty.is_ref()));
+        .filter(|v| body.typed.ty(*v).is_some_and(|ty| ty.is_ref()));
     let not = if yes { "" } else { "!" };
     format!("{not}matches!({}, {pattern})", src(borrowed.unwrap_or(value)))
 }

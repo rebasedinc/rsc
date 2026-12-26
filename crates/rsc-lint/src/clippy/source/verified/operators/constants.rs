@@ -4,7 +4,7 @@ use super::*;
 use std::cmp::Ordering;
 
 /// The pinned `absurd_extreme_comparisons`: `x < 0` on an unsigned `x`.
-pub(super) fn extreme(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn extreme(body: &Body<'_>, o: &Operation<'_>, out: &mut Output) {
     let (a, b, strict) = match o.sign {
         "<" | "<=" => (o.left, o.right, o.sign == "<"),
         ">" | ">=" => (o.right, o.left, o.sign == ">"),
@@ -44,7 +44,7 @@ pub(super) fn extreme(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) 
             "clippy::absurd_extreme_comparisons",
             "this comparison involving the minimum or maximum element for this type contains a case that is always \
              true or always false",
-            o.span.clone(),
+            body.span(o.node),
         );
     }
 }
@@ -60,7 +60,7 @@ pub(super) fn bits(value: Value) -> Option<u128> {
 
 /// The pinned `bad_bit_mask` and `ineffective_bit_mask`: `x & 1 == 2` has one result, and `x | 1 > 3` does not need the
 /// mask.
-pub(super) fn masked(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn masked(body: &Body<'_>, o: &Operation<'_>, out: &mut Output) {
     let sides = [(o.left, o.right, o.sign), (o.right, o.left, turned(o.sign))];
     let found = sides.into_iter().find_map(|(value, limit, sign)| {
         let [a, bit, b] = binary(unwrapped(value)).filter(|[_, bit, _]| matches!(src(*bit), "&" | "|" | "^"))?;
@@ -110,11 +110,11 @@ pub(super) fn masked(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
             "this comparison's result is unaffected by the bitwise operation",
         ),
     };
-    out.add(rule, message, o.span.clone());
+    out.add(rule, message, body.span(o.node));
 }
 
 /// The pinned `verbose_bit_mask`: `x & 15 == 0`.
-pub(super) fn verbose(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn verbose(body: &Body<'_>, o: &Operation<'_>, out: &mut Output) {
     let least = body.config.integer("verbose-bit-mask-threshold").unwrap_or(1);
     if o.sign == "=="
         && arithmetic::literal(body, o.right) == Some(0)
@@ -125,7 +125,7 @@ pub(super) fn verbose(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) 
         out.add(
             "clippy::verbose_bit_mask",
             "bit mask could be simplified with a call to `trailing_zeros`",
-            o.span.clone(),
+            body.span(o.node),
         )
         .replace(
             REVIEW,
@@ -135,7 +135,7 @@ pub(super) fn verbose(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) 
 }
 
 /// The pinned `erasing_op`: `x * 0`.
-pub(super) fn erased(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn erased(body: &Body<'_>, o: &Operation<'_>, out: &mut Output) {
     let sides = [(o.left, o.right), (o.right, o.left)];
     let sides = match o.sign {
         "*" | "&" => &sides[..],
@@ -154,7 +154,7 @@ pub(super) fn erased(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
             out.add(
                 "clippy::erasing_op",
                 "this operation will always return zero. This is likely not the intended outcome",
-                o.span.clone(),
+                body.span(o.node),
             );
         }
     }
@@ -162,7 +162,7 @@ pub(super) fn erased(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
 
 /// The pinned `invalid_upcast_comparisons`: `x as u32 > 300` for an `x: u8`. The pinned rule reads the values of `x` and
 /// not the values that the cast gives, such as 4294967295 for `-1_i8 as u32`. A report needs the same result for both.
-pub(super) fn upcast(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
+pub(super) fn upcast(body: &Body<'_>, o: &Operation<'_>, out: &mut Output) {
     if !operation(o.sign).is_some_and(|path| path.starts_with("cmp::")) {
         return;
     }
@@ -209,14 +209,14 @@ pub(super) fn upcast(body: &Body<'_, '_>, o: &Operation<'_>, out: &mut Output) {
                     "because of the numeric bounds on `{}` prior to casting, this expression is always {result}",
                     src(value)
                 ),
-                o.span.clone(),
+                body.span(o.node),
             );
         }
     }
 }
 
 /// The pinned `impossible_comparisons` and `redundant_comparisons`: `x < 1 && x > 2`, and `x < 1 && x < 2`.
-pub(super) fn paired<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Output) {
+pub(super) fn paired<'a>(body: &Body<'a>, o: &Operation<'a>, out: &mut Output) {
     if o.sign != "&&" {
         return;
     }
@@ -244,31 +244,25 @@ pub(super) fn paired<'a>(body: &Body<'_, 'a>, o: &Operation<'a>, out: &mut Outpu
         return;
     }
     let lesser = left.starts_with('<');
-    let (rule, message, part) = if lesser == right.starts_with('<') {
+    let (rule, message) = if lesser == right.starts_with('<') {
         let first = match order {
             Ordering::Equal => left.ends_with('='),
             Ordering::Greater => lesser,
             Ordering::Less => !lesser,
         };
-        let [a, b] = [o.left, o.right].map(|n| body.span(unwrapped(n)));
-        if first {
-            let message = "left-hand side of `&&` operator has no effect";
-            ("clippy::redundant_comparisons", message, Some(a.start..b.start))
+        let message = if first {
+            "left-hand side of `&&` operator has no effect"
         } else {
-            let sign = src(o.node)
-                .get(a.end - o.node.range().start..)
-                .and_then(|t| t.find("&&"));
-            let message = "right-hand side of `&&` operator has no effect";
-            ("clippy::redundant_comparisons", message, sign.map(|i| a.end + i..b.end))
-        }
+            "right-hand side of `&&` operator has no effect"
+        };
+        ("clippy::redundant_comparisons", message)
     } else if order.is_eq() || order.is_lt() == lesser {
-        let message = "boolean expression will never evaluate to 'true'";
-        ("clippy::impossible_comparisons", message, None)
+        (
+            "clippy::impossible_comparisons",
+            "boolean expression will never evaluate to 'true'",
+        )
     } else {
         return;
     };
-    let hit = out.add(rule, message, o.span.clone());
-    if let Some(part) = part {
-        hit.also(part);
-    }
+    out.add(rule, message, body.span(o.node));
 }
