@@ -3,7 +3,7 @@
 //! The caller supplies the effective levels after configuration and source suppressions.
 //! A candidate is evidence for a comparison. It never authorizes an edit or replaces a driver result.
 
-pub mod cargo;
+mod cargo;
 pub mod config;
 mod formatting;
 mod numeric;
@@ -13,10 +13,7 @@ mod precedence;
 mod raw;
 mod source;
 
-pub use cargo::{
-    CARGO_COMMON_METADATA, CargoPolicy, FeatureName, NEGATIVE_FEATURE_NAMES, PackageMetadata, REDUNDANT_FEATURE_NAMES,
-    feature_names, workspace_features,
-};
+pub use cargo::{FeatureName, NEGATIVE_FEATURE_NAMES, REDUNDANT_FEATURE_NAMES, feature_names, workspace_features};
 pub use formatting::{FormattingMatch, formatting};
 pub use numeric::{NumericMatch, NumericOptions};
 pub use patterns::{PatternChecks, PatternMatch, REST_PATTERN_ACCESSIBLE_FIELD};
@@ -24,8 +21,7 @@ pub use policy::{AttributeMatch, CrateLevel, CratePolicy, Decision, LevelLimit, 
 pub use precedence::{PrecedenceMatch, precedence};
 pub use raw::{NEEDLESS_RAW_STRINGS, RawStringMatch, raw_string};
 pub use source::{
-    AttributeChecks, ItemError, ItemMatch, ItemOrigin, SourceChecks, SourceItem, SourceMatch, expressions, types,
-    verified,
+    AttributeChecks, ItemError, ItemMatch, ItemOrigin, SourceChecks, SourceItem, SourceMatch, types, verified,
 };
 
 use rsc_syntax::{NodeKind as N, SyntaxNode};

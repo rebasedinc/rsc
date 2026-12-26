@@ -82,7 +82,7 @@ Use the [pinned fixtures](xtask/src/compare.rs) and independent expected results
 
 | Comparison | What to verify |
 | --- | --- |
-| [Cargo](crates/rsc-lint/tests/fixtures/packages.rs) | Check [each rule](crates/rsc-lint/tests/clippy/cargo.rs) and all eleven findings offline. Keep both manifest labels, primary key and suggested value separate. |
+| [Feature names](crates/rsc-lint/tests/fixtures/packages.rs) | Check the three findings of one offline project. |
 | [Attributes](crates/rsc-lint/tests/fixtures/stock/attributes.rs) | Compare [spans, labels and placeholders](crates/rsc-lint/tests/fixtures/attributes.rs). Keep a warning when its edit would remove a comment. |
 | [Source](crates/rsc-lint/tests/fixtures/stock/spelling.rs) | Check [spelling](crates/rsc-lint/tests/fixtures/spelling.rs) and [structure](crates/rsc-lint/tests/fixtures/structure.rs) alone and together in Rust 2021 and 2024. Verify both ranges of a split bound and each part of a [replacement](docs/content/clippy.md#compare-a-group-of-source-rules). |
 | [Expansion](crates/rsc-lint/tests/clippy/expansion.rs) | Check forwarded items, generated modules, both suggestion spans, repeated input, directive offsets and incomplete evidence. |
@@ -119,7 +119,7 @@ cargo xtask compare-lint --feature-corpus "$capture"
 ```
 
 Each command runs the selected native tests together. The driver checks each affected fixture once with all competing rules.
-The first command keeps all six Cargo rules active. An unknown rule or missing test fails the command.
+The first command keeps both feature rules active. An unknown rule or missing test fails the command.
 
 The command writes its Markdown report after all checks pass. It pairs findings by rule, byte range and occurrence.
 A changed range leaves an unmatched finding on each side. Review messages, labels, advice and edits separately.

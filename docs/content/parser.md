@@ -137,7 +137,7 @@ For an exported template, both crates need the feature for each operation.
 | `macro_metavar_expr_concat` | `${concat(get_, $name)}` |
 
 A generated identifier keeps the template context. `uses_in` traces its operands.
-Treat `Contribution::Combined` as a spelling dependency when checking a [macro argument edit](clippy.md#check-a-macro-argument).
+Treat `Contribution::Combined` as a spelling dependency when you check an edit of a macro argument.
 
 ## Work with incomplete input
 

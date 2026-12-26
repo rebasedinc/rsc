@@ -294,19 +294,11 @@ fn fixtures() -> [Fixture; 38] {
         Fixture {
             name: "Cargo",
             tests: &[
-                "cargo::six_selectors",
-                "cargo::feature_driver_policy",
-                "cargo::priorities",
-                "cargo::priority_proposals",
-                "cargo::registry_requirements",
-                "cargo::reachable_versions",
-                "cargo::required_inputs",
-                "cargo::workspace_roots",
+                "feature_driver_policy",
                 "feature_affixes",
                 "feature_policy",
                 "crate_policy",
                 "member_policy",
-                "publication_policy",
                 "package_directives_without_build",
                 "package_directives_before_crate_cfg",
                 "package_directives_per_target",
@@ -846,51 +838,25 @@ fn cargo_findings(channel: &str, expected: &[spelling::Finding]) -> Result<(), S
     result
 }
 
-fn compare_packages(channel: &str, scratch: &Path, expected: &[spelling::Finding]) -> Result<(), String> {
-    let package = |dir: &str, manifest: &str| {
-        let path = scratch.join(dir);
-        fs::create_dir_all(path.join("src"))
-            .and_then(|()| fs::write(path.join("Cargo.toml"), manifest))
-            .and_then(|()| fs::write(path.join("src/lib.rs"), "pub fn value() -> usize { 1 }\n"))
-            .map_err(|e| format!("write {}: {e}", path.display()))
-    };
-    for (dir, name, version) in [
-        ("one", "tc2-widgets", 1),
-        ("two", "tc2-widgets", 2),
-        ("patch", "tc2-local-widget", 1),
-    ] {
-        package(
-            dir,
-            &format!("[package]\nname = \"{name}\"\nversion = \"{version}.0.0\"\nedition = \"2024\"\n"),
-        )?;
-    }
-    package("sample", packages::MANIFEST)?;
-    let root = scratch.join("sample");
+fn compare_packages(channel: &str, root: &Path, expected: &[spelling::Finding]) -> Result<(), String> {
+    fs::create_dir(root.join("src"))
+        .and_then(|()| fs::write(root.join("Cargo.toml"), packages::MANIFEST))
+        .and_then(|()| fs::write(root.join("src/lib.rs"), "pub fn value() -> usize { 1 }\n"))
+        .map_err(|e| format!("write {}: {e}", root.display()))?;
     let mut driver = library(channel);
     driver
-        .current_dir(&root)
-        .env("CARGO_HOME", scratch.join("cargo"))
+        .current_dir(root)
+        .env("CARGO_HOME", root.join("cargo"))
         .env("CARGO_NET_OFFLINE", "true")
-        .env("CLIPPY_CONF_DIR", &root)
-        .env("CARGO_MANIFEST_DIR", &root)
+        .env("CLIPPY_CONF_DIR", root)
+        .env("CARGO_MANIFEST_DIR", root)
         .env("CARGO_PKG_NAME", "tc2-attrs-next")
         .env("CARGO_PKG_VERSION", "0.1.0")
         .args(["--crate-name", "tc2_attrs_next", "-Aclippy::all"]);
-    compare_findings(
-        &format!("{channel} Cargo"),
-        driver,
-        "src/lib.rs",
-        expected,
-        |line, hit| {
-            let (path, count) = if hit.rule == "clippy::lint_groups_priority" {
-                ("Cargo.toml", 4)
-            } else {
-                ("src/lib.rs", 1)
-            };
-            line.matches(&format!(r#""file_name":"{path}""#)).count() == count
-                && matches_finding(line, packages::MANIFEST, hit)
-        },
-    )
+    let label = format!("{channel} Cargo");
+    compare_findings(&label, driver, "src/lib.rs", expected, |line, hit| {
+        line.matches(r#""file_name":"src/lib.rs""#).count() == 1 && matches_finding(line, packages::MANIFEST, hit)
+    })
 }
 
 fn compare_findings(
@@ -1000,21 +966,10 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
     };
     let no_edit = r#""suggested_replacement":null,"suggestion_applicability":null"#;
     let labeled = hit.rule == "clippy::repr_packed_without_abi";
-    let labels: &[(std::ops::Range<usize>, &str)] = if hit.rule == "clippy::lint_groups_priority" {
-        if !line.contains(&format!(r#""message":"{}","code":null,"level":"note""#, packages::NOTE)) {
-            return false;
-        }
-        packages::LABELS.as_slice()
-    } else if labeled {
-        let Some((range, text)) = &hit.related else {
+    if labeled {
+        let (Some((range, text)), Some(label)) = (&hit.related, spans.next()) else {
             return false;
         };
-        &[(range.clone(), text.as_str())]
-    } else {
-        &[]
-    };
-    for (range, text) in labels {
-        let Some(label) = spans.next() else { return false };
         if !label.starts_with(&format!(r#"{},"byte_end":{},"#, range.start, range.end))
             || !label.contains(r#""is_primary":false"#)
             || !label.contains(&format!(r#""label":{text:?}"#))

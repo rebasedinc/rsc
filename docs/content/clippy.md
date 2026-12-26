@@ -3,7 +3,7 @@
 `rsc-lint` ports Clippy rules to the syntax tree and to the facts of `rsc-resolve` and `rsc-analysis`. It starts no process.
 Until the [release condition](#release-condition) holds, Clippy decides each project result. A native finding cannot fail a project check, claim an expectation or authorize an edit.
 
-[Crate check](#check-a-crate) · [Rule catalog](#discover-rules) · [Policy](#inputs-and-scope) · [Examples](#comparison-cases) · [Macro arguments](#check-a-macro-argument) · [Proved edits](#proved-edits) · [Types](#semantic-inputs) · [Differences](#differences-from-clippy)
+[Crate check](#check-a-crate) · [Rule catalog](#discover-rules) · [Policy](#inputs-and-scope) · [Examples](#comparison-cases) · [Proved edits](#proved-edits) · [Types](#semantic-inputs) · [Differences](#differences-from-clippy)
 
 ## Compatibility rule
 
@@ -101,7 +101,6 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | --- | --- | --- |
 | `negative_feature_names` | `no-std` gives `std`. | `nostd` and `no-` have no replacement. |
 | `redundant_feature_names` | `with-x-support` gives `x-support` and `with-x`. | `support-x` keeps its name. |
-| `cargo_common_metadata` | An empty description gives one description warning. | A license file satisfies the license requirement. |
 | `allow_attributes` | `#[allow(dead_code)]` selects `allow` at `2..7`. | `#![allow(dead_code)]` is an inner attribute. |
 | `allow_attributes_without_reason` | `#[expect(dead_code)]` selects the entire attribute. | `#[allow(dead_code, reason="fixture")]` supplies a reason. |
 | `needless_pub_self` | `pub(self) mod m {}` needs no visibility. | A field has a different scope. |
@@ -230,25 +229,6 @@ Single-component imports still need the complete file. A forwarded doc comment h
    Keep expectation decisions with the host. Discard the comparison if any required fact is missing.
 5. Keep differing module paths and the first copy of each identical warning. Review generated parentheses suggestions.
    A comparison authorizes no edit.
-
-## Check a macro argument
-
-[`expanded_identity`](../../crates/rsc-lint/src/clippy/source/expressions.rs) checks an integer local plus zero in a compiler-validated view.
-One argument such as `i + 0` can produce several expressions. Each can bind a different `i`.
-
-1. Supply [expanded crate facts](parser.md#resolve-names-and-trace-macro-expansions), the path, current source bytes and the original argument range.
-2. Supply the effective Clippy level at each expanded operation and a cancellation check.
-3. Check the result before using the finding. Stale input, missing evidence or conflicting levels stop the comparison.
-   An allowed rule gives `Ok(None)`. A verified finding can still lack a safe edit.
-
-For example, `($e, stringify!($e))` observes the spelling. Deleting `+ 0` changes the string, so `Refusal::Spelling` blocks the edit.
-The same refusal protects an argument that also contributes to a generated identifier.
-The default message of `assert!` names its condition. `assert!((n + 0) as u64 == 7)` fails with `assertion failed: (n + 0) as u64 == 7`.
-That text follows each edit of the condition, so it blocks no edit. The check offers `n` there, as pinned Clippy does.
-An explicit message, as in `assert!((n + 0) as u64 == 7, "sum")`, has the same edit.
-An operand of a format call has it too, as in `format_args!("{}", (n + 0) as u64)`. The format string observes no operand.
-Before proposing an edit, the check expands the revised input and compares the uses, bindings and types again.
-The comparison writes nothing and leaves the project verdict with Clippy.
 
 ## Proved edits
 
@@ -404,47 +384,22 @@ The two suffix rules express opposite preferences. An underscore before an expon
 A mixed-case hexadecimal literal has no suggested replacement. A leading zero can produce both decimal and octal alternatives.
 Preserve the applicability of each suggestion.
 
-## Cargo inputs
+## Feature names
 
-Use [`CargoChecks::check`](../../crates/rsc-lint/src/clippy/cargo.rs) for the six Cargo comparisons.
-The host supplies the selected inputs for one invoking package. A missing required input stops the comparison.
-An empty slice means that the host verified an empty list. A disabled rule needs no input.
+[`workspace_features`](../../crates/rsc-lint/src/clippy/cargo.rs) compares the two Clippy rules on the names of Cargo features. Both default to allow.
+Clippy still decides them. The host supplies resolved Cargo metadata with the implicit features.
 
-1. Supply the original manifest and the validated Rust and Clippy settings in declaration order.
-   Identify groups with the compiler registry for each table. Keep key and value ranges in bytes.
-2. Supply the workspace members in Cargo order for the metadata and feature checks.
-3. Supply the invoking package's direct dependencies in Cargo order for `wildcard_dependencies`.
-   Use the original package name, normalized requirement and source. Include build, development and optional declarations.
-4. Supply the resolved graph only for `multiple_crate_versions`. Select the root by package identity.
-   Pass normal edges and versions in a type with semantic version ordering. Keep the resolver's target selection.
+1. Supply the feature keys of each member in Cargo order, and sort the keys of one member. Equal keys of two members give one finding.
+2. Supply the levels at the root of the crate that Clippy checks.
+   Without a compiler, give `CratePolicy::read` a callback that returns `None`.
+   The check can ignore a conditional attribute when every payload selects only `no_std`, a language feature or documentation.
+   An unknown payload, a conditional lint level, a crate condition or a forbidden override stops the comparison.
+   Keep the source selector range in `CrateLevel` separate from the diagnostic location and the manifest link.
+3. Use `FeatureName::help` for manual advice. A rename can break a dependent package.
 
-The priority check reports a group and the last individual setting at the same priority with a different level.
-It compares the Rust and Clippy tables separately. The special `warnings` setting does not participate.
-The suggestion needs review. The check withholds it at priority `-128` and for headers, reasons and comments.
-Each warning remains active in the comparison.
-
-The wildcard check ignores paths and Git sources. The pinned driver can select a sibling's dependencies when workspace order changes.
-The version check visits each reachable package once. An allowed duplicate can still lead to a different duplicate.
-The pinned driver can miss normal versions when a development dependency adds another version.
-The [independent cases](../../crates/rsc-lint/tests/clippy/cargo.rs) retain the invoking package and its reachable normal versions.
-Clippy still decides every Cargo rule.
-
-Use resolved Cargo metadata, including inherited fields and implicit features. The two feature rules and the metadata rule default to allow.
-Call `CargoPolicy::check` once per driver invocation with every member from `cargo metadata --no-deps`, in Cargo order.
-Use the invoking crate's effective levels. The metadata findings precede the feature findings.
-Pass each member's feature keys in sorted order. Identical keys across members share one set of findings in that invocation.
-For a feature comparison, pass the same sequence to `workspace_features`. Use `FeatureName::help` for manual advice.
-Without a compiler, give `CratePolicy::read` a callback that returns `None`.
-The check can ignore a conditional attribute when every payload selects only `no_std`, a language feature or documentation.
-An unknown payload, a conditional lint level, a crate condition or a forbidden override stops the comparison.
-Keep the source selector range in `CrateLevel` separate from the diagnostic location and the manifest link.
 A prefix check precedes a suffix check. A key can trigger both checks.
 The negative prefixes are `no-`, `no_`, `not-` and `not_`. The redundant prefixes use `use` or `with` and the same separators.
 The redundant suffixes are `-support` and `_support`.
-Clippy anchors the package reports at byte zero of the configuration file or crate root in the comparison fixtures.
-
-The metadata rule checks the description, license or license file, repository, keywords and categories.
-Each list requires a nonempty entry. Set `cargo-ignore-publish = true` to include private packages in that check.
 
 ## Configuration file
 

@@ -2,7 +2,7 @@
 
 mod attributes;
 mod expansion;
-pub mod expressions;
+mod expressions;
 mod items;
 mod tokens;
 pub mod types;

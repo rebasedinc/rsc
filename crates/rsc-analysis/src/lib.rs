@@ -18,8 +18,7 @@ use rsc_syntax::{Element, Kind, SyntaxNode};
 pub use locals::{Local, LocalKind, Locals};
 pub use rsc_resolve::{Written, written};
 pub use typed::{
-    Expected, INTEGERS, LocalUse, Selection, SelfKind, Size, Source, Ty, Typed, Types, Value, bounds, operation,
-    unescape,
+    Expected, INTEGERS, Selection, SelfKind, Size, Source, Ty, Typed, Types, Value, bounds, operation, unescape,
 };
 
 /// The written name of a dotted call, without the `r#` of a raw one. This alone gives no method identity.

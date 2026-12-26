@@ -220,77 +220,72 @@ fn attribute_ranges() {
     assert_eq!(policy.attributes(Allow, Allow, |_| true).count(), 0);
 }
 
-/// A private package can opt into metadata checks. A license file and a nonempty keyword each satisfy one field.
-/// Include siblings in Cargo order. A repeated key must keep each distinct affix exactly once.
+/// A final command-line allow cannot silence source warnings or forced warnings.
+/// A cap must lower a denial without losing either affix or changing the other rule.
 #[test]
-fn publication_policy() {
-    let package = rsc_lint::clippy::PackageMetadata {
-        name: "api",
-        publish: false,
-        description: "d",
-        license: "",
-        license_file: "LICENSE",
-        repository: "repo",
-        keywords: &["", "api"],
-        categories: &[""],
+fn feature_driver_policy() {
+    use rsc_lint::{
+        Level::Forbid,
+        clippy::{
+            Decision, NEGATIVE_FEATURE_NAMES as N, REDUNDANT_FEATURE_NAMES as R, RulePolicy, SourcePolicy,
+            workspace_features,
+        },
     };
-    assert_eq!(package.missing(false).count(), 0);
-    assert_eq!(
-        package.missing(true).next().unwrap().to_string(),
-        "package `api` is missing `package.categories` metadata"
-    );
-    let public = rsc_lint::clippy::PackageMetadata {
-        name: "core",
-        publish: true,
-        license_file: "",
-        ..package
+    use rsc_syntax::{Edition::E2021, parse};
+
+    let check = |text: &str, initial, cap, forced, active| {
+        let tree = parse(text.as_bytes(), E2021);
+        let source = SourcePolicy::read(&tree, 1024, |_| active).unwrap();
+        let rules = [N, R].map(|name| {
+            RulePolicy::new(name, &["clippy::cargo"], initial, Warn).with_limits(cap, forced == Some(name))
+        });
+        let [negative, redundant] = rules.each_ref().map(|rule| {
+            let Decision::Level(level) = rule.crate_level(&source, 0).1 else {
+                panic!("{text}")
+            };
+            level
+        });
+        let keys = ["_support", "no-", "no_é-support", "with-x-support", "without-std"];
+        workspace_features(keys.into_iter(), negative, redundant)
+            .map(|hit| (hit.rule, hit.level, hit.suggested))
+            .collect::<Vec<_>>()
     };
-    let members = [
-        (package, &["with-x-support"][..]),
-        (public, &["no-std", "with-x-support"][..]),
+    let warnings = vec![
+        (N, Warn, "é-support"),
+        (R, Warn, "no_é"),
+        (R, Warn, "x-support"),
+        (R, Warn, "with-x"),
     ];
-    let rules = rsc_lint::clippy::CargoPolicy {
-        metadata: Warn,
-        negative: Deny,
-        redundant: Warn,
-        ignore_publish: false,
-    };
-    let mut reports = Vec::new();
-    rules.check(&members, |rule, level, message| {
-        reports.push((rule, level, message.to_string()))
-    });
-    let metadata = "clippy::cargo_common_metadata";
-    let redundant = "clippy::redundant_feature_names";
+    let deny = "#![deny(clippy::negative_feature_names)]";
+    let group = "#![allow(clippy::cargo)]";
+    let restore = "#![warn(clippy::negative_feature_names, clippy::redundant_feature_names)]";
+    assert_eq!(check("", Warn, Forbid, None, false), warnings);
+    assert_eq!(check(deny, Warn, Forbid, None, false)[0], (N, Deny, "é-support"));
+    assert_eq!(check(deny, Warn, Warn, None, false), warnings);
+    assert_eq!(check(group, Warn, Forbid, None, false), []);
+    assert_eq!(check(group, Warn, Forbid, Some(N), false), [(N, Warn, "é-support")]);
     assert_eq!(
-        reports,
-        [
-            (
-                metadata,
-                Warn,
-                "package `core` is missing `either package.license or package.license_file` metadata".into()
-            ),
-            (
-                metadata,
-                Warn,
-                "package `core` is missing `package.categories` metadata".into()
-            ),
-            (
-                redundant,
-                Warn,
-                r#"the "with-" prefix in the feature name "with-x-support" is redundant"#.into()
-            ),
-            (
-                redundant,
-                Warn,
-                r#"the "-support" suffix in the feature name "with-x-support" is redundant"#.into()
-            ),
-            (
-                "clippy::negative_feature_names",
-                Deny,
-                r#"the "no-" prefix in the feature name "no-std" is negative"#.into()
-            ),
-        ]
+        check(
+            "#![cfg_attr(any(), allow(clippy::redundant_feature_names))]",
+            Warn,
+            Forbid,
+            None,
+            false
+        ),
+        warnings
     );
+    assert_eq!(
+        check(
+            "#![cfg_attr(all(), allow(clippy::redundant_feature_names))]",
+            Warn,
+            Forbid,
+            None,
+            true
+        ),
+        warnings[..1]
+    );
+    assert_eq!(check("", Allow, Forbid, None, false), []);
+    assert_eq!(check(restore, Allow, Forbid, None, false), warnings);
 }
 
 /// A match arm can end without a comma. An explicit marker covers one field or argument.
@@ -342,16 +337,11 @@ fn stock_controls() {
     }
 }
 
-#[path = "clippy/cargo.rs"]
-mod cargo;
 #[path = "clippy/config.rs"]
 mod config;
 
 #[path = "clippy/expansion.rs"]
 mod expansion;
-
-#[path = "fixtures/packages.rs"]
-mod packages;
 
 #[path = "fixtures/spelling.rs"]
 mod spelling;

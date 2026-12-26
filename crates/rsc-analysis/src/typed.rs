@@ -24,7 +24,7 @@ mod ty;
 
 pub use consts::{Value, unescape};
 pub use drops::Size;
-pub use places::{Expected, LocalUse};
+pub use places::Expected;
 use syntax::*;
 pub use syntax::{bounds, operation};
 pub use ty::{INTEGERS, Selection, SelfKind, Ty};
