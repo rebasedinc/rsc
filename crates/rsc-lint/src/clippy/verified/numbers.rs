@@ -1,5 +1,6 @@
 use super::*;
 use rsc_analysis::{INTEGERS, Ty};
+use rsc_resolve::Named;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
@@ -593,6 +594,10 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
 // The pinned `unnecessary_cast` to the type of the value.
 fn recast<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let Some([a, o, b]) = binary(n) else { return };
+    if src(o) == "as" && src(b).starts_with('*') {
+        pointer_cast(body, n, [a, b], out);
+        return;
+    }
     // The literal form of `unnecessary_cast` owns a numeric literal, also a negated one. A byte literal is not one.
     let numeric = |x: Node<'_>| {
         let x = bare(x);
@@ -633,6 +638,30 @@ fn recast<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
         body.span(n),
     )
     .replace(MACHINE, edit);
+}
+
+// The same rule for a raw pointer. The target states an intent when its pointee is `_`, an alias or a type below a `cfg`.
+fn pointer_cast<'a>(body: &Body<'a>, n: Node<'a>, [a, b]: [Node<'a>; 2], out: &mut Output) {
+    let typed = body.typed;
+    let Some(to) = child(b, N::Type) else { return };
+    let gated = |path: Node<'a>| {
+        let Some(Named::Local(file, start)) = typed.named(path.range().start, &defaults::words(path), false) else {
+            return false;
+        };
+        let mut parts = body.definition(file, start).into_iter().flat_map(|d| d.child_nodes());
+        parts.any(|a| a.kind() == N::Attribute && src(a).starts_with("#[cfg"))
+    };
+    let intent = || src(to).starts_with(['_', '<']) || typed.is_alias(to) || child(to, N::Path).is_some_and(gated);
+    if let Some(ty) = typed.ty(b).filter(|ty| typed.ty(a).as_ref() == Some(ty) && !intent())
+        && let Some(shown) = typed.display_paths(&ty)
+    {
+        out.add(
+            "clippy::unnecessary_cast",
+            format!("casting raw pointers to the same type and constness is unnecessary (`{shown}` -> `{shown}`)"),
+            body.span(n),
+        )
+        .replace(REVIEW, src(a).to_owned());
+    }
 }
 
 // The value of an integer literal, also negated or in parentheses.

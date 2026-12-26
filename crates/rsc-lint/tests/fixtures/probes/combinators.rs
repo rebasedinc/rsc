@@ -237,3 +237,9 @@ fn m01(x: u64) -> u32 { #[cfg(all())] let v = x; #[cfg(any())] let v: u32 = 1; v
 fn m02(x: u64) -> u64 { #[cfg(all())] let v = x; #[cfg(any())] let v: u32 = 1; v as u64 }
 fn m03(x: Turns) { #[cfg(all())] let mut v = x; #[cfg(any())] let mut v = [1u8].iter(); while let Some(a) = v.next() { see(a) } }
 fn m04(#[cfg(all())] x: Option<u8>, #[cfg(any())] x: u8) -> u8 { x.unwrap_or_else(|| 2) }
+
+// A cast of a raw pointer to its own type. The name of an alias, `_` and a type below a `cfg` state an intent.
+mod held { pub struct Cell<T>(pub T); #[cfg(all())] pub struct Gated; pub type Byte = u8; }
+fn n01<T>(p: *const u8, q: *mut T, c: *mut held::Cell<T>) { p as *const u8; (q as *mut T).is_null(); c as *mut held::Cell<T>; p as *const u8 as *const u8; }
+fn n02(p: *const u8, v: &mut Vec<u8>, s: &[[u8; 2]]) { p as *const _; p as *const held::Byte; p as *mut u8; v.as_mut_ptr() as *mut u8; s.as_ptr() as *const [u8; 2]; }
+fn n03(g: *const held::Gated, b: *const held::Byte) { g as *const held::Gated; b as *const u8; }

@@ -314,8 +314,8 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// The text of a type as rustc prints it in a diagnostic, or none for a part that has no known text here. A path
-    /// starts with `std` with `full`.
+    /// The text of a type as rustc prints it in a diagnostic, or none for a part that has no known text here. With
+    /// `full`, each name has its path.
     pub(super) fn text(&self, w: &mut World<'a>, t: T, full: bool) -> Option<String> {
         let terms = &w.cx.s.t;
         let (kind, args) = (terms.kind(t), terms.args(t).to_vec());
@@ -340,7 +340,17 @@ impl<'a> Types<'a> {
             K::Adt => {
                 let d = terms.def(t);
                 let mut name = w.cx.s.text(d).to_owned();
-                if full && !w.cx.s.flag(d, LOCAL) {
+                if full && w.cx.s.flag(d, LOCAL) {
+                    // The path has each module below the root. An item without a module has no known path.
+                    let mut up = w.cx.s.def(d).parent;
+                    if up == NO {
+                        return None;
+                    }
+                    while w.cx.s.def(up).parent != NO {
+                        name = format!("{}::{name}", w.cx.s.text(up));
+                        up = w.cx.s.def(up).parent;
+                    }
+                } else if full {
                     let known = self.standard.get(&d)?;
                     name = format!("std::{}", STANDARD.iter().find(|(_, n)| n == known)?.0);
                 }

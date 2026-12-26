@@ -850,24 +850,27 @@ impl<'a> Typed<'a> {
         self.holds(&self.show(t), "marker::StructuralPartialEq") == Some(true)
     }
 
+    /// Whether a type is the name of an alias or of a type that nobody knows. The scope is the one of an item.
+    fn alias(&self, (file, item): (usize, usize), ty: Option<SyntaxNode<'_>>) -> bool {
+        let names = ty.and_then(|ty| spelled(child(ty, N::Path)?));
+        let d = match names.and_then(|(names, _)| self.types.facts.named(file, item, &names, false)) {
+            Some(Named::Local(file, start)) => self.types.definition(file, start),
+            Some(Named::Foreign(path)) => self.types.store().path(&path, false),
+            _ => return false,
+        };
+        d == NO || self.types.store().kind(d) == Kind::Type
+    }
+
+    /// Whether a type in the function is the name of an alias or of a type that nobody knows.
+    #[must_use]
+    pub fn is_alias(&self, ty: SyntaxNode<'_>) -> bool {
+        self.alias((self.file, self.key(ty.range().start)), Some(ty))
+    }
+
     /// Whether a type alias can give the type of a value, as the pinned `is_cast_from_ty_alias` reads it: a path names
     /// a function of another crate, a function with an alias as its result, or a `let` with such a type or value.
     #[must_use]
     pub fn aliased(&self, value: SyntaxNode<'_>) -> bool {
-        let alias = |file: usize, at: usize, ty: Option<SyntaxNode<'_>>| {
-            let names = ty.and_then(|ty| spelled(child(ty, N::Path)?));
-            match names.and_then(|(names, _)| self.types.facts.named(file, at, &names, false)) {
-                Some(Named::Local(file, start)) => {
-                    let d = self.types.definition(file, start);
-                    d == NO || self.types.store().kind(d) == Kind::Type
-                }
-                Some(Named::Foreign(path)) => {
-                    let d = self.types.store().path(&path, false);
-                    d == NO || self.types.store().kind(d) == Kind::Type
-                }
-                _ => false,
-            }
-        };
         let (mut open, mut seen) = (vec![value.range()], BTreeSet::new());
         while let Some(value) = open.pop().and_then(|range| self.node(&range, None)) {
             for path in value.descendants().filter(|n| n.kind() == N::Path) {
@@ -879,7 +882,8 @@ impl<'a> Typed<'a> {
                     let cast = value
                         .and_then(|v| v.child_nodes().last())
                         .filter(|ty| ty.kind() == N::Type);
-                    if alias(self.file, self.key(start), stated) || alias(self.file, self.key(start), cast) {
+                    let scope = (self.file, self.key(start));
+                    if self.alias(scope, stated) || self.alias(scope, cast) {
                         return true;
                     }
                     open.extend(local.value.clone().filter(|_| seen.insert(index)));
@@ -890,7 +894,7 @@ impl<'a> Typed<'a> {
                         let Some((file, item)) = self.types.item(d) else {
                             return true;
                         };
-                        if alias(file, item.range().start, child(item, N::Type)) {
+                        if self.alias((file, item.range().start), child(item, N::Type)) {
                             return true;
                         }
                     }
@@ -1040,7 +1044,7 @@ impl<'a> Typed<'a> {
         self.printed(ty, false)
     }
 
-    /// The same text with the path of each standard type, such as `std::vec::Vec<u8>`.
+    /// The same text with the path of each type, such as `std::vec::Vec<module::Local>`.
     #[must_use]
     pub fn display_paths(&self, ty: &Ty) -> Option<String> {
         self.printed(ty, true)
