@@ -4,9 +4,10 @@ pub(super) const ROWS: &[Row] = &[
     Row("almost_swapped manual_swap", Check::Node(&[Form::Fn], swaps)),
     Row("temporary_assignment", Check::Node(&[Form::Binary], assignment)),
     Row(
-        "redundant_type_annotations semicolon_if_nothing_returned semicolon_inside_block semicolon_outside_block",
+        "redundant_type_annotations semicolon_inside_block semicolon_outside_block",
         Check::Node(&[Form::Statement], statement),
     ),
+    Row("semicolon_if_nothing_returned", Check::Body(&[Form::Block], unfinished)),
     Row("unnecessary_semicolon", Check::Body(&[Form::Statement], semicolon)),
     Row("redundant_closure", Check::Node(&[Form::Call, Form::Method], closures)),
     Row(
@@ -104,7 +105,7 @@ fn assignment<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
 
 // A statement in the outermost block of a function.
 fn statement<'a>(cx: &Cx<'a>, s: Node<'a>, out: &mut Output) {
-    let Some((f, block)) = cx.owner(s) else { return };
+    let Some((_, block)) = cx.owner(s) else { return };
     if let Some((_, v)) = binding(s)
         && let Some(t) = child(s, N::Type)
         && v.kind() == N::Literal
@@ -149,18 +150,21 @@ fn statement<'a>(cx: &Cx<'a>, s: Node<'a>, out: &mut Output) {
                 ],
             );
         }
-    } else if v.kind() == N::Postfix
-        && !closed
-        && src(block).contains('\n')
-        && child(f, N::Type).is_none()
-        && cx.outer.is_some_and(|o| o.range() == f.range())
-    {
+    }
+}
+
+/// A block of more than one line that gives `()` from an expression without a semicolon.
+fn unfinished<'a>(body: &Body<'a>, block: Node<'a>, out: &mut Output) {
+    let Some(value) = result(block).filter(|v| src(block).contains('\n') && !src(*v).ends_with('}')) else {
+        return;
+    };
+    if body.typed.ty(value) == Some(rsc_analysis::Ty::Tuple(Vec::new())) {
         out.add(
             "clippy::semicolon_if_nothing_returned",
             "consider adding a `;` to the last statement for consistent formatting",
-            v.range(),
+            value.range(),
         )
-        .replace(MACHINE, format!("{};", src(v)));
+        .replace(MACHINE, format!("{};", src(value)));
     }
 }
 
