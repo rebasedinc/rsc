@@ -4,7 +4,7 @@ use rsc_syntax::{Edition, Kind, lex};
 
 /// The macros of the standard prelude that an item of the file binds to another macro. That macro can read tokens
 /// that the standard one does not read. A glob import or another file can also bind one, as for rustfmt.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(super) struct Rebound {
     /// A bit for each name in `STANDARD` that a `use` item or a `macro_rules!` definition binds.
     pub(super) calls: u32,

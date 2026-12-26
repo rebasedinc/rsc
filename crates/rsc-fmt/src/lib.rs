@@ -457,10 +457,12 @@ fn layout(tree: SyntaxTree<'_>, options: Options, whole: bool) -> Result<Layout<
         Stop::Unstable(row) => FormatError::Unqualified(row_range(row)),
         Stop::Changed(row) => FormatError::Changed(row_range(row)),
     };
-    // Nothing when the engine used its budget.
+    // Nothing when the engine used its budget. An item takes from the other items the names of their macros.
     let pass = |ast: Ast<'_>| {
         let mut engine = Engine::new(&ast, Cfg::new(options), edition);
-        engine.format_file().filter(|_| !(whole && engine.lost))
+        let text = engine.format_file().filter(|_| !(whole && engine.lost))?;
+        let macros = engine.macros.map(|names| names.len());
+        Some((text, (engine.rebound, macros, engine.has_marks)))
     };
     let (text, kept) = stable(tree, pass).map_err(error)?;
     let out = line_ends::restore(text, source, edition, options.newline_style);
