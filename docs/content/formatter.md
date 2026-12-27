@@ -210,8 +210,8 @@ The documentation shows the same text before and after. Nightly rustfmt can chan
 | `Remove` | `emit_mode`, `make_backup`, `required_version` | Remove the key. It changes no layout. |
 | `Reformat` | Each other key, such as `imports_layout` or `indent_style` | Remove the key and accept the new layout, or keep rustfmt. |
 
-In Subrosa, `engine = "native"` under `[format]` in the root `subrosa.toml` selects this formatter.
-Without that key, Subrosa runs rustfmt. Keep rustfmt for a project that needs an unsupported value.
+Subrosa runs this formatter by default, also in a Cargo project.
+For a project that needs an unsupported value, `engine = "rustfmt"` under `[format]` in the root `subrosa.toml` selects rustfmt.
 
 ## Line ends
 
