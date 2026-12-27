@@ -185,17 +185,17 @@ number = 6054
 defect = "A space at the end of a row in an attribute is an error"
 source = '''
 #[case(
-    1 + 1, 
+    -1, 
     2,
 )]
-fn sum(expected: u32) {}
+fn sum(expected: i32) {}
 '''
 expected = '''
 #[case(
-    1 + 1,
+    -1,
     2,
 )]
-fn sum(expected: u32) {}
+fn sum(expected: i32) {}
 '''
 
 [[issue]]
