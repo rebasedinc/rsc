@@ -54,7 +54,7 @@ pub struct Locals {
 }
 
 impl Locals {
-    /// The locals of `function`, the item node of a function. Another node has none.
+    /// The locals of `function`, the item node of a function or an argument of a macro. Another node has none.
     #[must_use]
     pub fn of(function: SyntaxNode<'_>) -> Self {
         Self::walked(function, Walk::default())
@@ -91,7 +91,9 @@ impl Locals {
     fn walked(function: SyntaxNode<'_>, mut walk: Walk<'_>) -> Self {
         let elements = significant(function);
         let word = |word: &[u8]| elements.iter().any(|element| keyword(function, Some(element), word));
-        if function.kind() == N::Item && word(b"fn") {
+        if function.kind() == N::Argument {
+            walk.expr(function);
+        } else if function.kind() == N::Item && word(b"fn") {
             walk.function(function);
         } else if function.kind() == N::Item
             && (word(b"const") || word(b"static"))
@@ -874,8 +876,8 @@ impl Walk<'_> {
         }
     }
 
-    /// A macro call: the inline arguments of its strings, then its group as an expression, or each identifier of the
-    /// group that names a local value in scope.
+    /// A macro call: the inline arguments of its strings, then its group as an expression, or each known argument and
+    /// each other identifier of the group that names a local value in scope.
     fn macro_call(&mut self, group: SyntaxNode<'_>) {
         let source = group.source();
         for element in group.children() {
@@ -884,7 +886,10 @@ impl Walk<'_> {
             }
         }
         // The arguments of an opened group. `matches!` has a pattern, and its names end with the group.
-        if group.child_nodes().any(|part| part.kind() != N::TokenTree) {
+        if group
+            .child_nodes()
+            .any(|part| !matches!(part.kind(), N::TokenTree | N::Argument))
+        {
             let mark = self.mark();
             group.child_nodes().for_each(|part| self.expr(part));
             self.reset(mark, group.range().end);
@@ -897,7 +902,19 @@ impl Walk<'_> {
         let tokens: Vec<_> = (group.tokens())
             .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
             .collect();
+        let mut arguments = group.descendants().filter(|n| n.kind() == N::Argument).peekable();
+        let mut end = 0;
         for (index, (kind, range)) in tokens.iter().enumerate() {
+            if range.start < end {
+                continue;
+            }
+            // An argument can hold a call with arguments of its own.
+            while arguments.next_if(|n| n.range().start < range.start).is_some() {}
+            if let Some(argument) = arguments.next_if(|n| n.range().start == range.start) {
+                end = argument.range().end;
+                self.sequence(argument, &significant(argument));
+                continue;
+            }
             let member = index
                 .checked_sub(1)
                 .and_then(|before| tokens.get(before))

@@ -68,6 +68,9 @@ pub enum NodeKind {
     Operator,
     /// A macro token tree with its delimiters.
     TokenTree,
+    /// An expression in a token tree that the expansion of the macro uses as one expression. The other tokens of the group
+    /// keep no meaning.
+    Argument,
     /// Source consumed during recovery, or a missing element.
     Error,
 }
@@ -290,6 +293,21 @@ impl<'s> SyntaxTree<'s> {
             }
         }
         parents
+    }
+
+    /// The innermost node that holds a range of the source. `parents` is that of [`Self::parents`].
+    pub fn holding(&self, range: &Range<usize>, parents: &[u32]) -> Option<SyntaxNode<'_>> {
+        let first = self
+            .tables
+            .leaves
+            .partition_point(|leaf| leaf.start as usize <= range.start);
+        // The last node that starts at the range or before it is in the subtree of each node that holds the range.
+        let last = self.tables.nodes.partition_point(|node| (node.first as usize) < first);
+        let last = SyntaxNode {
+            tree: self,
+            id: u32::try_from(last).ok()?.checked_sub(1)?,
+        };
+        core::iter::successors(Some(last), |node| node.parent(parents)).find(|node| node.range().end >= range.end)
     }
 
     /// Returns the diagnostics in source order, including required unstable features.

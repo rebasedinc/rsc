@@ -320,8 +320,8 @@ impl<'a> Types<'a> {
 pub(crate) enum Print<'p> {
     /// Each type by its name.
     Names,
-    /// Each type by its path, with the names of the types of the standard library.
-    Paths(&'p Map<D, &'static str>),
+    /// Each type by its path, with the paths of the types of the other crates.
+    Paths(&'p Paths),
     /// Each type by its name, for an editor. A function pointer has no ABI.
     Editor,
 }
@@ -347,7 +347,7 @@ pub(crate) fn text(w: &mut World<'_>, t: T, by: Print<'_>) -> Option<String> {
         },
         K::Adt => {
             let mut name = w.cx.s.text(d).to_owned();
-            if let Print::Paths(standard) = by {
+            if let Print::Paths(paths) = by {
                 if w.cx.s.flag(d, LOCAL) {
                     // The path has each module below the root. An item without a module has no known path.
                     let mut up = w.cx.s.def(d).parent;
@@ -359,8 +359,8 @@ pub(crate) fn text(w: &mut World<'_>, t: T, by: Print<'_>) -> Option<String> {
                         up = w.cx.s.def(up).parent;
                     }
                 } else {
-                    let known = standard.get(&d)?;
-                    name = format!("std::{}", STANDARD.iter().find(|(_, n)| n == known)?.0);
+                    let names = paths.to(&w.cx.s, d);
+                    name = (names.len() > 1).then(|| names.join("::"))?;
                 }
             }
             let args = given(w, t);

@@ -37,13 +37,17 @@ const OWN: [(&str, &str, &str); 5] = [
     ("std::ffi::CString", "as_c_str", "std::ffi::CStr"),
 ];
 
-/// The standard traits with an item that `imports::TRAITS` does not have.
-const TRAITS: &str = "AddAssign Allocator AsFd AsHandle AsRawFd AsRawHandle AsRawSocket AsSocket Binary BitAnd \
-                      BitAndAssign BitOr BitOrAssign BitXor BitXorAssign Concat DivAssign Fn FnMut FnOnce FromRawFd \
-                      FromRawHandle FromRawSocket GlobalAlloc Index IndexMut IntoFuture IntoRawFd IntoRawHandle \
-                      IntoRawSocket IsTerminal Join LowerExp LowerHex MulAssign Octal Pattern Pointer Product \
-                      RangeBounds RemAssign Shl ShlAssign Shr ShrAssign SliceIndex Step SubAssign Sum Termination \
-                      ToSocketAddrs Try UpperExp UpperHex Wake";
+/// The standard traits with an item.
+const TRAITS: &str = "Add AddAssign Allocator Any AsFd AsHandle AsMut AsRawFd AsRawHandle AsRawSocket AsRef \
+                      AsSocket Binary BitAnd BitAndAssign BitOr BitOrAssign BitXor BitXorAssign Borrow BorrowMut \
+                      BufRead BuildHasher Clone Concat Debug Default Deref DerefMut Display Div DivAssign \
+                      DoubleEndedIterator Drop ExactSizeIterator Extend Fn FnMut FnOnce From FromIterator \
+                      FromRawFd FromRawHandle FromRawSocket FromStr Future GlobalAlloc Hash Hasher Index IndexMut \
+                      Into IntoFuture IntoIterator IntoRawFd IntoRawHandle IntoRawSocket IsTerminal Iterator Join \
+                      LowerExp LowerHex Mul MulAssign Neg Not Octal Ord PartialEq PartialOrd Pattern Pointer \
+                      Product RangeBounds Read Rem RemAssign Seek Shl ShlAssign Shr ShrAssign SliceIndex Step Sub \
+                      SubAssign Sum Termination ToOwned ToSocketAddrs ToString Try TryFrom TryInto UpperExp \
+                      UpperHex Wake Write";
 
 struct Uses<'a, 'e> {
     /// Each entry with its kind, its rule and its canonical path.
@@ -103,15 +107,15 @@ fn uses<'a>(cx: &Cx<'a>, out: &mut Output) {
         parameters: nodes(cx.root, N::TypeParameter).map(src).collect(),
         macros: &cx.krate.macro_use,
     };
-    for (item, _) in cx.krate.files[cx.file].items.values() {
+    for item in nodes(cx.root, N::Item) {
         // A macro call has no facts. Its names resolve as those of an item beside it.
         let known = |i: &Node<'_>| cx.facts(*i).is_some();
         let beside = || {
-            let around = cx.parents(*item).next();
-            items(around.filter(|_| child(*item, N::TokenTree).is_some())?).find(known)
+            let around = cx.parents(item).next();
+            items(around.filter(|_| child(item, N::TokenTree).is_some())?).find(known)
         };
-        if let Some(scope) = Some(*item).filter(known).or_else(beside) {
-            uses.item(*item, scope.range().start, out);
+        if let Some(scope) = Some(item).filter(known).or_else(beside) {
+            uses.item(item, scope.range().start, out);
         }
     }
 }
@@ -350,7 +354,7 @@ fn standard(path: &str) -> bool {
         return true;
     };
     let name = path.rsplit("::").next().unwrap_or(path);
-    let listed = imports::TRAITS.contains(&name) || TRAITS.split(' ').any(|t| t == name);
+    let listed = TRAITS.split(' ').any(|t| t == name);
     root == "std" && !listed && !name.ends_with("Ext") && path != "std::error::Error"
 }
 

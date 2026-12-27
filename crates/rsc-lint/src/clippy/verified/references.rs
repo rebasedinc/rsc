@@ -52,7 +52,11 @@ fn check<'a>(body: &Body<'a>, n: Node<'a>, auto: bool, out: &mut Output) {
     let typed = body.typed;
     let Some((head, value)) = prefix(n) else { return };
     let chained = |p| prefix(p).is_some_and(|(o, _)| matches!(o, "&" | "&mut" | "*"));
-    if !matches!(head, "&" | "&mut" | "*") || body.parents(n).next().is_some_and(chained) {
+    // The driver reads no borrow and no dereference that the rules of a macro use directly.
+    if !matches!(head, "&" | "&mut" | "*")
+        || body.parents(n).next().is_some_and(chained)
+        || body.around(n).next().is_some_and(|p| p.kind() == N::Argument)
+    {
         return;
     }
     // The dereferences below the head, outermost first. The depth of the tree bounds the loop.

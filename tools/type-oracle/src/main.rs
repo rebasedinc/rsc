@@ -111,13 +111,6 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
         crates: &crates,
         cfg: &cfg,
     };
-    let mut load = |path: &str| Some(&*fs::read(base.join(path)).ok()?.leak());
-    let expanded = Expanded::read("crate", name, input, &mut load, || false);
-    let (facts, code) = match &expanded {
-        Ok(expanded) => (expanded.written(), Some(expanded.facts())),
-        Err(_) => (Crate::read(name, &input, &mut load), None),
-    };
-    let source = Source::new(code.as_ref().unwrap_or(&facts));
     let library = fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
     let mut store = Store::read(&library).map_err(|e| e.to_string())?;
     for (name, entry) in tcx.sess.opts.externs.iter() {
@@ -129,6 +122,14 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
             store.know(&format!("crate {name}"), root);
         }
     }
+    let mut load = |path: &str| Some(&*fs::read(base.join(path)).ok()?.leak());
+    let expanded = Expanded::read("crate", name, input, &|path| store.macro_at(path), &mut load, || false);
+    let code = expanded.as_ref().ok().map(Expanded::facts);
+    let facts = match (&expanded, &code) {
+        (Ok(expanded), Some(code)) => expanded.written(code),
+        _ => Crate::read(name, &input, &mut load),
+    };
+    let source = Source::new(code.as_ref().unwrap_or(&facts));
     let name = tcx.crate_name(LOCAL_CRATE);
     if tcx.crate_types().contains(&CrateType::Rlib)
         && let Some(out) = &tcx.sess.io.output_dir

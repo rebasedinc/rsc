@@ -1,7 +1,7 @@
 //! The types of one crate by their places in the source, and what the rules ask about them.
 
 use std::{
-    cell::{Cell, Ref, RefCell, RefMut},
+    cell::{Cell, OnceCell, Ref, RefCell, RefMut},
     collections::{BTreeMap, BTreeSet},
     ops::Range,
 };
@@ -9,11 +9,11 @@ use std::{
 use rsc_resolve::{Crate, Named};
 use rsc_syntax::{
     Element, Kind as Token, NodeKind as N, SyntaxNode,
-    ast::{ASYNC, Id, K as A, NONE, PARSED, REST, SEMI, TRY},
+    ast::{ASYNC, Id, K as A, NONE, PARSED, REST, TRY},
 };
 
 pub use crate::lower::Source;
-use crate::{LocalKind, Locals, body::*, lower::*, solve::*, store::*};
+use crate::{LocalKind, Locals, body::*, lower::*, solve::*, store::*, text::Paths};
 
 mod certain;
 mod consts;
@@ -83,6 +83,12 @@ pub struct Types<'a> {
     standard: Map<D, &'static str>,
     /// The names of the macros that the crate defines.
     macros: BTreeSet<&'a str>,
+    /// The parent of each node of each file that the engine reads.
+    parents: Vec<OnceCell<Vec<u32>>>,
+    /// How many paths in the code after the expansion name each definition.
+    uses: OnceCell<Map<D, u32>>,
+    /// The paths of the public items of the other crates.
+    paths: OnceCell<Paths>,
 }
 
 impl<'a> Types<'a> {
@@ -170,6 +176,9 @@ impl<'a> Types<'a> {
             defs,
             places: Map::default(),
             macros: BTreeSet::new(),
+            parents: vec![OnceCell::new(); source.files.len()],
+            uses: OnceCell::new(),
+            paths: OnceCell::new(),
         };
         for (file, (_, tree)) in facts.files().enumerate() {
             for item in tree.root().descendants().filter(|n| n.kind() == N::Item) {
@@ -234,6 +243,106 @@ impl<'a> Types<'a> {
             .copied()
     }
 
+    /// The node of an expression after the expansion of the macros and the nodes around it, the innermost first, with the
+    /// index of their file there. Copies of a macro argument with different types have none.
+    pub fn around<'s>(
+        &'s self,
+        file: usize,
+        range: &Range<usize>,
+    ) -> impl Iterator<Item = (usize, SyntaxNode<'a>)> + use<'a, 's> {
+        let place = self.find(file, range).filter(|(_, id)| *id != NONE);
+        let place = place.and_then(|(file, id)| {
+            let (_, tree) = self.source.krate.files().nth(file as usize)?;
+            let parents = self.parents[file as usize].get_or_init(|| tree.parents());
+            let own = self.source.ast(file).get(id);
+            let own = tree.holding(&(own.lo as usize..own.hi as usize), parents)?;
+            Some((file as usize, own, parents))
+        });
+        place.into_iter().flat_map(|(file, own, parents)| {
+            let around = std::iter::successors(own.parent(parents), |n| n.parent(parents));
+            let around = around.skip_while(move |n| n.range() == own.range());
+            std::iter::once(own).chain(around).map(move |n| (file, n))
+        })
+    }
+
+    /// Whether the source writes the operator and each other token of a node that [`Self::around`] gives, outside the
+    /// nodes in it.
+    #[must_use]
+    pub fn authored(&self, file: usize, node: SyntaxNode<'_>) -> bool {
+        node.children().all(|c| match c {
+            Element::Token(Token::Whitespace | Token::LineComment(_) | Token::BlockComment(_), _) => true,
+            Element::Token(_, r) => self.source.place(row(file), row(r.start)) != NO,
+            Element::Node(n) => n.kind() != N::Operator || self.authored(file, n),
+        })
+    }
+
+    /// The expression that gives a block that [`Self::around`] gives its value: the one of its last active statement
+    /// without a `;`.
+    #[must_use]
+    pub fn result(&self, file: usize, block: SyntaxNode<'a>) -> Option<SyntaxNode<'a>> {
+        let active = |s: &SyntaxNode<'_>| self.source.krate.active(file, &s.range()) != Some(false);
+        let last = block.child_nodes().filter(active).last()?;
+        let ended = has(last, "let") || self.source.ended(row(file), row(last.range().end));
+        let value = last.child_nodes().find(|v| v.kind() != N::Attribute);
+        value.filter(|_| last.kind() == N::Statement && !ended)
+    }
+
+    /// The function, the constant or the static whose body holds a node: the item itself, or the one around an argument
+    /// of a macro after the expansion.
+    fn holder(&self, file: usize, node: SyntaxNode<'_>) -> Option<D> {
+        let d = if node.kind() == N::Item {
+            self.definition(file, node.range().start)
+        } else {
+            let valued = |n: SyntaxNode<'_>| n.kind() == N::Item && (has(n, "fn") || initial(n).is_some());
+            let (file, item) = self.around(file, &node.range()).find(|(_, n)| valued(*n))?;
+            self.world.borrow().local(file, item.range().start)
+        };
+        Some(d).filter(|d| *d != NO)
+    }
+
+    /// How many expressions name the function at a byte of a file after the expansion of the macros.
+    #[must_use]
+    pub fn uses(&self, file: usize, start: usize) -> u32 {
+        let all = self.uses.get_or_init(|| {
+            let mut all = Map::default();
+            for (file, ast) in (0..).zip(self.source.files.iter()) {
+                let paths = (0..).zip(&ast.nodes).filter(|(_, n)| n.kind == A::Path);
+                for (d, _) in paths.filter_map(|(id, _)| self.answers.callee.get(&pair(file, id))) {
+                    *all.entry(*d).or_default() += 1;
+                }
+            }
+            all
+        });
+        all.get(&self.definition(file, start)).copied().unwrap_or(0)
+    }
+
+    /// The first byte of the name that declares the local of a path in an argument of a macro, after the expansion. None
+    /// for a name that a macro writes.
+    #[must_use]
+    pub fn declared(&self, file: usize, path: SyntaxNode<'_>) -> Option<usize> {
+        let mut around = self.around(file, &path.range());
+        let (file, own) = around.next()?;
+        let (_, item) = around.find(|(_, n)| n.kind() == N::Item)?;
+        let locals = Locals::in_crate(item, self.source.krate, file);
+        let local = locals.get(locals.at(own.range().start)?)?;
+        let place = self.source.place(row(file), row(local.name.start));
+        (place != NO).then_some(place as usize)
+    }
+
+    /// Whether a pattern binds the name at a byte of a file after the expansion.
+    #[must_use]
+    pub fn binds(&self, file: usize, at: usize) -> bool {
+        self.names.contains_key(&(self.numbers[file], row(at)))
+    }
+
+    /// Whether the expansion puts an argument of a macro into another body than that of `owner`, the item or the
+    /// argument around it.
+    #[must_use]
+    pub fn moved(&self, file: usize, argument: SyntaxNode<'_>, owner: Option<SyntaxNode<'_>>) -> bool {
+        let holder = self.holder(file, argument);
+        holder.is_some() && holder != owner.and_then(|owner| self.holder(file, owner))
+    }
+
     /// The definition that a path or a method call selects, with its arguments as a tuple.
     fn callee(&self, file: usize, range: &Range<usize>) -> Option<(D, T)> {
         let (file, id) = self.find(file, range)?;
@@ -267,6 +376,44 @@ impl<'a> Types<'a> {
         keys.into_iter()
             .filter_map(|key| Some((key.0, *self.items.get(key)?)))
             .collect()
+    }
+
+    /// How many names of a path in the scope of an item rustc resolves as one path, how many of them stand before a
+    /// variant or an item of a trait, and whether the last one is a type or a trait with lifetimes. The names after a
+    /// type select an associated item. With `global`, a `::` before the path starts it at a crate.
+    #[must_use]
+    pub fn resolved(&self, file: usize, item: usize, names: &[&str], global: bool) -> Option<(usize, usize, bool)> {
+        let s = self.store();
+        // The crate can also have a name for itself.
+        let global = global && s.path(names.first()?, false) != NO;
+        let kind = |count: usize| {
+            let names = names.get(..count)?;
+            let foreign = global.then(|| Named::Foreign(names.join("::")));
+            let d = match foreign.or_else(|| self.facts.named(file, item, names, false))? {
+                Named::Local(file, start) if self.facts.module_at(file, start).is_some() => {
+                    return Some((NO, Kind::Mod));
+                }
+                Named::Local(file, start) => self.definition(file, start),
+                Named::Foreign(path) => s.path(&path, false),
+                _ => NO,
+            };
+            (d != NO).then(|| (d, s.kind(d)))
+        };
+        let (last, before) = (names.last()?, names.len() - 1);
+        let owner = kind(before)?;
+        let (count, counted) = match owner {
+            (_, Kind::Mod) => (names.len(), names.len()),
+            (_, Kind::Trait) => (names.len(), before),
+            (d, Kind::Enum) if s.children(d, s.names.find(last)?).is_some() => (names.len(), before),
+            (_, Kind::Struct | Kind::Enum | Kind::Union | Kind::Type) => (before, before),
+            _ => return None,
+        };
+        let end = if count == before { Some(owner) } else { kind(count) };
+        let lifetimes = end.is_some_and(|(d, kind)| {
+            let named = matches!(kind, Kind::Struct | Kind::Enum | Kind::Union | Kind::Type | Kind::Trait);
+            named && s.lifetimes(d) > 0
+        });
+        Some((count, counted, lifetimes))
     }
 
     /// Whether the crate defines a `macro_rules!` macro with this name.
@@ -404,10 +551,11 @@ impl<'a> Types<'a> {
     }
 }
 
-/// The types of the expressions of one function.
+/// The types of the expressions of one body.
 #[derive(Debug)]
 pub struct Typed<'a> {
     types: &'a Types<'a>,
+    /// The function, the constant, the static or the argument of a macro.
     function: SyntaxNode<'a>,
     /// The impl or the trait that holds the function directly.
     owner: Option<SyntaxNode<'a>>,
@@ -415,7 +563,8 @@ pub struct Typed<'a> {
     /// The place of the function for the solver.
     at: At,
     locals: Locals,
-    /// The items in the body. Their code has other locals and another `self`, so it has no types here.
+    /// The items in the body, and the arguments of macros that the expansion puts into another body. Their code has
+    /// other locals and another `self`, so it has no types here.
     inner: Vec<Range<usize>>,
     /// Each block of the body that holds items, the innermost last, with the start of one of those items. The block is
     /// a scope of its own for names.
@@ -423,13 +572,15 @@ pub struct Typed<'a> {
 }
 
 impl<'a> Typed<'a> {
-    /// The types of the function, the constant or the static at `range` in the file with index `file`. An item without
-    /// module facts, without a body or with a partial walk of its locals has none.
+    /// The types of a function, a constant or a static in the file with index `file`, or of an argument that
+    /// [`Types::moved`] finds. An item without module facts, without a body or with a partial walk of its locals has
+    /// none.
     #[must_use]
-    pub fn of(types: &'a Types<'a>, file: usize, range: &Range<usize>) -> Option<Self> {
-        let function = *types.items.get(&(file, range.start))?;
-        let locals = Locals::in_crate(function, types.facts, file);
-        let body = if has(function, "fn") {
+    pub fn of(types: &'a Types<'a>, file: usize, function: SyntaxNode<'a>) -> Option<Self> {
+        let (range, locals) = (function.range(), Locals::in_crate(function, types.facts, file));
+        let body = if function.kind() == N::Argument {
+            function
+        } else if has(function, "fn") {
             child(function, N::Block)?
         } else {
             initial(function)?
@@ -437,9 +588,10 @@ impl<'a> Typed<'a> {
         if locals.partial() {
             return None;
         }
-        let inner: Vec<_> = body
+        let moved = |n: &SyntaxNode<'_>| n.kind() == N::Argument && types.moved(file, *n, Some(function));
+        let mut inner: Vec<_> = body
             .descendants()
-            .filter(|n| n.kind() == N::Item)
+            .filter(|n| n.kind() == N::Item || moved(n))
             .map(|n| n.range())
             .collect();
         let mut blocks = Vec::new();
@@ -451,9 +603,12 @@ impl<'a> Typed<'a> {
             let mut held = held.peekable();
             let nested = |i: &Range<usize>| i.start < block.range().start && block.range().end <= i.end;
             if held.peek().is_some() && !inner.iter().any(nested) {
-                // The module facts hold the scope of the block under each of its items, but a macro call has none.
-                let keyed = held.find(|i| types.facts.item(file, *i).is_some())?;
-                blocks.push((block.range(), keyed.range().start));
+                // The module facts hold the scope of the block under each of its items, but a macro call has none, and
+                // neither has an item in an argument of a macro.
+                match held.find(|i| types.facts.item(file, *i).is_some()) {
+                    Some(item) => blocks.push((block.range(), item.range().start)),
+                    None => inner.push(block.range()),
+                }
             }
         }
         // The item around the function is its impl or its trait, when it holds the function directly.
@@ -463,10 +618,11 @@ impl<'a> Typed<'a> {
             .rev()
             .map(|(_, item)| *item);
         let owner = before.find(|item| range.end <= item.range().end).filter(|item| {
-            (has(*item, "impl") || has(*item, "trait")) && item.child_nodes().any(|m| m.range() == *range)
+            (has(*item, "impl") || has(*item, "trait")) && item.child_nodes().any(|m| m.range() == range)
         });
+        let holder = types.holder(file, function)?;
         let w = types.world.borrow();
-        let site = w.site(types.definition(file, range.start))?;
+        let site = w.site(holder)?;
         let (ast, mut at) = (
             w.src.ast(site.file),
             At {
@@ -576,6 +732,7 @@ impl<'a> Typed<'a> {
     pub fn result(&self) -> Ty {
         match child(self.function, N::Type) {
             Some(ty) => self.ty(ty).unwrap_or(Ty::Unknown),
+            None if self.function.kind() == N::Argument => Ty::Unknown,
             None => Ty::Tuple(Vec::new()),
         }
     }
@@ -822,10 +979,23 @@ impl<'a> Typed<'a> {
 
     // Paths.
 
-    /// What the names of a path name at byte `at` of the file: a type or, with `value`, a function or a constant.
+    /// What the names of a path name at byte `at` of the file: a type or, with `value`, a function or a constant. An
+    /// argument of a macro with a body of its own names no item of the crate here.
     #[must_use]
     pub fn named(&self, at: usize, names: &[&str], value: bool) -> Option<Named> {
-        self.types.facts.named(self.file, self.key(at), names, value)
+        let (krate, file, item) = self.scope(at);
+        let named = krate.named(file, item, names, value);
+        named.filter(|named| std::ptr::eq(krate, self.types.facts) || !matches!(named, Named::Local(..)))
+    }
+
+    /// The definition whose scope has the names at byte `at` of the file: its crate, its file and its start. The scope of
+    /// an argument of a macro with a body of its own is one after the expansion.
+    fn scope(&self, at: usize) -> (&'a Crate<'a>, usize, usize) {
+        if self.function.kind() == N::Argument {
+            (self.types.source.krate, self.at.file as usize, self.at.start as usize)
+        } else {
+            (self.types.facts, self.file, self.key(at))
+        }
     }
 
     /// The variant of `Option` or `Result` that a path names: `Some`, `None`, `Ok` or `Err`.
@@ -872,10 +1042,13 @@ impl<'a> Typed<'a> {
     }
 
     /// Whether a type is the name of an alias or of a type that nobody knows. The scope is the one of an item.
-    fn alias(&self, (file, item): (usize, usize), ty: Option<SyntaxNode<'_>>) -> bool {
+    fn alias(&self, (krate, file, item): (&Crate<'_>, usize, usize), ty: Option<SyntaxNode<'_>>) -> bool {
         let names = ty.and_then(|ty| spelled(child(ty, N::Path)?));
-        let d = match names.and_then(|(names, _)| self.types.facts.named(file, item, &names, false)) {
-            Some(Named::Local(file, start)) => self.types.definition(file, start),
+        let d = match names.and_then(|(names, _)| krate.named(file, item, &names, false)) {
+            Some(Named::Local(file, start)) if std::ptr::eq(krate, self.types.facts) => {
+                self.types.definition(file, start)
+            }
+            Some(Named::Local(file, start)) => self.types.world.borrow().local(file, start),
             Some(Named::Foreign(path)) => self.types.store().path(&path, false),
             _ => return false,
         };
@@ -885,7 +1058,7 @@ impl<'a> Typed<'a> {
     /// Whether a type in the function is the name of an alias or of a type that nobody knows.
     #[must_use]
     pub fn is_alias(&self, ty: SyntaxNode<'_>) -> bool {
-        self.alias((self.file, self.key(ty.range().start)), Some(ty))
+        self.alias(self.scope(ty.range().start), Some(ty))
     }
 
     /// Whether a type alias can give the type of a value, as the pinned `is_cast_from_ty_alias` reads it: a path names
@@ -903,7 +1076,7 @@ impl<'a> Typed<'a> {
                     let cast = value
                         .and_then(|v| v.child_nodes().last())
                         .filter(|ty| ty.kind() == N::Type);
-                    let scope = (self.file, self.key(start));
+                    let scope = self.scope(start);
                     if self.alias(scope, stated) || self.alias(scope, cast) {
                         return true;
                     }
@@ -915,7 +1088,7 @@ impl<'a> Typed<'a> {
                         let Some((file, item)) = self.types.item(d) else {
                             return true;
                         };
-                        if self.alias((file, item.range().start), child(item, N::Type)) {
+                        if self.alias((self.types.facts, file, item.range().start), child(item, N::Type)) {
                             return true;
                         }
                     }
@@ -1074,14 +1247,7 @@ impl<'a> Typed<'a> {
     fn printed(&self, ty: &Ty, full: bool) -> Option<String> {
         let mut w = self.world();
         let t = self.types.term(&mut w, ty, self.at.d);
-        ty::text(
-            &mut w,
-            t,
-            if full {
-                ty::Print::Paths(&self.types.standard)
-            } else {
-                ty::Print::Names
-            },
-        )
+        let paths = full.then(|| self.types.paths.get_or_init(|| w.paths()));
+        ty::text(&mut w, t, paths.map_or(ty::Print::Names, ty::Print::Paths))
     }
 }

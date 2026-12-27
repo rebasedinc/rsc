@@ -1766,7 +1766,7 @@ impl<'a> Body<'_, 'a> {
             if n.kind == N::StLet {
                 self.let_statement(ast.kids(k));
             } else if x == NONE {
-            } else if n.flags & a::SEMI != 0 || k != last && ast.get(x).kind == N::Mac {
+            } else if self.w.src.ended(at.file, n.hi) || k != last && ast.get(x).kind == N::Mac {
                 self.check(x, Want::Any);
             } else if k == last {
                 let t = self.check(x, want);
@@ -2276,6 +2276,9 @@ impl<'a> Body<'_, 'a> {
                         counts.extend(count.then_some(at + 1));
                     } else {
                         let t = self.shorthand(name, n.lo);
+                        if count {
+                            self.w.cx.unify(t, Terms::prim(USIZE));
+                        }
                         self.names.push((r.0, t));
                     }
                 }

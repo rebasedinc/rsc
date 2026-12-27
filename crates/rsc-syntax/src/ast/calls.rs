@@ -114,7 +114,8 @@ impl<'a> Ast<'a> {
             }
         }
         let is_vec = name == b"vec";
-        let is_part = |c: SyntaxNode<'_>| !matches!(c.kind(), NodeKind::TokenTree | NodeKind::Error);
+        let is_part =
+            |c: SyntaxNode<'_>| !matches!(c.kind(), NodeKind::TokenTree | NodeKind::Argument | NodeKind::Error);
         if flags == 0 && group.node.child_nodes().any(is_part) {
             let els = self.els(group);
             flags = PARSED | self.arguments(&els[1..els.len() - 1], &mut kids);

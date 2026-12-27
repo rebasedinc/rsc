@@ -1,6 +1,7 @@
-//! The arguments of the macros of the standard prelude as expressions.
+//! The arguments of a macro as expressions.
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use crate::Kind;
 use crate::parser::{Fragments, fragments, stream::Fragment};
@@ -11,7 +12,7 @@ const DEPTH: usize = 32;
 
 /// What the group of a macro holds.
 #[derive(Clone, Copy)]
-enum Input {
+enum Input<'r> {
     /// Expressions.
     Values,
     /// This number of expressions, then a format string and its arguments.
@@ -20,9 +21,11 @@ enum Input {
     Matches,
     /// Expressions between other tokens.
     Any,
+    /// An expression at each of these ranges.
+    Known(&'r [Range<usize>]),
 }
 
-impl Input {
+impl Input<'_> {
     fn of(name: &[u8]) -> Option<Self> {
         Some(match name {
             b"dbg" | b"vec" => Self::Values,
@@ -47,6 +50,10 @@ impl Input {
                 value(p)?;
             }
             p.eat(",");
+            return Some(());
+        }
+        if let Self::Known(ranges) = self {
+            p.arguments(ranges);
             return Some(());
         }
         if let Self::Any = self {
@@ -81,19 +88,32 @@ impl SyntaxTree<'_> {
     /// The same tree, where the group of a call of `println!`, `assert!`, `vec!`, `matches!` or another macro of the
     /// standard prelude holds the nodes of its arguments. A format string and the name of a named argument stay tokens.
     /// A group with other input stays opaque, and so does each group where `standard` denies the name of the macro.
-    /// A result of this function stays the same.
+    /// There, each of `arguments` that is one expression gets an [`N::Argument`]. These ranges have different starts and
+    /// their order. A result of this function stays the same.
     #[must_use]
-    pub fn open(self, standard: impl Fn(&[u8]) -> bool) -> Self {
-        self.open_at(usize::MAX, standard)
+    pub fn open(self, standard: impl Fn(&[u8]) -> bool, arguments: &[Range<usize>]) -> Self {
+        self.opened(&By {
+            cursor: usize::MAX,
+            standard: &standard,
+            arguments,
+        })
     }
 
     /// The same, where the group of any macro at `cursor` also holds each expression in it. A person still writes this
     /// group, so its other tokens can be anything.
     #[must_use]
-    pub fn open_at(mut self, cursor: usize, standard: impl Fn(&[u8]) -> bool) -> Self {
+    pub fn open_at(self, cursor: usize, standard: impl Fn(&[u8]) -> bool) -> Self {
+        self.opened(&By {
+            cursor,
+            standard: &standard,
+            arguments: &[],
+        })
+    }
+
+    fn opened(mut self, by: &By<'_>) -> Self {
         if !self.opened {
             let mut nodes = Vec::with_capacity(self.tables.nodes.len());
-            graft(self.root(), 0, (cursor, &standard), DEPTH, &mut nodes);
+            graft(self.root(), 0, by, DEPTH, &mut nodes);
             nodes.shrink_to_fit();
             self.tables.nodes = Table::new(nodes, false);
             self.opened = true;
@@ -102,12 +122,17 @@ impl SyntaxTree<'_> {
     }
 }
 
-/// Whether a name is that of a standard macro.
-type Standard<'s> = &'s dyn Fn(&[u8]) -> bool;
+/// What tells the input of a group.
+struct By<'b> {
+    cursor: usize,
+    standard: &'b dyn Fn(&[u8]) -> bool,
+    arguments: &'b [Range<usize>],
+}
 
 /// The group of a call of a macro, with the input of a standard one.
-fn group<'a>(call: SyntaxNode<'a>, standard: Standard<'_>) -> Option<(SyntaxNode<'a>, Option<Input>)> {
-    if call.kind() != N::Expression {
+fn group<'a>(call: SyntaxNode<'a>, by: &By<'_>) -> Option<(SyntaxNode<'a>, Option<Input<'static>>)> {
+    let value = call.kind() == N::Expression;
+    if !value && (by.arguments.is_empty() || !matches!(call.kind(), N::Item | N::Type | N::Pattern)) {
         return None;
     }
     let mut parts = call.child_nodes().skip_while(|c| c.kind() == N::Attribute);
@@ -116,11 +141,11 @@ fn group<'a>(call: SyntaxNode<'a>, standard: Standard<'_>) -> Option<(SyntaxNode
     let path = path.strip_prefix(b"::").unwrap_or(path);
     let name = crates.iter().find_map(|c| path.strip_prefix(*c)).unwrap_or(path);
     let group = parts.next().filter(|g| g.kind() == N::TokenTree)?;
-    Some((group, Input::of(name).filter(|_| standard(name))))
+    Some((group, Input::of(name).filter(|_| value && (by.standard)(name))))
 }
 
 /// The parts of a group in a tree with the offsets of the file. `None` when the group has other input.
-fn parts(group: SyntaxNode<'_>, input: Input) -> Option<SyntaxTree<'_>> {
+fn parts<'a>(group: SyntaxNode<'a>, input: Input<'_>) -> Option<SyntaxTree<'a>> {
     let record = group.record();
     let leaves = group
         .tree
@@ -136,7 +161,7 @@ fn parts(group: SyntaxNode<'_>, input: Input) -> Option<SyntaxTree<'_>> {
 }
 
 /// Copy the nodes from `root` on. Its tree starts at token `base` of the file.
-fn graft(root: SyntaxNode<'_>, base: u32, by: (usize, Standard<'_>), depth: usize, nodes: &mut Vec<Record>) {
+fn graft(root: SyntaxNode<'_>, base: u32, by: &By<'_>, depth: usize, nodes: &mut Vec<Record>) {
     let end = root.record().edge;
     // Each copy whose last descendant did not come yet, with the end of its original.
     let mut waiting: Vec<(usize, u32)> = Vec::new();
@@ -161,15 +186,22 @@ fn graft(root: SyntaxNode<'_>, base: u32, by: (usize, Standard<'_>), depth: usiz
         if depth == 0 {
             continue;
         }
-        if let Some((group, input)) = next.take_if(|(g, _): &mut (SyntaxNode<'_>, Option<Input>)| g.id == node.id) {
-            let any = group.range().contains(&by.0).then_some(Input::Any);
-            if let Some(tree) = [input, any].into_iter().flatten().find_map(|input| parts(group, input)) {
+        if let Some((group, input)) = next.take_if(|(g, _): &mut (SyntaxNode<'_>, _)| g.id == node.id) {
+            let range = group.range();
+            let known = &by.arguments[by.arguments.partition_point(|r| r.start < range.start)..];
+            let known = known
+                .first()
+                .filter(|r| r.end <= range.end)
+                .map(|_| Input::Known(known));
+            let any = range.contains(&by.cursor).then_some(Input::Any);
+            let mut inputs = [input, known, any].into_iter().flatten();
+            if let Some(tree) = inputs.find_map(|input| parts(group, input)) {
                 for part in tree.root().child_nodes() {
                     graft(part, base + record.first + 1, by, depth - 1, nodes);
                 }
                 id = record.edge;
             }
         }
-        next = group(node, by.1).or(next);
+        next = group(node, by).or(next);
     }
 }

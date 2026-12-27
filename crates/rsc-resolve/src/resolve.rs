@@ -142,10 +142,11 @@ impl<'t> Model<'t> {
         }
     }
 
-    /// A crate in the extern prelude.
+    /// A crate in the extern prelude, or the crate of a macro that wrote the path ([`crate::expand::Foreign::root`]).
     fn external(&self, name: &str) -> bool {
         self.links.and_then(|l| l.root(name)).is_some()
             || LIBRARY.contains(&name)
+            || name.starts_with('$')
             || self.externs.iter().any(|c| c == name)
     }
 
@@ -174,13 +175,8 @@ impl<'t> Model<'t> {
     /// Look a name up below a module. The only glob import of another crate there gives each type that nothing else binds.
     fn member(&self, scope: usize, name: &'t str, ns: Ns) -> Option<Decl<'t>> {
         let (names, key) = (&self.scopes[scope].names, Key { name, ns, anon: 0 });
-        let star = |anon| Key {
-            name: "*",
-            ns: Ns::Type,
-            anon,
-        };
         let outside = || {
-            let mut globs = names.range(star(1)..=star(usize::MAX)).map(|(glob, _)| glob.anon - 1);
+            let mut globs = self.stars(scope);
             let glob = globs.next().filter(|_| ns == Ns::Type && globs.next().is_none())?;
             // An import or an item that is not known yet hides the glob.
             let hidden = (self.imports.iter()).any(|i| i.scope == scope && i.binding == name)
@@ -188,6 +184,17 @@ impl<'t> Model<'t> {
             (!hidden).then_some(Decl::Glob(glob, key))
         };
         names.get(&key).copied().or_else(outside)
+    }
+
+    /// The glob imports of other crates whose names a scope has.
+    fn stars(&self, scope: usize) -> impl Iterator<Item = usize> {
+        let star = |anon| Key {
+            name: "*",
+            ns: Ns::Type,
+            anon,
+        };
+        let globs = self.scopes[scope].names.range(star(1)..=star(usize::MAX));
+        globs.map(|(glob, _)| glob.anon - 1)
     }
 
     fn extern_decl(&self, name: &str) -> Decl<'t> {
@@ -650,8 +657,20 @@ impl<'t> Model<'t> {
     /// The path of the module of another crate that holds the names of import `i`.
     fn foreign_module(&self, i: usize, depth: usize) -> Option<String> {
         let import = &self.imports[i];
-        let mut scope = if self.modern { import.scope } else { 0 };
-        let mut parts = import.path.iter();
+        let scope = if self.modern { import.scope } else { 0 };
+        self.elsewhere(scope, &import.path, import.global, Some(i), depth)
+    }
+
+    /// The path of what `path` names in another crate, from the name of that crate. Import `skip` does not name itself.
+    fn elsewhere(
+        &self,
+        mut scope: usize,
+        path: &[&'t str],
+        global: bool,
+        skip: Option<usize>,
+        depth: usize,
+    ) -> Option<String> {
+        let mut parts = path.iter();
         // Modules of this crate can come before the local name of a crate or of a module of one.
         let mut below = false;
         let mut path = loop {
@@ -659,11 +678,11 @@ impl<'t> Model<'t> {
             let found = if below {
                 self.member(scope, part, Ns::Type)
             } else {
-                self.first(scope, part, Ns::Type, Some(i))
+                self.first(scope, part, Ns::Type, skip)
             };
             below = true;
             scope = match part {
-                _ if import.global && self.modern => break self.outer(part),
+                _ if global && self.modern => break self.outer(part),
                 "crate" => 0,
                 "self" => self.normal(scope),
                 "super" => self.parent_module(self.normal(scope))?,
@@ -681,6 +700,42 @@ impl<'t> Model<'t> {
             path.push_str(part);
         }
         Some(path)
+    }
+
+    /// The paths where another crate can have the macro that `path` names in a scope, each one from the name of that crate
+    /// and the nearest one first. An import of another crate does not tell whether its name is a macro.
+    pub(crate) fn outside(&self, mut scope: usize, path: &[&'t str], global: bool) -> Vec<String> {
+        let start = if global && !self.modern { 0 } else { scope };
+        let mut found: Vec<_> = (self.elsewhere(start, path, global, None, DEPTH).into_iter()).collect();
+        let (&[name], false) = (path, global) else {
+            return found;
+        };
+        let in_module = |i| Some(self.foreign_module(i, DEPTH)? + "::");
+        for _ in 0..DEPTH {
+            let at = &self.scopes[scope];
+            // A type or a module of the crate can have the name of an imported macro.
+            let key = Key {
+                name,
+                ns: Ns::Type,
+                anon: 0,
+            };
+            if let Some(Decl::Def(_)) = at.names.get(&key) {
+                let named = (0..self.imports.len()).filter(|i| {
+                    let import = &self.imports[*i];
+                    import.scope == scope && import.binding == name
+                });
+                found.extend(named.filter_map(|i| Some(in_module(i)? + self.imports[i].name?)));
+            }
+            found.extend(self.stars(scope).filter_map(|i| Some(in_module(i)? + name)));
+            match (at.space, at.parent) {
+                (Space::Block, Some(parent)) => scope = parent,
+                _ => break,
+            }
+        }
+        let crates = self.macro_crates.iter().rev();
+        let crates = crates.filter(|(_, names)| names.is_empty() || names.contains(&name));
+        found.extend(crates.filter_map(|(krate, _)| Some(format!("{}::{name}", self.original(*krate)?))));
+        found
     }
 
     /// The path of a name that no scope binds: a crate, or an item of the standard prelude.

@@ -211,6 +211,9 @@ impl<'a> Typed<'a> {
             stated(w, declared, ty, false)
         };
         let result = |returned| {
+            if self.function.kind() == N::Argument {
+                return None;
+            }
             let ty = match child(self.function, N::Type) {
                 Some(ty) => self.term(ty).filter(|_| !has(self.function, "async")),
                 None => Some(Terms::UNIT),
@@ -468,7 +471,7 @@ impl<'a> Typed<'a> {
             (A::Paren | A::Tup, _) => all(w, kids),
             (A::Ret, [value]) if *value != NONE => all(w, kids),
             (A::Block, [.., last]) if n.flags & ASYNC == 0 => match (ast.get(*last), ast.kids(*last)) {
-                (s, [value]) if matches!(s.kind, A::StExpr | A::StMac) && s.flags & SEMI == 0 => all(w, &[*value]),
+                (s, [value]) if matches!(s.kind, A::StExpr | A::StMac) && !w.src.ended(file, s.hi) => all(w, &[*value]),
                 _ => Some(false),
             },
             (A::Array, _) => joined(w, kids, w.cx.s.t.arg(own, 0)),

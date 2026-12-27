@@ -188,7 +188,7 @@ pub(crate) struct Macro {
     pub(crate) edition_panic: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Features {
     pub(crate) decl_macro: bool,
     pub(crate) macro_metavar_expr: bool,

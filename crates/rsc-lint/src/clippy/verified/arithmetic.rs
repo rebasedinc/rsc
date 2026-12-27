@@ -43,7 +43,7 @@ pub(super) const ROWS: &[Row] = &[
          suboptimal_flops",
         Check::Node(&[Form::Binary], |cx, n, out| {
             if let Some(f) = cx.inner {
-                arithmetic(f, n, out);
+                arithmetic(cx, f, n, out);
             }
         }),
     ),
@@ -103,8 +103,10 @@ fn divided<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     }
 }
 
-fn arithmetic(f: Node<'_>, n: Node<'_>, out: &mut Output) {
+fn arithmetic(cx: &Cx<'_>, f: Node<'_>, n: Node<'_>, out: &mut Output) {
     let Some([a, o, b]) = binary(n) else { return };
+    // The functions of a float stand in `std`.
+    let floats = cx.krate.no_std != Some(true);
     match src(o) {
         "<=" if src(b) == "u8::MAX as u32" && ty(f, src(a)) == Some("u32") => out
             .add(
@@ -129,7 +131,7 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, out: &mut Output) {
                     out.add("clippy::manual_ilog2", "manually reimplementing `ilog2`", n.range())
                         .replace(MACHINE, format!("{key}.ilog2()"));
                 }
-            } else if method(a, "exp").is_some() && src(b) == "1.0" {
+            } else if floats && method(a, "exp").is_some() && src(b) == "1.0" {
                 out.add(
                     "clippy::imprecise_flops",
                     "(e.pow(x) - 1) can be computed more accurately",
@@ -138,7 +140,7 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, out: &mut Output) {
             }
         }
         "+" => {
-            if let Some((x, y)) = op(a, "*")
+            if let Some((x, y)) = op(a, "*").filter(|_| floats)
                 && matches!(ty(f, src(x)), Some("f32" | "f64"))
             {
                 out.add(
@@ -149,7 +151,7 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, out: &mut Output) {
                 .replace(MACHINE, format!("{}.mul_add({}, {})", src(x), src(y), src(b)));
             }
         }
-        "/" if method(a, "ln").is_some() && method(b, "ln").is_some() => {
+        "/" if floats && method(a, "ln").is_some() && method(b, "ln").is_some() => {
             out.add(
                 "clippy::suboptimal_flops",
                 "log base can be expressed more clearly",

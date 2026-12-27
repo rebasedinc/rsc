@@ -499,12 +499,55 @@ fn d(v: Vec<u8>) { for x in v { info!(\"{x}\"); } }";
     );
 }
 
+/// A macro of a dependency gives its output a type, and the arguments of its call are code of the source. Without its
+/// rules, `flags.bits() as u32` of `bitflags!` has no finding, and no rule reads an argument of `try_call!`. The code
+/// that only the rules hold belongs to the dependency.
+#[test]
+fn macros_of_dependencies() {
+    let ext = "#[macro_export]
+macro_rules! flags { ($name:ident) => { pub struct $name(u32); impl $name { pub fn bits(&self) -> u32 { self.0 as u32 } } } }
+#[macro_export]
+macro_rules! call { ($f:ident($($arg:expr),*)) => { $f($($arg),*) as u8 } }";
+    let source = "ext::flags!(Flags);
+fn own(a: u8, b: u32) -> u8 { a }
+fn f(flags: Flags, a: u8) {
+    let b = flags.bits() as u32;
+    ext::call!(own(a as u8, flags.bits() as u32));
+}";
+    let case = Case {
+        ext,
+        ..Case::new(source, Edition::E2024)
+    };
+    let mut found = Vec::new();
+    with_checked(
+        &case,
+        |r| r == "clippy::unnecessary_cast",
+        |hit| found.push((source.get(hit.range).unwrap_or_default(), hit.edits)),
+    );
+    let text = |at: usize| {
+        source
+            .match_indices("flags.bits() as u32")
+            .nth(at)
+            .map(|(i, t)| i..i + t.len())
+    };
+    let cast = source.find("a as u8").map(|i| i..i + 7);
+    let edit = |place: Option<std::ops::Range<usize>>, text: &str| vec![(place.unwrap(), MACHINE, text.to_owned())];
+    assert_eq!(
+        found,
+        [
+            ("flags.bits() as u32", edit(text(0), "flags.bits()")),
+            ("a as u8", edit(cast, "a")),
+            ("flags.bits() as u32", edit(text(1), "flags.bits()")),
+        ]
+    );
+}
+
 /// `absolute_paths` counts the segments of a path through the root of a crate, as the pinned rule does.
 /// The variant of an enum and the item of a trait add no segment. Before an associated function, Clippy reports the
 /// path of the type. A local module and a `use` keep their paths. The package names its external crates.
 #[test]
 fn absolute_path_forms() {
-    let input = b"mod m { pub mod n { pub fn f() {} } }
+    let input = "mod m { pub mod n { pub fn f() {} } }
 fn a() { std::fs::remove_file(\"x\").ok(); }
 fn b() -> std::cmp::Ordering { std::cmp::Ordering::Less }
 fn c() -> String { std::string::String::new() }
@@ -513,12 +556,16 @@ fn e() { m::n::f(); crate::m::n::f(); }
 fn g() -> ::std::convert::Infallible { loop {} }
 fn h() -> ext::token::Token { todo!() }
 use std::collections::HashMap;";
-    let tree = crate::parse(input, Edition::E2021);
-    let found = check(tree.root(), |r| r == "clippy::absolute_paths");
-    let texts: Vec<_> = found
-        .iter()
-        .map(|h| String::from_utf8_lossy(&input[h.range.clone()]).into_owned())
-        .collect();
+    let mut texts = Vec::new();
+    let case = Case {
+        ext: "pub mod token { pub struct Token; }",
+        ..Case::new(input, Edition::E2021)
+    };
+    with_checked(
+        &case,
+        |r| r == "clippy::absolute_paths",
+        |hit| texts.extend(input.get(hit.range)),
+    );
     assert_eq!(
         texts,
         [

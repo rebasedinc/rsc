@@ -79,8 +79,13 @@ fn returned<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     }
 }
 
-fn shadows<'a>(_: &Cx<'a>, f: Node<'a>, out: &mut Output) {
-    let mut scope = Scope::default();
+fn shadows<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    let mut scope = Scope {
+        cx: *cx,
+        function: f,
+        names: Vec::new(),
+        reads: Vec::new(),
+    };
     for p in params(f).filter_map(|p| child(p, N::Pattern)) {
         scope.bind(p, None, 0..0, out);
     }
@@ -165,18 +170,30 @@ fn unit(typed: &Typed<'_>, n: Node<'_>) -> bool {
 }
 
 // The bindings in scope, innermost last: the name, the binding and the offset of its name.
-// Each read holds the offset of the binding that it names and its own offset.
-#[derive(Default)]
+// Each read holds the name, the offset of its binding, or none for an unknown one, and its own offset.
 struct Scope<'a> {
+    cx: Cx<'a>,
+    function: Node<'a>,
     names: Vec<(&'a str, Node<'a>, usize)>,
-    reads: Vec<(usize, usize)>,
+    reads: Vec<(&'a str, Option<usize>, usize)>,
 }
 
 impl<'a> Scope<'a> {
-    fn read(&mut self, name: &str, at: usize) {
+    fn read(&mut self, name: &'a str, at: usize) {
         if let Some(found) = self.names.iter().rev().find(|b| b.0 == symbol(name)) {
-            self.reads.push((found.2, at));
+            self.reads.push((found.0, Some(found.2), at));
         }
+    }
+
+    // Whether the rules of a macro bind the name of a path around the argument that holds it.
+    fn rebound(&self, path: Node<'a>) -> bool {
+        let Cx { krate, file, .. } = self.cx;
+        let named = |group: Node<'_>, c| match c {
+            Element::Token(Kind::Ident, r) => slice(group, r.clone()) == src(path) && krate.types.binds(file, r.start),
+            _ => false,
+        };
+        let mut groups = self.cx.parents(path).filter(|g| g.kind() == N::TokenTree);
+        groups.any(|g| g.children().any(|c| named(g, c)))
     }
 
     // Clippy compares a binding with the nearest earlier binding of its name that is in scope.
@@ -198,17 +215,21 @@ impl<'a> Scope<'a> {
             }
             if let Some(&(.., id)) = self.names.iter().take(start).rev().find(|b| b.0 == name) {
                 let text = src(binding);
-                let read = |v: Node<'_>| {
+                let read = |v: Node<'_>, id| {
                     self.reads
                         .iter()
-                        .any(|&(b, at)| b == id && v.range().contains(&at) && !skip.contains(&at))
+                        .any(|&(n, b, at)| n == name && b == id && v.range().contains(&at) && !skip.contains(&at))
                 };
+                if value.is_some_and(|v| read(v, None)) {
+                    self.names.push((name, binding, token.start));
+                    continue;
+                }
                 let (rule, message) = match value {
                     Some(v) if top.range() == binding.range() && itself(v, name) => (
                         "clippy::shadow_same",
                         format!("`{text}` is shadowed by itself in `{}`", src(v)),
                     ),
-                    Some(v) if read(v) => ("clippy::shadow_reuse", format!("`{text}` is shadowed")),
+                    Some(v) if read(v, Some(id)) => ("clippy::shadow_reuse", format!("`{text}` is shadowed")),
                     _ => (
                         "clippy::shadow_unrelated",
                         format!("`{text}` shadows a previous, unrelated binding"),
@@ -240,6 +261,17 @@ impl<'a> Scope<'a> {
         match n.kind() {
             // An item has its own bodies. A pattern and a type read no binding.
             N::Item | N::Pattern | N::Type | N::Attribute => {}
+            N::Argument if self.cx.krate.types.moved(self.cx.file, n, Some(self.function)) => {
+                let outer = std::mem::take(&mut self.names);
+                for c in kids {
+                    self.walk(c, out);
+                }
+                self.names = outer;
+            }
+            N::Path if identifier(n) && self.rebound(n) => {
+                let declared = self.cx.krate.types.declared(self.cx.file, n);
+                self.reads.push((symbol(src(n)), declared, n.range().start));
+            }
             N::Statement if word(n, "let") => {
                 // The initializer and the `else` block do not see the new bindings.
                 let rest: Vec<_> = kids.iter().skip(1).filter(|c| c.kind() != N::Type).collect();

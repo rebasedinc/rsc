@@ -72,15 +72,16 @@ fn drafted(text: &str, cursor: Range<usize>) -> Draft {
     Draft::read("lib.rs", text, cursor, EDITION, &cfg, |draft, _| draft.clone()).expect("a draft")
 }
 
-/// Read a crate from its only file.
-fn read<T>(name: &str, text: &[u8], crates: &[&str], ask: impl FnOnce(&Source<'_>) -> T) -> T {
+/// Read a crate from its only file. It takes the macros of other crates from `store`.
+fn read<T>(name: &str, text: &[u8], crates: &[&str], store: &Store, ask: impl FnOnce(&Source<'_>) -> T) -> T {
     let input = Input {
         edition: EDITION,
         crates,
         cfg: &cfg,
     };
     let load = |path: &str| (path == "lib.rs").then_some(text);
-    let expanded = Expanded::read(name, "lib.rs", input, load, || false).expect("a crate");
+    let expanded =
+        Expanded::read(name, "lib.rs", input, &|path| store.macro_at(path), load, || false).expect("a crate");
     ask(&Source::new(&expanded.facts()))
 }
 
@@ -89,14 +90,14 @@ fn ask<T>(saved: &str, marked: &str, question: impl FnOnce(&mut Drafts<'_>, &Dra
     let mut store = Store::standard();
     for (name, text, crates) in [("other", OTHER, &[][..]), ("again", AGAIN, &["other"])] {
         let record = |source: &Source<'_>| typed::record(name, source, store.clone()).expect("a record");
-        let record = read(name, text.as_bytes(), crates, record);
+        let record = read(name, text.as_bytes(), crates, &store, record);
         let load = &mut |of: &str| (of == name).then(|| record.clone());
         let root = store.load(name, load).expect("a crate");
         store.know(&format!("crate {name}"), root);
     }
     let saved = outline(saved.as_bytes(), &code(&parse(saved.as_bytes(), EDITION)));
-    read("case", &saved, &["again", "other"], |source| {
-        question(&mut Drafts::new(source, store, &cfg), &draft(marked))
+    read("case", &saved, &["again", "other"], &store, |source| {
+        question(&mut Drafts::new(source, store.clone(), &cfg), &draft(marked))
     })
 }
 

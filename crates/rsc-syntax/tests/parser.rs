@@ -227,7 +227,7 @@ fn standard_macro_arguments_are_nodes() {
     for (call, expected) in cases {
         let source = format!("fn f() {{ g({call}, c + 1); }}");
         let closed = parse(source.as_bytes(), Edition::E2024);
-        let open = parse(source.as_bytes(), Edition::E2024).open(|name| name != b"dbg");
+        let open = parse(source.as_bytes(), Edition::E2024).open(|name| name != b"dbg", &[]);
         let group = |n: &SyntaxNode<'_>| n.kind() == NodeKind::TokenTree && !n.text().starts_with(b"(x");
         let mut found = Vec::new();
         for g in open.root().descendants().filter(group) {

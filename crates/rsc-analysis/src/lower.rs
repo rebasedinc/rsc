@@ -84,13 +84,9 @@ impl<'a> Source<'a> {
         self.krate.expansion().map_or_else(own, |e| e.file(path)).map(row)
     }
 
-    /// The place in the source that gives a token: its own place, or that of the call whose expansion holds it. A call has
-    /// a larger number than the call around it, so the walk ends.
-    pub(crate) fn outer<'s>(&'s self, mut place: &'s Span) -> Option<&'s Span> {
-        while let Some(call) = place.context.checked_sub(1) {
-            place = &calls(self.krate).get(call)?.site;
-        }
-        Some(place)
+    /// The place in the source that gives a token. See [`rsc_resolve::expand::Expanded::outer`].
+    pub(crate) fn outer<'s>(&'s self, place: &'s Span) -> Option<&'s Span> {
+        self.krate.expansion().map_or(Some(place), |e| e.outer(place))
     }
 
     /// Where the source writes the code at a range of a file: the number of the source file and the range. Code of a
@@ -235,6 +231,13 @@ impl<'a> Source<'a> {
             let (start, known) = (*start, self.draft.places.iter().any(|(own, _)| own == start));
             (known || (at.file as usize) < self.files.len()) && self.names(At { start, ..at }).is_some()
         })
+    }
+
+    /// Whether the statement that ends at a byte has a `;`. The one that the expansion writes after an output does not
+    /// count.
+    pub(crate) fn ended(&self, file: u32, end: u32) -> bool {
+        let last = end as usize - 1;
+        self.ast(file).text(end - 1, end) == b";" && !self.tokens(file).is_some_and(|tokens| tokens.ends(last))
     }
 
     /// Whether the code of a node is active.
@@ -827,7 +830,8 @@ impl<'a> World<'a> {
             .iter()
             .filter(|x| x.role == a::Role::Derive && x.meta != NONE);
         for &m in derives.flat_map(|x| ast.kids(x.meta)) {
-            let names: Vec<&str> = src.name(site.file, m).split("::").map(str::trim).collect();
+            let names = src.name(site.file, m).split("::").map(str::trim);
+            let names: Vec<&str> = names.filter(|n| !n.is_empty()).collect();
             let of = match self.resolve(at, &names, false) {
                 (Res::Def(d), n) if n == names.len() && self.cx.s.kind(d) == Kind::Trait => d,
                 // The prelude names only the macro of `Debug` and `Hash`.
@@ -939,7 +943,15 @@ impl<'a> World<'a> {
                             seen.push(m);
                             queue.push(m);
                         }
-                        self.named(&named)
+                        let found = self.named(&named);
+                        if let [d] = found[..]
+                            && self.cx.s.kind(d) == Kind::Macro
+                        {
+                            let rules = self.site(d).and_then(|site| self.src.rules(site));
+                            let rules = rules.map_or(NO, |rules| self.cx.s.names.add(&rules));
+                            self.cx.s.change(d).of = rules;
+                        }
+                        found
                     }
                     named => self.named(named),
                 };
@@ -976,7 +988,9 @@ impl<'a> World<'a> {
         // Only the record gives a module of the crate the names that another crate can use.
         let modules: Vec<_> = self.modules.values().map(|d| (*d, *self.cx.s.def(*d))).collect();
         self.exports();
-        self.cx.s.change(self.first).name = self.cx.s.names.add(name);
+        let (name, edition) = (self.cx.s.names.add(name), self.src.edition as u32);
+        let root = self.cx.s.change(self.first);
+        (root.name, root.flags) = (name, root.flags | (edition * LIFETIME));
         let record = self.cx.s.export(self.first);
         modules.into_iter().for_each(|(d, def)| *self.cx.s.change(d) = def);
         record

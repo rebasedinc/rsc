@@ -217,10 +217,45 @@ fn from_over_into(root: Node<'_>, i: Node<'_>, tr: &str, out: &mut Output) {
         && items(i).count() == 1
         && !items(root).any(|t| name(t) == Some("Into") && word(t, "trait"))
     {
-        out.add(
+        let hit = out.add(
             "clippy::from_over_into",
             "an implementation of `From` is preferred since it gives you `Into<_>` for free where the reverse isn't true",
             signature(i),
         );
+        if let Some(parts) = converted(i) {
+            hit.parts(MACHINE, parts);
+        }
     }
+}
+
+// The edit of an `impl Into<T> for U` to `impl From<U> for T`. A `Self` in the target, a `Self` for a type that is no
+// path and a second `val` in the body allow none.
+fn converted(i: Node<'_>) -> Option<Vec<(Span, String)>> {
+    let mut types = i.child_nodes().filter(|n| n.kind() == N::Type);
+    let (path, own) = (child(types.next()?, N::Path)?, types.next()?);
+    let into = path.child_nodes().filter(|n| n.kind() == N::Generics).last()?;
+    let target = child(into, N::Type)?;
+    let f = items(i).next().filter(|f| function(*f))?;
+    let mut inputs = params(f);
+    let (receiver, body) = (inputs.next().filter(|_| inputs.next().is_none())?, child(f, N::Block)?);
+    let names = |n: Node<'_>| tokens(n).any(|(t, _)| t == "Self");
+    if names(target) || names(body) && child(own, N::Path).is_none() || tokens(body).any(|(t, _)| t == "val") {
+        return None;
+    }
+    let trait_name = tokens(path).filter(|(t, _)| *t == "Into").last()?.1;
+    let start = tokens(receiver).find(|(t, _)| *t == "self")?.1.start;
+    let mut parts = vec![
+        (trait_name, "From".to_owned()),
+        (target.range(), src(own).to_owned()),
+        (own.range(), src(target).to_owned()),
+        (ident(f)?, "from".to_owned()),
+        (start..receiver.range().end, format!("val: {}", src(own))),
+    ];
+    parts.extend(child(f, N::Type).map(|t| (t.range(), "Self".to_owned())));
+    parts.extend(tokens(body).filter_map(|(t, r)| match t {
+        "self" => Some((r, "val".to_owned())),
+        "Self" => Some((r, src(own).to_owned())),
+        _ => None,
+    }));
+    Some(parts)
 }

@@ -299,7 +299,7 @@ impl<'s> Project<'s> {
                     .dependencies
                     .extend(dep.links.dependencies.iter().map(|(&k, v)| (k, v.clone())));
             }
-            let view = view.expand(|path| host.file(key, path), Some(host), &cancel)?;
+            let view = view.expand(|path| host.file(key, path), Some(host), &|_| None, &cancel)?;
             let interface = Rc::new(view.interface());
             project.by_key.insert(key, slot);
             project.units.push((*unit, Traced(view), interface));

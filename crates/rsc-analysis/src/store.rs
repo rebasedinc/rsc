@@ -616,7 +616,8 @@ pub enum Kind {
     Opaque,
     /// A definition that no type needs.
     Other,
-    /// A macro that a call with `!` names. Only the items of a module name it.
+    /// A macro that a call with `!` names. Only the items of a module name it. `of` is the name that holds its rules, or
+    /// [`NO`] when they are not known.
     Macro,
     /// Only in a record: the definition of another one. The name is the one of that record, and `before` is the row.
     Extern,
@@ -670,7 +671,8 @@ pub(crate) const FOREIGN: u32 = 1 << 12;
 /// A macro that is not known can give the type or the trait more impls. The crate of such a root module can have more
 /// traits and impls.
 pub(crate) const OPEN: u32 = 1 << 13;
-/// Two bits from here on hold the number of lifetime parameters, where 3 stands for each larger number.
+/// Two bits from here on hold the number of lifetime parameters, where 3 stands for each larger number. The root module of
+/// a crate has its edition there.
 pub const LIFETIME: u32 = 1 << 14;
 /// `#[rustc_insignificant_dtor]`: only the arguments of the type can make its drop count.
 pub const FREES: u32 = 1 << 16;
@@ -692,7 +694,7 @@ pub struct Def {
     pub name: S,
     /// The definition that holds it, or [`NO`]. Its row is smaller.
     pub parent: D,
-    /// The trait clause of an impl, or the trait item of an item of an impl.
+    /// The trait clause of an impl, the trait item of an item of an impl, or the rules of a macro.
     pub of: u32,
     /// Its type, or [`NO`].
     pub ty: T,
@@ -908,29 +910,38 @@ impl Store {
     }
 
     /// The definition at a path from the root of a crate. With `value`, a function or a constant wins over a type. The
-    /// imports `use a::{a, X}` give `a::a::X`. When `a::a` is only a macro or a function, `a` is still the crate.
+    /// imports `use a::{a, X}` give `a::a::X`. When `a::a` is only a macro or a function, `a` is still the crate. In the
+    /// output of a macro of another crate, `$` and the number of the root module name that crate.
     pub(crate) fn path(&self, path: &str, value: bool) -> D {
-        let mut parts = path.split("::").peekable();
+        match path.rsplit_once("::") {
+            Some((module, name)) => self.child(self.opened(module), name, value),
+            None => self.opened(path),
+        }
+    }
+
+    /// The definition at a path that a name follows.
+    fn opened(&self, path: &str) -> D {
+        let mut parts = path.split("::");
         let first = parts.next().unwrap_or_default();
-        let root = self.known(&format!("crate {first}"));
-        let mut at = root;
-        while let Some(part) = parts.next() {
-            let last = parts.peek().is_none();
+        let root = match first.strip_prefix('$').map(str::parse) {
+            Some(Ok(root)) if self.records.iter().any(|(_, first)| *first == root) => root,
+            _ => self.known(&format!("crate {first}")),
+        };
+        parts.fold(root, |at, part| {
             let named = self.names.find(part).and_then(|s| self.children(at, s));
             let opens = named.is_some_and(|[ty, _]| ty != NO);
-            at = if part == first && !last && !opens && root != NO && !self.flag(root, OPEN) {
+            if part == first && !opens && root != NO && !self.flag(root, OPEN) {
                 root
             } else {
-                self.child(at, part, value && last)
-            };
-        }
-        at
+                self.child(at, part, false)
+            }
+        })
     }
 
     /// Each definition at a path from the root of a crate: a type, a value and a macro can have one name.
     pub(crate) fn paths(&self, path: &str) -> Vec<D> {
         let (module, name) = path.rsplit_once("::").unwrap_or_default();
-        let (module, name) = (self.path(module, false), self.names.find(name));
+        let (module, name) = (self.opened(module), self.names.find(name));
         let mut found = vec![self.path(path, false)];
         if module != NO && self.kind(module) == Kind::Mod {
             let named = self

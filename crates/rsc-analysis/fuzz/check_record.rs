@@ -80,15 +80,16 @@ async fn f(shape: Shape, row: Row<u8>, bits: Bits, table: Table<u8, Shape>) {
 }
 "#;
 
-/// Use a crate that can name the crate `used` of the store.
-fn with<T>(source: &str, f: impl FnOnce(&Crate<'_>, &Source<'_>) -> T) -> T {
+/// Use a crate that can name the crates `inner` and `used` of the store.
+pub(crate) fn with<T>(source: &str, store: &Store, f: impl FnOnce(&Crate<'_>, &Source<'_>) -> T) -> T {
     let input = Input {
         edition: Edition::E2024,
-        crates: &["used"],
+        crates: &["inner", "used"],
         cfg: &|_, _| Some(false),
     };
     let load = |path: &str| (path == "lib.rs").then_some(source.as_bytes());
-    let expanded = Expanded::read("case", "lib.rs", input, load, || false).expect("a crate");
+    let expanded =
+        Expanded::read("case", "lib.rs", input, &|path| store.macro_at(path), load, || false).expect("a crate");
     let facts = expanded.facts();
     f(&facts, &Source::new(&facts))
 }
@@ -105,7 +106,8 @@ pub(crate) fn used(record: &[u8]) -> Result<Store, BadRecord> {
 pub(crate) fn record() -> &'static [u8] {
     static RECORD: OnceLock<Vec<u8>> = OnceLock::new();
     RECORD.get_or_init(|| {
-        with(USED, |_, code| typed::record("used", code, Store::standard())).expect("a complete record")
+        let store = Store::standard();
+        with(USED, &store, |_, code| typed::record("used", code, store.clone())).expect("a complete record")
     })
 }
 
@@ -118,7 +120,7 @@ pub(crate) fn input(bytes: &[u8]) {
         words[place].copy_from_slice(value);
     }
     if let Ok(mut store) = used(&record) {
-        let user = with(USER, |facts, code| {
+        let user = with(USER, &store, |facts, code| {
             let record = typed::record("user", code, store.clone()).expect("a complete record");
             // The types in the bodies change nothing in the record.
             assert_eq!(

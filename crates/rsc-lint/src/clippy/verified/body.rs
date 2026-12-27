@@ -50,21 +50,43 @@ impl<'a> Body<'a> {
         self.parents(n).filter(|p| bare(*p).range() == p.range())
     }
 
+    /// An expression and the nodes around it up to the item that holds it, the innermost first. For an argument of a
+    /// macro, these are the nodes after the expansion.
+    pub(super) fn context<'b>(&'b self, n: Node<'a>) -> impl Iterator<Item = Node<'a>> + use<'a, 'b> {
+        let argument = self.parents(n).any(|p| p.kind() == N::Argument);
+        let expanded = argument.then(|| self.krate.types.around(self.file, &n.range()));
+        let mut open = true;
+        let expanded = expanded.into_iter().flatten().map(|(_, p)| p);
+        let mut expanded = expanded
+            .take_while(move |p| std::mem::replace(&mut open, p.kind() != N::Item))
+            .peekable();
+        let written = expanded
+            .peek()
+            .is_none()
+            .then(|| std::iter::once(n).chain(self.parents(n)));
+        expanded.chain(written.into_iter().flatten())
+    }
+
     /// The constant, the static, the `const` block or the constant function around an expression, when no closure there
     /// holds it.
     pub(super) fn constant(&self, n: Node<'a>) -> Option<Node<'a>> {
-        let place = self.around(n).find(|p| closure(*p) || const_context(*p));
+        let place = self.context(n).skip(1).find(|p| closure(*p) || const_context(*p));
         place.filter(|p| !closure(*p))
+    }
+
+    /// Whether an expression stands in the length of an array.
+    pub(super) fn in_length(&self, n: Node<'a>) -> bool {
+        let mut around = self.context(n).zip(self.context(n).skip(1));
+        around.any(|(inner, p)| {
+            let repeats = || p.kind() == N::Aggregate && word(p, ";");
+            p.kind() == N::Type || repeats() && arg(p).is_some_and(|l| l.range().start <= inner.range().start)
+        })
     }
 
     /// Whether an expression stands in a constant, a static, a `const` block or the length of an array, and not in a
     /// closure there.
     pub(super) fn compiled(&self, n: Node<'a>) -> bool {
-        let length = |p: Node<'a>| {
-            let repeats = || p.kind() == N::Aggregate && word(p, ";");
-            p.kind() == N::Type || repeats() && arg(p).is_some_and(|l| l.range().start <= n.range().start)
-        };
-        self.constant(n).is_some_and(|p| !function(p)) || self.around(n).any(length)
+        self.constant(n).is_some_and(|p| !function(p)) || self.in_length(n)
     }
 
     /// The type of an expression, or the type that its place states.

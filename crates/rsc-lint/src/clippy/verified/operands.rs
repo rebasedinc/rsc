@@ -89,7 +89,7 @@ fn nonzero<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
             // The operators of `NonZero` take no reference.
             !matches!(ty, Ty::Std("NonZero", _))
                 || !numbers::unsuffixed(a) && integer_of(typed, a) != Some(integer)
-                || minimum::in_constant(body.root, n.range().start)
+                || minimum::in_constant(body, n.range().start)
         })
     {
         return;

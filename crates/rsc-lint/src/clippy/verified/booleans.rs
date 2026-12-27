@@ -475,20 +475,22 @@ fn conditional<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         }
         return;
     }
-    let mut invert = |message: &'static str, positive: &str| {
-        out.add("clippy::if_not_else", message, cx.span(n))
-            .replace(MACHINE, format!("if {positive} {} else {}", src(other), src(yes)));
-    };
-    if test.kind() == N::Prefix
-        && let Some(positive) = c.strip_prefix('!')
-    {
-        invert("unnecessary boolean `not` operation", positive);
-    } else if let Some((a, b)) = unequal(item, test) {
-        invert("unnecessary `!=` operation", &format!("{} == {}", src(a), src(b)));
-    }
     // Clippy reports only the first `if` of a chain.
-    if !binding && !matches!(place, Place::Else) {
-        optional(cx, n, (test, yes, other), out);
+    if !matches!(place, Place::Else) {
+        let mut invert = |message: &'static str, positive: &str| {
+            out.add("clippy::if_not_else", message, cx.span(n))
+                .replace(MACHINE, format!("if {positive} {} else {}", src(other), src(yes)));
+        };
+        if test.kind() == N::Prefix
+            && let Some(positive) = c.strip_prefix('!')
+        {
+            invert("unnecessary boolean `not` operation", positive);
+        } else if let Some((a, b)) = unequal(item, test) {
+            invert("unnecessary `!=` operation", &format!("{} == {}", src(a), src(b)));
+        }
+        if !binding {
+            optional(cx, n, (test, yes, other), out);
+        }
     }
     if !binding && !comment(n, n.range()) {
         literals(cx, n, (test, yes, other), place, typed, out);

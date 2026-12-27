@@ -387,7 +387,7 @@ impl<'s> ParseRevision<'s> {
                     return None;
                 }
             }
-            Entry::Statement => p.statement(),
+            Entry::Statement => p.statement(true),
             Entry::Block(inner) => p.block_inner(inner),
             Entry::Tokens => {
                 if !p.token_tree() {

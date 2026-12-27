@@ -195,27 +195,48 @@ fn floats(body: &Body<'_>, n: Node<'_>) -> bool {
     negated && !(body.typed.evaluated(n).is_some() && body.typed.fixed(n))
 }
 
+/// The operands of an operation that can be one on numbers.
+fn calculated(n: Node<'_>) -> Option<[Node<'_>; 2]> {
+    if let Some((_, value)) = prefix(n).filter(|(o, _)| *o == "-") {
+        return Some([value, value]);
+    }
+    let [a, sign, b] = binary(n)?;
+    let path = operation(src(sign).trim_end_matches('='))?;
+    path.starts_with("ops::").then_some([a, b])
+}
+
 /// Whether an operation has an operand of an unknown type. The driver reports the outermost operation, so a rule cannot
 /// tell whether it reports one inside this one.
 fn open(body: &Body<'_>, n: Node<'_>) -> bool {
-    let sides = if let Some((_, value)) = prefix(n).filter(|(o, _)| *o == "-") {
-        [value, value]
-    } else if let Some([a, sign, b]) = binary(n) {
-        let path = operation(src(sign).trim_end_matches('='));
-        let Some(_) = path.filter(|path| path.starts_with("ops::")) else {
-            return false;
-        };
-        [a, b]
-    } else {
-        return false;
-    };
-    operands(body, sides).is_none()
+    calculated(n).is_some_and(|sides| operands(body, sides).is_none())
+}
+
+/// Whether the rules of a macro can write an operation around an expression in its arguments.
+fn covered(body: &Body<'_>, n: Node<'_>) -> bool {
+    body.parents(n).filter(|p| p.kind() == N::Argument).any(|argument| {
+        let types = body.krate.types;
+        let mut around = types.around(body.file, &argument.range());
+        around.next().is_none()
+            || around
+                .take_while(|(_, p)| p.kind() != N::Item)
+                .any(|(file, p)| calculated(p).is_some() && !types.authored(file, p))
+    })
+}
+
+/// Whether the source writes a constant around an expression, as the pinned rules compare their places. A closure in the
+/// constant is a part of it. A constant that the rules of a macro write does not hold the arguments of the call.
+fn constant<'a>(body: &Body<'a>, n: Node<'a>) -> bool {
+    let types = body.krate.types;
+    let holds = |p: Node<'_>| const_context(p) && !function(p);
+    let argument = body.cx.parents(n).find(|p| p.kind() == N::Argument);
+    let mut expanded = argument.into_iter().flat_map(|a| types.around(body.file, &a.range()));
+    body.cx.parents(n).any(holds) || expanded.any(|(file, p)| holds(p) && types.authored(file, p)) || body.in_length(n)
 }
 
 /// The pinned `float_arithmetic`, which reports the outermost operation outside constants.
 pub(super) fn floating_point<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let around = |p| floats(body, p) || open(body, p);
-    let inner = || body.compiled(n) || body.parents(n).any(around);
+    let inner = || constant(body, n) || body.parents(n).any(around) || covered(body, n);
     if floats(body, n) && !inner() {
         out.add(
             "clippy::float_arithmetic",
@@ -252,7 +273,12 @@ fn risk<'a>(body: &Body<'a>, n: Node<'a>) -> Option<Node<'a>> {
     let all = body.config.strings("arithmetic-side-effects-allowed");
     if let Some((_, value)) = prefix(n).filter(|(o, _)| *o == "-") {
         let [ty, _] = operands(body, [value, value])?;
-        let known = typed.evaluated(value).is_some() || digits(body, peeled(value)).is_some() || hidden(body, value);
+        // The value of a constant of another type decides nothing, but the pinned rule knows it.
+        let constant = |v: Node<'a>| v.kind() == N::Path && typed.opaque(v);
+        let known = typed.evaluated(value).is_some()
+            || digits(body, peeled(value)).is_some()
+            || hidden(body, value)
+            || constant(unwrapped(value));
         let ty = ty.peeled();
         let own = named(ty)?;
         let allowed = body.config.strings("arithmetic-side-effects-allowed-unary");
@@ -361,7 +387,8 @@ pub(super) fn risky<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let rule = "clippy::arithmetic_side_effects";
     let within = |r: Node<'_>| r.range().start <= n.range().start && n.range().end <= r.range().end;
     let holds = |p| open(body, p) || risk(body, p).is_some_and(within);
-    if let Some(found) = risk(body, n).filter(|_| !body.compiled(n) && !body.parents(n).any(holds)) {
+    let inner = || constant(body, n) || body.parents(n).any(holds) || covered(body, n);
+    if let Some(found) = risk(body, n).filter(|_| !inner()) {
         out.add(
             rule,
             "arithmetic operation that can potentially result in unexpected side-effects",

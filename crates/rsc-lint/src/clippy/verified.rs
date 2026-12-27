@@ -243,7 +243,8 @@ struct Krate<'a> {
 struct File<'a> {
     // The parent of each node.
     parents: Vec<u32>,
-    // Each item by its first byte, with the types of its body. The first rule that asks for types makes them.
+    // Each item and each argument of a macro that the expansion puts into another body, by its first byte, with the types
+    // of its body. The first rule that asks for types makes them.
     items: BTreeMap<usize, (Node<'a>, OnceCell<Option<rsc_analysis::Typed<'a>>>)>,
     // The `use` items, in the order of the source, and the names in scope of the marked macros of other crates.
     uses: Vec<Node<'a>>,
@@ -282,12 +283,22 @@ impl<'a> Krate<'a> {
             let around = facts
                 .declaration(file)
                 .and_then(|(parent, offset)| Some(files.get(parent)?.scopes.at(offset)));
-            let items: BTreeMap<_, _> = nodes(tree.root(), N::Item)
-                .map(|i| (i.range().start, (i, OnceCell::new())))
-                .collect();
+            let parents = tree.parents();
+            let mut items: BTreeMap<_, (Node<'a>, _)> = BTreeMap::new();
+            for n in tree.root().descendants() {
+                let own = || {
+                    let mut around = std::iter::successors(n.parent(&parents), |p| p.parent(&parents));
+                    let owner =
+                        around.find(|p| items.get(&p.range().start).is_some_and(|(i, _)| i.range() == p.range()));
+                    types.moved(file, n, owner)
+                };
+                if n.kind() == N::Item || n.kind() == N::Argument && own() {
+                    items.insert(n.range().start, (n, OnceCell::new()));
+                }
+            }
             let uses: Vec<_> = items.values().map(|i| i.0).filter(|i| form(*i) == Form::Use).collect();
             files.push(File {
-                parents: tree.parents(),
+                parents,
                 macros: format::bound(&uses, &macro_use, package.macros),
                 uses,
                 items,
@@ -387,10 +398,23 @@ impl<'a> Cx<'a> {
 
     // The types of the expressions of a function of the file.
     fn typed(&self, f: Node<'_>) -> Option<&'a rsc_analysis::Typed<'a>> {
-        let (_, typed) = self.krate.files[self.file].items.get(&f.range().start)?;
+        let (f, typed) = self.krate.files[self.file].items.get(&f.range().start)?;
         typed
-            .get_or_init(|| rsc_analysis::Typed::of(self.krate.types, self.file, &f.range()))
+            .get_or_init(|| rsc_analysis::Typed::of(self.krate.types, self.file, *f))
             .as_ref()
+    }
+
+    // Whether the source writes the first node around `n` that passes the test. The rules of a macro can write the nodes
+    // around its arguments, and an unknown one gives no.
+    fn authored(&self, n: Node<'_>, test: impl Fn(Node<'_>) -> bool) -> bool {
+        let written = self.parents(n).find(|p| p.kind() == N::Argument || test(*p));
+        written.filter(|p| p.kind() == N::Argument).is_none_or(|argument| {
+            let types = self.krate.types;
+            let mut around = types.around(self.file, &argument.range()).skip(1);
+            around
+                .find(|(_, p)| test(*p))
+                .is_some_and(|(file, p)| types.authored(file, p))
+        })
     }
 
     // The place at the start of another file of the crate.
@@ -517,6 +541,7 @@ enum Form {
     Condition,
     Operator,
     TokenTree,
+    Argument,
     Error,
     // Items.
     Fn,
@@ -595,6 +620,7 @@ fn form(n: Node<'_>) -> Form {
         N::Condition => Form::Condition,
         N::Operator => Form::Operator,
         N::TokenTree => Form::TokenTree,
+        N::Argument => Form::Argument,
         N::Error => Form::Error,
     }
 }
@@ -991,7 +1017,8 @@ fn token(n: Node<'_>, text: &str) -> Option<Span> {
 /// A macro group whose names are tokens and no nodes.
 fn opaque(group: Node<'_>) -> bool {
     let named = |kind| matches!(kind, Kind::Ident | Kind::RawIdent | Kind::Keyword);
-    group.child_nodes().all(|n| n.kind() == N::TokenTree) && group.tokens().any(|(kind, _)| named(kind))
+    let unread = |n: Node<'_>| matches!(n.kind(), N::TokenTree | N::Argument);
+    group.child_nodes().all(unread) && group.tokens().any(|(kind, _)| named(kind))
 }
 // Clippy reports the signature of an item without its attributes and documentation.
 fn signature(n: Node<'_>) -> Span {
@@ -1111,7 +1138,7 @@ fn closure(n: Node<'_>) -> bool {
             .next()
             .is_some_and(|(_, r)| matches!(slice(n, r), "|" | "move" | "async"))
 }
-/// The rules on a macro call that skip a direct argument of another macro.
+/// The rules that read a macro call only where the source writes the node around it.
 const CALLS: [&str; 17] = [
     "clippy::assert_is_empty",
     "clippy::assertions_on_result_states",
@@ -1133,12 +1160,12 @@ const CALLS: [&str; 17] = [
 ];
 // Whether a report is about a macro call that another macro takes as an argument. The node around that call comes from
 // the outer macro, so the driver does not read it as a call. `useless_format` reads it unless the macro borrows it.
-fn nested(root: Node<'_>, report: &Report) -> bool {
+fn nested(cx: &Cx<'_>, report: &Report) -> bool {
     let (rule, span) = (report.finding.rule, &report.finding.range);
     if !CALLS.contains(&rule) && rule != "clippy::useless_format" {
         return false;
     }
-    let mut chain = vec![root];
+    let mut chain = vec![cx.root];
     // Each step enters a child, so the depth of the tree bounds the loop.
     while let Some(next) = chain.last().and_then(|n| {
         n.child_nodes()
@@ -1146,9 +1173,13 @@ fn nested(root: Node<'_>, report: &Report) -> bool {
     }) {
         chain.push(next);
     }
-    let call = chain.iter().rposition(|n| called(*n).is_some());
-    let above = call.and_then(|i| argument(chain[i], chain[..i].iter().rev().copied()));
-    above.is_some_and(|borrowed| borrowed || rule != "clippy::useless_format")
+    let Some(i) = chain.iter().rposition(|n| called(*n).is_some()) else {
+        return false;
+    };
+    // The driver skips a statement around the call.
+    let direct = |p: Node<'_>| bare(p).range() == p.range() && (p.kind() != N::Statement || word(p, "let"));
+    let above = argument(chain[i], chain[..i].iter().rev().copied());
+    above == Some(true) || rule != "clippy::useless_format" && (above.is_some() || !cx.authored(chain[i], direct))
 }
 /// Whether the macro call that takes `n` as a direct argument borrows it, as `println!` and `assert_eq!` do. `above`
 /// gives the nodes around `n` from the inside.

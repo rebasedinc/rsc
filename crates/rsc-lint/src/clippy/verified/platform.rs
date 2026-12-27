@@ -1,4 +1,5 @@
 use super::*;
+use rsc_analysis::{INTEGERS, Ty};
 
 // Whether a safety comment stands on the line above a node.
 fn safety(n: Node<'_>) -> bool {
@@ -91,106 +92,73 @@ fn undocumented<'a>(cx: &Cx<'a>, block: Node<'a>, out: &mut Output) {
     );
 }
 
-// The tail value of a block or a block expression, through nested blocks such as `unsafe { .. }`.
-fn peeled(n: Node<'_>) -> Node<'_> {
-    let mut n = n;
-    for _ in 0..64 {
-        // A block expression after its attributes, such as `#[allow(..)] unsafe { .. }`.
-        let text = slice(n, declared(n));
-        let block = if n.kind() == N::Block {
-            Some(n)
-        } else if n.kind() == N::Expression && (text.starts_with("unsafe") || text.starts_with('{')) {
-            child(n, N::Block)
-        } else {
-            None
-        };
-        let Some(last) = block.and_then(|b| b.child_nodes().last()) else {
-            return n;
-        };
-        if src(last).ends_with(';')
-            || block.is_some_and(|b| slice(b, last.range().end..b.range().end).trim_start().starts_with(';'))
-        {
-            return n;
-        }
-        // A statement holds its attributes before its expression.
-        n = if last.kind() == N::Statement {
-            last.child_nodes()
-                .filter(|c| c.kind() != N::Attribute)
-                .last()
-                .unwrap_or(last)
-        } else {
-            last
-        };
-    }
-    n
-}
-
-// The pinned `missing_transmute_annotations`: a call of `mem::transmute` without type arguments, or with `_`. A `let`
-// with a stated type, or the tail of the function body, states the types. The suggested arguments need the source and
-// destination types, which the syntax does not state, so the native finding has no edit.
-// Code that the configuration of the host removes, or cannot decide, stays silent: the driver sees only active code.
+// The pinned `useless_transmute` and `missing_transmute_annotations`: a call of `mem::transmute` from a type to itself, or
+// one without type arguments or with `_`. A `let` with a type states them for its value, and so does the function, the
+// closure or the constant for its result.
 fn transmutes<'a>(body: &Body<'a>, c: Node<'a>, out: &mut Output) {
-    let Some(callee) = first(c).filter(|p| p.kind() == N::Path) else {
+    let (Some(callee), Some(value)) = (first(c).filter(|p| p.kind() == N::Path), arg(c)) else {
         return;
     };
     let named = |whole| body.foreign(callee, whole);
-    // The rule does not read constants yet.
-    if !function(body.function) || !(named("mem::transmute") || named("intrinsics::transmute")) || !body.active(c) {
+    if !(named("mem::transmute") || named("intrinsics::transmute")) || !body.active(c) {
         return;
     }
-    let types = body.typed;
+    let (types, krate) = (body.typed, body.krate.types);
     let (base, generics) = src(callee)
         .split_once("::<")
         .map_or_else(|| (src(callee), None), |(b, g)| (b, Some(g)));
-    // The pinned `useless_transmute` wins: a transmute from a type to the same type, where neither holds a lifetime. The
-    // other transmute rules skip such a call. Two equal written type arguments state it.
     let written: Option<Vec<&str>> =
         generics.map(|g| g.trim_end().trim_end_matches('>').split(',').map(str::trim).collect());
-    if let Some(value) = arg(c)
-        && c.child_nodes().nth(2).is_none()
-        && let Some(from) = types.ty(value)
-        && match written.as_deref() {
-            None => types.expected(c).is_some_and(|e| e.ty == from),
-            Some([a, b]) => a == b && !a.contains(['<', '_']),
-            Some(_) => false,
-        }
-        && let Some(shown) = types.display(&from).filter(|t| !t.contains(['\'', '&']))
+    let (from, to) = (types.ty(value), types.ty(c));
+    // The other rules skip a call that this rule reports. Neither type holds a lifetime.
+    if let Some(from) = &from
+        && to.as_ref() == Some(from)
+        && let Some(shown) = types.display(from).filter(|t| !t.contains(['\'', '&']))
     {
-        out.add(
-            "clippy::useless_transmute",
-            format!("transmute from a type (`{shown}`) to itself"),
-            c.range(),
-        );
+        let message = format!("transmute from a type (`{shown}`) to itself");
+        out.add("clippy::useless_transmute", message, c.range());
         return;
     }
-    // The type of a `let` states the type of its value. The result of the innermost function or closure states the type
-    // of its tail, and so does the type of a constant.
-    let stated = body.parents(c).find(|s| s.kind() == N::Statement && word(*s, "let"));
-    let holds = body.parents(c).find(|n| closure(*n) || n.kind() == N::Item);
-    let tail = |n: Node<'a>| {
-        if function(n) {
-            child(n, N::Block)
-        } else {
-            n.child_nodes().last()
+    // `useless_transmute` also takes a reference to a pointer, and rustc reports an integer to a pointer.
+    let pointer = matches!(to, Some(Ty::Std("*const" | "*mut", _)));
+    let address = |t: &Ty| t.is_ref() || matches!(t, Ty::Std(name, _) if INTEGERS.contains(name));
+    if pointer && from.as_ref().is_some_and(address) || written.is_some_and(|w| !w.contains(&"_")) {
+        return;
+    }
+    let mut around = krate.around(body.file, &c.range());
+    let Some((_, mut own)) = around.next() else { return };
+    // The first node around the call and around the blocks whose value it gives.
+    let place = around.find_map(|(file, p)| {
+        let text = slice(p, declared(p));
+        let value = match p.kind() {
+            N::Block => krate.result(file, p),
+            N::Expression if text.starts_with("unsafe") || text.starts_with('{') => p.child_nodes().last(),
+            N::Statement if !word(p, "let") => return None,
+            _ => Some(bare(p)),
+        };
+        if value.is_none_or(|v| v.range() != own.range()) {
+            return Some(p);
         }
-    };
-    if generics.is_some_and(|g| !g.trim_end_matches('>').split(',').any(|a| a.trim() == "_"))
-        || stated
-            .filter(|s| child(*s, N::Type).is_some_and(|t| src(t) != "_"))
-            .and_then(binding)
-            .is_some_and(|(_, v)| peeled(v).range() == c.range())
-        || holds
-            .and_then(tail)
-            .is_some_and(|body| peeled(body).range() == c.range())
-    {
+        own = p;
+        None
+    });
+    let typed = |s| child(s, N::Type).is_some_and(|t| src(t) != "_");
+    let stated = |p| closure(p) || p.kind() == N::Item || p.kind() == N::Statement && typed(p);
+    if place.is_none_or(stated) {
         return;
     }
     let start = callee.range().start + base.rfind("::").map_or(0, |i| i + 2);
-    out.add(
+    let span = start..callee.range().end;
+    let name = slice(callee, start..callee.range().start + base.len());
+    let found = out.add(
         "clippy::missing_transmute_annotations",
         "transmute used without annotations",
-        start..callee.range().end,
+        span,
     );
+    let path = |ty: Option<Ty>| types.display_paths(&ty?);
+    if let (Some(from), Some(to)) = (path(from), path(to)) {
+        found.replace(REVIEW, format!("{name}::<{from}, {to}>"));
+    }
 }
 
 pub(super) const ROWS: &[Row] = &[

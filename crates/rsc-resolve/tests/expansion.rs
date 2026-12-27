@@ -1309,6 +1309,24 @@ fn inner_macro_use() {
     assert_eq!(view.calls().len(), 1);
 }
 
+/// Contract: a `$` before the end of a group is a token, a captured path names the macro of a call, and a captured statement
+/// needs no `;`. Catches a gap for `Token![$]` of the pinned `syn` and for a macro that calls another one by its path.
+/// Oracle: the pin compiles this crate.
+#[test]
+fn forwarded_forms() {
+    let source = "macro_rules! token { [$] => { fn one() {} }; [;] => { fn two() {} } }
+        macro_rules! call { ($m:path, $($t:tt)*) => { $m! { $($t)* } } }
+        macro_rules! run { ($m:path, $s:stmt) => { fn three() { $m!($); loop { $s } } } }
+        call!(token, $);
+        call!(self::token, ;);
+        run!(token, break);
+        use token;";
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let arms = view.calls().iter().filter(|c| c.name.ends_with("token"));
+    assert_eq!(arms.map(|c| c.arm).collect::<Vec<_>>(), [Some(0), Some(1), Some(0)]);
+}
+
 /// Contract: a macro or a call that a person has not finished is a gap of that call.
 /// Catches a refusal of the whole crate. It takes each type and each name from the editor during such an edit.
 #[test]
@@ -1692,21 +1710,37 @@ fn type_arm_dispatch() {
 }
 
 /// The matcher considers a whole punctuation token. Splitting a joint operator commits to an invalid type.
-/// A real type start still competes with a token tree, even across edition changes.
+/// A real type start still competes with a token tree, even across edition changes. A capture that takes a token of a later
+/// arm gives an error for a valid call.
+/// Oracle: the pin, for each kind and first token.
 #[test]
-fn type_start_tokens() {
-    for (arg, arm) in [
-        ("<-", 1),
-        ("!=", 1),
-        ("::core::primitive::u8", 0),
-        ("&&u8", 0),
-        ("<<=", 1),
-        ("_", 0),
+fn start_tokens() {
+    for (kind, arg, arm) in [
+        ("ty", "<-", 1),
+        ("ty", "!=", 1),
+        ("ty", "::core::primitive::u8", 0),
+        ("ty", "&&u8", 0),
+        ("ty", "<<=", 1),
+        ("ty", "_", 0),
+        ("expr", "=> 1", 1),
+        ("expr", "*= 1", 1),
+        ("expr", "as u8", 1),
+        ("expr", "..1", 0),
+        ("expr", "|| 1", 0),
+        ("expr", "'a: loop {}", 0),
+        ("pat", "=> x", 1),
+        ("pat", "|| x", 1),
+        ("pat", "| x", 0),
+        ("pat", "..1", 0),
+        ("pat", "..=1", 1),
+        ("path", "=> x", 1),
+        ("path", "<u8>::MAX", 1),
+        ("path", "::core::u8", 0),
     ] {
-        let src = format!("macro_rules! m {{ ($t:ty)=>{{}}; ($t:tt)=>{{}} }} m!({arg});");
+        let src = format!("macro_rules! m {{ ($t:{kind})=>{{}}; ($($t:tt)*)=>{{}} }} m!({arg});");
         let view = expand(&src, Edition::E2024);
-        assert_eq!(view.gaps(), &[], "{arg}");
-        assert_eq!(view.calls()[0].arm, Some(arm), "{arg}");
+        assert_eq!(view.gaps(), &[], "{kind} {arg}");
+        assert_eq!(view.calls()[0].arm, Some(arm), "{kind} {arg}");
     }
     let src = "macro_rules! m { ($($x:tt)* $t:ty)=>{}; ($($y:tt)*)=>{} } m!(gen);";
     let old = expand(src, Edition::E2021);
@@ -1839,11 +1873,11 @@ fn format_operands() {
     let facts = view.facts();
     let text = str::from_utf8(facts.files().next().expect("file").1.source()).expect("text");
     let dense = text.split_whitespace().collect::<String>();
-    // Parentheses show the groups of the macro results and captures.
-    let body = r#"{k#format_args("{x:w$.p$}{y}{}",((x)+1),y=((1)+1),x=x,p=p,w=w);
+    // Parentheses show the groups of the macro results and captures. A captured literal has none.
+    let body = r#"{k#format_args("{x:w$.p$}{y}{}",((x)+1),y=(1+1),x=x,p=p,w=w);
         k#format_args_nl("{type}",r#type=r#type);
         {letx=2;k#format_args("{x}{}",(x),x=x);};
-        {letx=3;k#format_args(("<{x}>"),x=x);};}"#;
+        {letx=3;k#format_args("<{x}>",x=x);};}"#;
     assert!(dense.ends_with(&body.split_whitespace().collect::<String>()), "{text}");
 
     // Each macro definition also holds its `let x`.

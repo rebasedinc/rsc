@@ -6,6 +6,7 @@ mod coerce;
 pub mod draft;
 mod locals;
 mod lower;
+mod macros;
 mod method;
 mod outline;
 mod solve;

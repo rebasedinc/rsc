@@ -149,13 +149,24 @@ impl TokenBuffer {
                 return Err(ParseError::SizeLimit);
             }
             let (kind, text) = if let Some((origin, open)) = token.invisible {
+                let mut literal = false;
                 if open {
                     if groups.len() == super::GROUP_LIMIT {
                         return Err(ParseError::DepthLimit);
                     }
-                    groups.push(origin);
-                } else if groups.pop() != Some(origin) {
-                    return Err(ParseError::Delimiter);
+                    groups.push((origin, input.leaves.len()));
+                } else {
+                    let (_, first) = groups.pop().filter(|g| g.0 == origin).ok_or(ParseError::Delimiter)?;
+                    let mut inner = input.leaves[first..].iter_mut().filter(|l| l.kind != Kind::Whitespace);
+                    if let (Some(marker), Some(value), None) = (inner.next(), inner.next(), inner.next())
+                        && matches!((origin, marker.kind), (Invisible::MetaVar(_), Kind::Punct(b'(')))
+                        && matches!(value.kind, Kind::Literal(_))
+                    {
+                        // A captured literal needs no boundary. A format macro reads it as its string.
+                        literal = true;
+                        marker.kind = Kind::Whitespace;
+                        input.bytes[marker.start as usize] = b' ';
+                    }
                 }
                 // Only a grammar that needs an operand boundary gets one. In particular an empty
                 // visibility must not turn into a tuple. The matcher still sees the original group.
@@ -163,7 +174,7 @@ impl TokenBuffer {
                     Invisible::Expression
                     | Invisible::MetaVar(
                         Fragment::Expr | Fragment::Expr2021 | Fragment::Pat | Fragment::PatParam | Fragment::Ty,
-                    ) => {
+                    ) if !literal => {
                         if open {
                             (Kind::Punct(b'('), "(")
                         } else {
@@ -229,16 +240,21 @@ impl TokenBuffer {
         (low + rest.partition_point(|&s| s as usize <= byte)).checked_sub(1)
     }
 
-    /// Extend a range of tokens over the closing markers that follow it, for each invisible group that opens inside.
-    /// The grammar skips some of these markers as trivia, so a node can end before the group of its last token.
+    /// Extend a range of tokens over the markers around it, for each invisible group that has one end inside.
+    /// The grammar skips some of these markers as trivia, so a node can start or end inside the group of a token.
     pub fn closed(&self, tokens: Range<usize>) -> Range<usize> {
-        let mut open = 0usize;
+        let (mut before, mut open) = (0usize, 0usize);
         for (_, opens) in self.origins[tokens.clone()].iter().filter_map(|o| o.invisible) {
-            open = if opens { open + 1 } else { open.saturating_sub(1) };
+            match (opens, open) {
+                (true, _) => open += 1,
+                (false, 0) => before += 1,
+                (false, _) => open -= 1,
+            }
         }
-        let after = self.origins[tokens.end..].iter().take(open);
-        let markers = after.take_while(|o| matches!(o.invisible, Some((_, false)))).count();
-        tokens.start..tokens.end + markers
+        let marker = |open| move |o: &&Origin| matches!(o.invisible, Some((_, opens)) if opens == open);
+        let first = self.origins[..tokens.start].iter().rev().take(before);
+        let last = self.origins[tokens.end..].iter().take(open);
+        tokens.start - first.take_while(marker(true)).count()..tokens.end + last.take_while(marker(false)).count()
     }
 
     /// The first byte of an input token.
@@ -597,7 +613,7 @@ impl Parser<'_> {
                     self.tree.errors.push(error);
                 }
             }
-            Fragment::Stmt => self.statement(),
+            Fragment::Stmt => self.statement(false),
             Fragment::Literal => {
                 self.eat(b"-");
                 if self.literal() {

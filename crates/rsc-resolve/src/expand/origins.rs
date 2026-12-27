@@ -340,7 +340,18 @@ pub(super) fn buffer(tokens: &[Piece], edition: Edition) -> Result<TokenBuffer, 
 
 /// The tokens of a node without white space and comments. A buffer writes one space where two tokens have a gap.
 pub(super) fn physical(unit: usize, id: usize, node: SyntaxNode<'_>) -> Result<Vec<Piece>, Error> {
-    let mut iter = node.tokens().peekable();
+    pieces(unit, id, node.edition(), node.tokens(), |range| node.slice(range))
+}
+
+/// As [`physical`], for the tokens of any text.
+pub(super) fn pieces<'t>(
+    unit: usize,
+    id: usize,
+    edition: Edition,
+    tokens: impl Iterator<Item = (Kind, Range<usize>)>,
+    text: impl Fn(Range<usize>) -> Option<&'t str>,
+) -> Result<Vec<Piece>, Error> {
+    let mut iter = tokens.peekable();
     let mut pieces = Vec::new();
     let unit = u16::try_from(unit).map_err(|_| Error::Limit)?;
     // Most spellings of a file occur again.
@@ -357,14 +368,14 @@ pub(super) fn physical(unit: usize, id: usize, node: SyntaxNode<'_>) -> Result<V
             Some((Kind::Punct(_), _)) if matches!(kind, Kind::Punct(_)) => Spacing::Joint,
             _ => Spacing::JointHidden,
         };
-        let text = node.slice(range.clone()).ok_or(Error::Definition)?;
+        let text = text(range.clone()).ok_or(Error::Definition)?;
         pieces.push(Piece {
             kind,
             spelling: spellings.entry(text).or_insert_with(|| Rc::from(text)).clone(),
             spacing,
             invisible: None,
             step: None,
-            edition: node.edition(),
+            edition,
             unit,
             file: pos(id),
             start: pos(range.start),
@@ -392,6 +403,17 @@ impl Tokens<'_> {
         let Stream { buffer, pieces } = self.0;
         let index = buffer.holding(byte, near)?;
         Some((index, buffer.start(index)?, pieces.get(index)?.span()))
+    }
+
+    /// Whether the expansion wrote the `;` at a byte of the final syntax tree only to end the output of a call.
+    pub fn ends(self, byte: usize) -> bool {
+        let piece = self
+            .0
+            .buffer
+            .holding(byte, 0)
+            .and_then(|index| self.0.pieces.get(index));
+        let step = piece.filter(|p| p.invisible.is_none()).and_then(|p| p.step.as_ref());
+        step.is_some_and(|s| s.contribution == Contribution::Boundary)
     }
 }
 

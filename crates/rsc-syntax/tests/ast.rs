@@ -38,7 +38,7 @@ fn an_open_call_has_the_declared_arguments() {
     ];
     for (call, flags, expected) in cases {
         let source = format!("fn f(self) {{ g({call}); }}");
-        let tree = parse(source.as_bytes(), Edition::E2024).open(|_| true);
+        let tree = parse(source.as_bytes(), Edition::E2024).open(|_| true, &[]);
         let ast = Ast::new(&tree).expect("a shallow tree");
         let id = ast.nodes.iter().position(|n| n.kind == K::Mac).expect("a call");
         let id = u32::try_from(id).expect("a short source");

@@ -305,7 +305,13 @@ fn outside(f: Node<'_>, body: Node<'_>, cx: &Cx<'_>) -> bool {
     let typed = cx.typed(f);
     let own = |path: Node<'_>| {
         let start = path.range().start;
-        typed.is_some_and(|t| t.locals().at(start).is_some())
+        // The rules of a macro can bind a name in its arguments.
+        let bound = |t: &rsc_analysis::Typed<'_>| {
+            identifier(path)
+                && cx.parents(path).any(|p| p.kind() == N::Argument)
+                && matches!(t.named(start, &[src(path)], true), Some(rsc_resolve::Named::Free))
+        };
+        typed.is_some_and(|t| t.locals().at(start).is_some() || bound(t))
     };
     // The static or the constant whose field or element an expression names.
     let global = |mut e: Node<'_>| {

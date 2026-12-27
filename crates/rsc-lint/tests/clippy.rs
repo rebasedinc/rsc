@@ -336,7 +336,7 @@ fn source_finding(hit: rsc_lint::clippy::verified::Finding) -> Finding {
 
 /// The tree that the package check reads: the group of a standard macro holds the nodes of its arguments.
 fn parse(source: &[u8], edition: rsc_syntax::Edition) -> rsc_syntax::SyntaxTree<'_> {
-    rsc_syntax::parse(source, edition).open(|_| true)
+    rsc_syntax::parse(source, edition).open(|_| true, &[])
 }
 
 /// Compare two lists of findings by place, rule and message. The native check can report its rules in another order than
@@ -370,9 +370,11 @@ fn check_with(root: rsc_syntax::SyntaxNode<'_>, config: &str, selected: impl Fn(
     found
 }
 
-/// A crate and the facts of its host. The crate can use the crate `ext`, which has no record.
+/// A crate and the facts of its host. The crate can use the crate `ext`.
 struct Case<'a> {
     source: &'a str,
+    /// The source of `ext`. Without it, `ext` has no record.
+    ext: &'a str,
     /// The other files of the crate.
     files: &'a [(&'a str, &'a str)],
     edition: rsc_syntax::Edition,
@@ -387,6 +389,7 @@ impl<'a> Case<'a> {
     fn new(source: &'a str, edition: rsc_syntax::Edition) -> Self {
         Self {
             source,
+            ext: "",
             files: &[],
             edition,
             cfg: &|_, _| Some(false),
@@ -417,8 +420,23 @@ fn with_checked(
         text.or_else(|| (path == "lib.rs").then_some(case.source))
             .map(str::as_bytes)
     };
-    let expanded = Expanded::read("case", "lib.rs", input, load, || false).expect("a crate");
-    let (facts, code) = (expanded.written(), expanded.facts());
+    let mut store = rsc_analysis::store::Store::standard();
+    if !case.ext.is_empty() {
+        let input = Input { crates: &[], ..input };
+        let load = |path: &str| (path == "lib.rs").then_some(case.ext.as_bytes());
+        let ext = Expanded::read("ext", "lib.rs", input, &|_| None, load, || false).expect("a crate");
+        let ext = ext.facts();
+        let ext = rsc_analysis::Source::new(&ext);
+        let record = rsc_analysis::typed::record("ext", &ext, store.clone()).expect("a complete record");
+        let root = store
+            .load("ext", &mut |_: &str| Some(record.clone()))
+            .expect("a complete record");
+        store.know("crate ext", root);
+    }
+    let expanded = Expanded::read("case", "lib.rs", input, &|path| store.macro_at(path), load, || false);
+    let expanded = expanded.expect("a crate");
+    let code = expanded.facts();
+    let facts = expanded.written(&code);
     let (config, problems) = ClippyConfig::read(case.config.as_bytes());
     assert_eq!(problems, []);
     let package = Package {
@@ -430,8 +448,8 @@ fn with_checked(
         library: None,
     };
     let level = |e: rsc_lint::catalog::Entry<'_>| if selected(e.name) { Warn } else { Allow };
-    let (code, store) = (rsc_analysis::Source::new(&code), rsc_analysis::store::Store::standard());
-    let found = check_crate(&facts, &code, store, &package, |_| true, level)
+    let code = rsc_analysis::Source::new(&code);
+    let found = check_crate(&facts, &code, store.clone(), &package, |_| true, level)
         .0
         .into_iter();
     let mut hits: Vec<_> = found.map(|(_, hit)| hit.expect("a readable file").1).collect();

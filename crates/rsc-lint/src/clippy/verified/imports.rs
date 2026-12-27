@@ -196,6 +196,7 @@ fn use_self<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
             if inner.iter().any(|x| x.start <= r.start && r.end <= x.end)
                 || fixed && word(m, "fn") && head.start <= r.start && r.end <= head.end
                 || seen.contains(&r.start)
+                || !cx.authored(p, |i| i.kind() == N::Item)
             {
                 continue;
             }
@@ -221,53 +222,6 @@ fn use_self<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
     }
 }
 
-// Traits of the standard library. A path through one of them names a trait item. `Error` is also a type of `io`.
-pub(super) const TRAITS: &[&str] = &[
-    "From",
-    "Into",
-    "TryFrom",
-    "TryInto",
-    "Default",
-    "Clone",
-    "Display",
-    "Debug",
-    "Write",
-    "Read",
-    "BufRead",
-    "Seek",
-    "Iterator",
-    "IntoIterator",
-    "DoubleEndedIterator",
-    "ExactSizeIterator",
-    "Extend",
-    "FromIterator",
-    "FromStr",
-    "ToString",
-    "ToOwned",
-    "AsRef",
-    "AsMut",
-    "Borrow",
-    "BorrowMut",
-    "Hash",
-    "Hasher",
-    "BuildHasher",
-    "PartialEq",
-    "PartialOrd",
-    "Ord",
-    "Add",
-    "Sub",
-    "Mul",
-    "Div",
-    "Rem",
-    "Neg",
-    "Not",
-    "Deref",
-    "DerefMut",
-    "Drop",
-    "Any",
-    "Future",
-];
-
 // The range of a path through the root of a crate with more segments than `limit`, as the pinned `absolute_paths`
 // counts them. The variant of an enum and the item of a trait add no segment. Before an associated function or
 // constant, the type is the path that rustc resolves, so Clippy reports the type alone.
@@ -291,7 +245,6 @@ fn absolute<'a>(cx: &Cx<'a>, p: Node<'a>, out: &mut Output) {
 }
 
 fn rooted(cx: &Cx<'_>, p: Node<'_>) -> Option<Span> {
-    let root = cx.root;
     let text = src(p);
     if text.starts_with('<') || text.contains("::<") {
         return None;
@@ -311,42 +264,34 @@ fn rooted(cx: &Cx<'_>, p: Node<'_>) -> Option<Span> {
         prev = c;
     }
     parts.push(start..text.len());
-    let name = |r: &Span| text.get(r.clone()).map(|s| s.split('<').next().unwrap_or(s).trim());
     let rooted = parts.first().is_some_and(Span::is_empty);
-    let segments: Vec<&str> = parts.iter().skip(usize::from(rooted)).filter_map(name).collect();
-    let [first, .., before, last] = segments[..] else {
-        return None;
-    };
+    if rooted {
+        parts.remove(0);
+    }
+    let name = |r: &Span| text.get(r.clone()).map(|s| s.split('<').next().unwrap_or(s).trim());
+    let segments: Vec<&str> = parts.iter().filter_map(name).collect();
+    // The item of a macro call has no scope of its own.
+    let scope = cx
+        .item
+        .into_iter()
+        .chain(cx.parents(cx.item?))
+        .find(|i| cx.facts(*i).is_some())?;
+    let scope = scope.range().start;
     // A module of the file or an import can have the name of a crate.
-    let shadowed = nodes(root, N::Item).any(|d| {
-        let text = src(d).trim_end_matches(';');
-        word(d, "mod") && name_of(d) == Some(first)
-            || word(d, "use") && (text.ends_with(&format!("::{first}")) || text.ends_with(&format!(" as {first}")))
-    });
-    let external = ["std", "core", "alloc"].contains(&first) || cx.krate.package.crates.contains(&first);
-    if !(rooted || first == "crate" || external && !shadowed) {
+    let root = |name| {
+        let named = cx.krate.facts.named(cx.file, scope, &[name], false);
+        matches!(named, Some(rsc_resolve::Named::Foreign(path)) if !path.contains("::"))
+    };
+    let first = *segments.first()?;
+    if segments.len() <= cx.limit("absolute-paths-max-segments") || !(rooted || first == "crate" || root(first)) {
         return None;
     }
-    let camel = |s: &str| s.starts_with(|c: char| c.is_ascii_uppercase());
-    let upper = |s: &str| {
-        s.chars()
-            .all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit())
-    };
-    let named = nodes(root, N::Item).any(|d| word(d, "trait") && name_of(d) == Some(before));
-    let (count, span) =
-        if camel(before) && !upper(before) && (camel(last) && !upper(last) || TRAITS.contains(&before) || named) {
-            (segments.len() - 1, p.range())
-        } else if camel(before) && !upper(before) {
-            // A type before an associated item: rustc resolves the path of the type.
-            let end = p.range().start + parts.get(parts.len() - 2)?.end;
-            (segments.len() - 1, p.range().start..end)
-        } else {
-            (segments.len(), p.range())
-        };
-    (count > cx.limit("absolute-paths-max-segments")).then_some(span)
-}
-fn name_of(n: Node<'_>) -> Option<&str> {
-    title(n).map(|r| slice(n, r))
+    let (count, counted, lifetimes) = cx.krate.types.resolved(cx.file, scope, &segments, rooted)?;
+    let last = parts.get(count - 1)?;
+    // The driver takes a path that omits its lifetimes for the output of a procedural macro.
+    let omitted = lifetimes && !text.get(last.clone())?.contains('<');
+    let long = counted > cx.limit("absolute-paths-max-segments") && !omitted;
+    long.then(|| p.range().start..p.range().start + last.end)
 }
 
 // The end of the last name of an item, such as the new name of an external crate.
@@ -493,12 +438,7 @@ fn component<'a>(cx: &Cx<'a>, module: Node<'a>, out: &mut Output) {
         );
         if let Some(i) = item {
             // An attribute that stays would belong to the next item.
-            let Span { start, end } = i.range();
-            let before = slice(module, 0..start);
-            let lines = before.is_empty() || before.ends_with('\n');
-            let rest = slice(module, end..module.source().len());
-            let ending = ["\r\n", "\n"].into_iter().find(|e| lines && rest.starts_with(e));
-            hit.edit(start..end + ending.map_or(0, str::len), MACHINE, "");
+            hit.edit(i.range(), MACHINE, "");
             // An import in a function can start at the module.
             let inner = nodes(module, N::Item).any(|i| form(i) == Form::Use && word(i, "self"));
             hit.proved(!inner && shown(cx));

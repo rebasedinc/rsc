@@ -93,14 +93,15 @@ impl Parser<'_> {
     pub(super) fn statements(&mut self) {
         while !self.eof() && !self.closing() {
             let before = self.pos;
-            self.statement();
+            self.statement(true);
             if self.pos == before {
                 self.recover("statement");
             }
         }
     }
 
-    pub(super) fn statement(&mut self) {
+    /// Read a statement. With `closed`, a semicolon must end one that needs it. A capture of a macro has none.
+    pub(super) fn statement(&mut self, closed: bool) {
         self.record(super::edit::Entry::Statement);
         let m = self.mark();
         let attrs = self.attrs();
@@ -149,7 +150,7 @@ impl Parser<'_> {
                 self.bump();
                 self.block();
             }
-            if !self.eat(b";") {
+            if !self.eat(b";") && closed {
                 self.missing_semicolon(";", previous);
             }
         } else if self.field_head() && self.label_body() {
@@ -170,7 +171,7 @@ impl Parser<'_> {
                 self.block();
                 self.diagnostic_span(start, self.end, E::Expected("let before destructuring assignment"));
                 self.eat(b";");
-            } else if !self.eat(b";") && !blocklike && !self.at(b"}") {
+            } else if !self.eat(b";") && closed && !blocklike && !self.at(b"}") {
                 if self.end == start + 1 && self.word_at(start) == b"auto" && self.name() && self.following() == b"=" {
                     self.diagnostic_at(start, E::Expected("let"));
                 } else {
@@ -961,7 +962,7 @@ impl Parser<'_> {
         let previous = self.tree.errors.len();
         while self.eat(b";") {
             if self.at(b"let") {
-                self.statement();
+                self.statement(true);
                 break;
             }
             if !self.expr_starts() {

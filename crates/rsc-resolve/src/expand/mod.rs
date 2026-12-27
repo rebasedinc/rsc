@@ -1,13 +1,16 @@
 //! Expansion in immutable project views. Each round uses the module loader and import resolver.
 //! A round reads the output of a call at once, as rustc does. Only a new file, import or host input needs the next round.
 
+mod arguments;
 mod assertion;
+mod foreign;
 mod format;
 mod matcher;
 mod observations;
 mod origins;
 mod project;
 
+pub use foreign::{Foreign, Macros};
 pub(crate) use project::{Address, Links};
 pub use project::{Binding, Failure, Host, Link, Project, Read, Role, Unit};
 
@@ -174,7 +177,8 @@ pub struct Gap {
 struct Budget<'a> {
     cancel: &'a dyn Fn() -> bool,
     site: Option<Span>,
-    ceiling: usize,
+    /// The tokens of each source file and of the rules of each macro of another crate. They bound the output.
+    sources: usize,
     steps: usize,
     calls: usize,
     round: usize,
@@ -200,7 +204,7 @@ impl Budget<'_> {
         self.tokens = self
             .tokens
             .checked_add(1)
-            .filter(|&n| n <= self.ceiling)
+            .filter(|&n| n <= self.sources.saturating_mul(64).min(4_194_304))
             .ok_or(Error::Limit)?;
         self.bytes = self.bytes.checked_sub(p.text().len()).ok_or(Error::Limit)?;
         Ok(())
@@ -250,6 +254,8 @@ struct Compiled {
     rules: matcher::Rules,
 }
 
+type Definitions = BTreeMap<Address, Result<Compiled, Error>>;
+
 enum Callee<'a> {
     Rules(Address, &'a Compiled),
     // The operation and the unit of its declaration. `$crate` in the result names that unit.
@@ -273,8 +279,8 @@ impl Round {
 }
 
 impl<'s> Expanded<'s> {
-    /// Expand active local invocations. Use a distinct unit for each package, target, role and configuration slot.
-    /// Keep the configuration and source revisions fixed for the request.
+    /// Expand the active calls of the macros of the crate and of those that `macros` gives. Use a distinct unit for each
+    /// package, target, role and configuration slot. Keep the configuration and source revisions fixed for the request.
     ///
     /// # Errors
     /// Cancellation or a request limit discards the view. Other unavailable operations appear in the gaps.
@@ -282,11 +288,12 @@ impl<'s> Expanded<'s> {
         unit: &str,
         root: &str,
         input: Input<'s>,
+        macros: Macros<'_>,
         load: impl FnMut(&str) -> Option<&'s [u8]>,
         cancel: impl Fn() -> bool,
     ) -> Result<Self, Error> {
         let mut load = load;
-        Self::new(unit, root, input, false).expand(|p| Ok(load(p)), None, cancel)
+        Self::new(unit, root, input, false).expand(|p| Ok(load(p)), None, macros, cancel)
     }
 
     fn new(unit: &str, root: &str, input: Input<'s>, traced: bool) -> Self {
@@ -310,6 +317,7 @@ impl<'s> Expanded<'s> {
         mut self,
         mut load: impl FnMut(&str) -> Read<&'s [u8]>,
         host: Option<&dyn Host<'s>>,
+        macros: Macros<'_>,
         cancel: impl Fn() -> bool,
     ) -> Result<Self, Error> {
         // Each distinct option comes from this unit's bounded source or output.
@@ -329,14 +337,14 @@ impl<'s> Expanded<'s> {
         let mut budget = Budget {
             cancel: &cancel,
             site: None,
-            ceiling: 0,
+            sources: 0,
             steps: 1 << 24,
             calls: 0,
             round: 0,
             tokens: 0,
             bytes: 64 << 20,
         };
-        let mut source_tokens = 0usize;
+        let mut definitions = BTreeMap::new();
         let mut source_bytes = 0usize;
         for iteration in 1..=256 {
             budget.round = iteration;
@@ -373,7 +381,7 @@ impl<'s> Expanded<'s> {
                     .get_or_insert_with(|| rsc_syntax::parse(source, input.edition).shared())
                     .clone();
                 if !file.counted {
-                    source_tokens += tree.root().tokens().count();
+                    budget.sources += tree.root().tokens().count();
                     file.counted = true;
                 }
                 Ok(Some(tree))
@@ -384,8 +392,9 @@ impl<'s> Expanded<'s> {
             if let Some(path) = duplicate {
                 return Err(Error::Unsupported(format!("multiple inclusions of {path}")));
             }
-            budget.ceiling = source_tokens.saturating_mul(64).min(4_194_304);
-            let round = self.round(&loaded, &input, &mut budget)?;
+            // The definitions of the crate change with each round.
+            definitions.retain(|address: &Address, _| address.unit == foreign::UNIT);
+            let round = self.round(&loaded, &input, macros, &mut definitions, &mut budget)?;
             if round.complete() {
                 drop(loaded);
                 self.gaps = round.gaps;
@@ -421,7 +430,7 @@ impl<'s> Expanded<'s> {
                         return Err(Error::Limit);
                     }
                     if rust {
-                        source_tokens += rsc_syntax::lex(bytes, input.edition).count();
+                        budget.sources += rsc_syntax::lex(bytes, input.edition).count();
                     }
                     file.counted = true;
                 }
@@ -432,12 +441,17 @@ impl<'s> Expanded<'s> {
         Err(Error::RoundLimit)
     }
 
-    /// Give the tree of each source file the arguments of the standard macros. The two views of the crate share it.
+    /// Give each source file without an expansion the arguments of the standard macros. The two views of the crate share
+    /// its tree.
     fn open(&mut self) {
         let trees = || self.files.values().filter_map(|file| file.tree.as_ref());
         let own: BTreeSet<_> = trees().flat_map(collect::macros).collect();
-        for file in self.files.values_mut() {
-            let open = |tree: rsc_syntax::SyntaxTree<'s>| tree.open(|name| !own.contains(name)).shared();
+        for file in self
+            .files
+            .values_mut()
+            .filter(|file| !self.streams.contains_key(&file.id))
+        {
+            let open = |tree: rsc_syntax::SyntaxTree<'s>| tree.open(|name| !own.contains(name), &[]).shared();
             file.tree = file.tree.take().map(open);
         }
     }
@@ -481,6 +495,15 @@ impl<'s> Expanded<'s> {
             context = call.site.context;
         }
         None
+    }
+
+    /// The place in the source that gives a token: its own place, or that of the call whose expansion holds it. A call has
+    /// a larger number than the call around it, so the walk ends.
+    pub fn outer<'a>(&'a self, mut place: &'a Span) -> Option<&'a Span> {
+        while let Some(call) = place.context.checked_sub(1) {
+            place = &self.calls.get(call)?.site;
+        }
+        Some(place)
     }
 
     /// Whether the code of a context comes from the expansion `outer`, or from an expansion in it.
@@ -576,7 +599,14 @@ impl<'s> Expanded<'s> {
         Ok(RuleSource { kind, tokens })
     }
 
-    fn round(&self, loaded: &Loaded<'_>, input: &Input<'_>, budget: &mut Budget) -> Result<Round, Error> {
+    fn round(
+        &self,
+        loaded: &Loaded<'_>,
+        input: &Input<'_>,
+        macros: Macros<'_>,
+        definitions: &mut Definitions,
+        budget: &mut Budget,
+    ) -> Result<Round, Error> {
         let mut round = Round {
             recursion_limit: loaded
                 .files
@@ -607,7 +637,6 @@ impl<'s> Expanded<'s> {
                 reason: Error::Unsupported(name.to_owned()),
             });
         }
-        let mut definitions = BTreeMap::new();
         let mut outputs = 0;
         let mut sites = std::mem::take(&mut collector.model.sites);
         sites.reverse();
@@ -626,7 +655,7 @@ impl<'s> Expanded<'s> {
             collector.model.settle(site.textual);
             let features = &collector.model.features;
             let output = self
-                .callee(loaded, &collector.model, &mut site, &mut definitions, budget)
+                .callee(loaded, &collector.model, &mut site, macros, definitions, budget)
                 .and_then(|callee| self.invoke((id, &site), &callee, input, features, budget, &mut round));
             match output {
                 Ok(output) => {
@@ -723,12 +752,20 @@ impl<'s> Expanded<'s> {
         loaded: &Loaded<'_>,
         model: &'a collect::Model<'t>,
         site: &mut Site<'t>,
-        definitions: &'a mut BTreeMap<Address, Result<Compiled, Error>>,
+        macros: Macros<'_>,
+        definitions: &'a mut Definitions,
         budget: &mut Budget,
     ) -> Result<Callee<'a>, Error> {
         let id = self.id(&loaded.files, site.file);
         for _ in 0..collect::DEPTH {
-            let resolved = self.macro_binding(loaded, model, site);
+            let mut resolved = self.macro_binding(loaded, model, site);
+            let mut foreign = None;
+            if let Err(Error::Unresolved(_)) = resolved {
+                let (scope, _) = self.lookup(model, id, site.path.clone(), site.scope)?;
+                let paths = model.outside(scope, &site.parts, site.global);
+                foreign = paths.iter().find_map(|path| macros(path));
+                resolved = foreign.as_ref().map(Foreign::address).map_or(resolved, Ok);
+            }
             let operation = match &resolved {
                 Ok(address) if address.unit == self.slot() => model.builtins.get(&address.def).map(|&op| {
                     let def = &model.defs[address.def];
@@ -746,7 +783,7 @@ impl<'s> Expanded<'s> {
                 let address = resolved?;
                 let compiled: &'a Result<_, _> = definitions
                     .entry(address)
-                    .or_insert_with(|| self.compile(loaded, model, address, budget));
+                    .or_insert_with(|| self.compile(loaded, model, address, foreign.as_ref(), budget));
                 return match compiled {
                     Ok(rules) => Ok(Callee::Rules(address, rules)),
                     Err(error) => Err(error.clone()),
@@ -771,9 +808,14 @@ impl<'s> Expanded<'s> {
         loaded: &Loaded<'_>,
         model: &collect::Model<'_>,
         address: Address,
+        foreign: Option<&Foreign<'_>>,
         budget: &mut Budget,
     ) -> Result<Compiled, Error> {
-        let (span, source) = if address.unit == self.slot() {
+        let (span, source) = if let Some(foreign) = foreign {
+            let (span, source) = foreign.source()?;
+            budget.sources += source.tokens.len();
+            (span, source)
+        } else if address.unit == self.slot() {
             let def = &model.defs[address.def];
             let id = self.id(&loaded.files, def.file);
             (self.span(id, def.node), self.rule_tokens(id, def)?)
@@ -953,15 +995,10 @@ impl<'s> Expanded<'s> {
         })
     }
 
-    /// The facts of the crate as the source writes it, before the expansion.
-    pub fn written(&self) -> Crate<'_> {
-        Crate::from_loaded(self.loaded(true), &self.input, None)
-    }
-
     /// Resolve the final token streams with the existing module owner. [`Expanded::written`] gives the effective
     /// visibility.
     pub fn facts(&self) -> Crate<'_> {
-        let mut facts = Crate::from_loaded(self.loaded(false), &self.input, Some(self));
+        let mut facts = Crate::from_loaded(self.loaded(false), &self.input, Some(self), |_| &[]);
         if !self.gaps.is_empty() {
             facts.partial.get_or_insert("expansion");
         }
@@ -1021,7 +1058,7 @@ impl<'s> Traced<'s> {
     ) -> Result<Self, Error> {
         let mut load = load;
         let view = Expanded::new(unit, root, input, true);
-        view.expand(|p| Ok(load(p)), None, cancel).map(Self)
+        view.expand(|p| Ok(load(p)), None, &|_| None, cancel).map(Self)
     }
 
     /// Recompute a candidate from exactly this view. No new host read can enter the comparison.
@@ -1043,7 +1080,7 @@ impl<'s> Traced<'s> {
                 self.file_read(p).unwrap_or(Err(Failure::Unsupported))
             }
         };
-        next.expand(load, None, cancel).map(Traced)
+        next.expand(load, None, &|_| None, cancel).map(Traced)
     }
 }
 

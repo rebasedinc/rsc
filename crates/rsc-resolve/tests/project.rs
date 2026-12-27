@@ -850,7 +850,7 @@ fn cfg_select_expressions() {
     let units = [host, unit("target", "lib.rs", &[])];
     let project = Project::read(&units, &files, || false).expect("project");
     for (key, expected, selected, inactive) in [
-        ("target", "first::<u8,u16>((7),9)", "7);", "4 +"),
+        ("target", "first::<u8,u16>(7,9)", "7);", "4 +"),
         ("host", "(4+5)*2", "4 +", "7);"),
     ] {
         let view = project.view(key).expect("view");

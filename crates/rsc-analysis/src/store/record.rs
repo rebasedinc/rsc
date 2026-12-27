@@ -31,7 +31,7 @@ impl fmt::Display for BadRecord {
 impl std::error::Error for BadRecord {}
 
 /// The first word of a record: `rsc`, then the version of the format.
-const FORMAT: u32 = 0x7273_6302;
+const FORMAT: u32 = 0x7273_6303;
 /// The words of the header: the format, then the number of rows in each table.
 const HEADER: usize = 7;
 /// The words of a definition.
@@ -395,10 +395,10 @@ impl<'a> Copier<'a> {
         Def {
             name: self.name(def.name),
             parent: self.def(def.parent),
-            of: if def.kind == Kind::Impl {
-                self.term(def.of)
-            } else {
-                self.def(def.of)
+            of: match def.kind {
+                Kind::Impl => self.term(def.of),
+                Kind::Macro => self.name(def.of),
+                _ => self.def(def.of),
             },
             ty: self.term(def.ty),
             place: NO,
@@ -480,6 +480,7 @@ fn check(words: &[u32], names: usize, defs: &[Def], lists: &[u32], known: &[[u32
         let items = list(def.items).unwrap_or(&[NO]);
         let of = match def.kind {
             Kind::Impl => is_term(&def.of) && shape(def.of).is_some_and(|s| s.0 == K::Is),
+            Kind::Macro => is_name(def.of),
             kind => shape_of(def.of).is_some_and(|k| k.0 == kind),
         };
         // The type of a function has the number for `unsafe`, the output and the inputs. The first one is `self`.

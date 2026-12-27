@@ -209,10 +209,10 @@ impl Selected {
     }
 }
 
-/// An item that the walk stands in.
+/// An item that the walk stands in, or an argument of a macro with a body of its own.
 struct Open<'a> {
-    // The position behind the item, and the place around it.
-    end: u32,
+    owner: Node<'a>,
+    // The place around the owner.
     around: Cx<'a>,
     // The positions of the body of a function or of the value of a constant, and that body with its types.
     inside: Range<u32>,
@@ -239,7 +239,7 @@ fn walk<'a>(mut cx: Cx<'a>, selected: &Selected, out: &mut Output) {
     let mut open: Vec<Open<'a>> = Vec::new();
     for n in cx.root.descendants() {
         let at = n.positions();
-        while let Some(item) = open.pop_if(|i| i.end <= at.start) {
+        while let Some(item) = open.pop_if(|i| i.owner.positions().end <= at.start) {
             cx = item.around;
         }
         let form = form(n);
@@ -252,25 +252,30 @@ fn walk<'a>(mut cx: Cx<'a>, selected: &Selected, out: &mut Output) {
         }
         if !bodies.is_empty()
             && let Some(item) = open.last().filter(|i| i.inside.contains(&at.start))
-            && let Some(body) = item.body.get_or_init(|| Body::of(&cx, cx.item?))
+            && let Some(body) = item.body.get_or_init(|| Body::of(&cx, item.owner))
         {
             let body = Body { cx, ..*body };
             for run in bodies {
                 run(&body, n, out);
             }
         }
-        if n.kind() == N::Item {
-            let body = match form {
-                Form::Fn => child(n, N::Block),
-                Form::Const | Form::Static if word(n, "=") => n.child_nodes().last(),
-                _ => None,
-            };
+        let body = match form {
+            Form::Fn => child(n, N::Block),
+            Form::Const | Form::Static if word(n, "=") => n.child_nodes().last(),
+            Form::Argument => cx
+                .definition(cx.file, n.range().start)
+                .filter(|own| own.range() == n.range()),
+            _ => None,
+        };
+        if n.kind() == N::Item || body.is_some() {
             open.push(Open {
-                end: at.end,
+                owner: n,
                 around: cx,
                 inside: body.map_or(0..0, |b| b.positions()),
                 body: OnceCell::new(),
             });
+        }
+        if n.kind() == N::Item {
             cx.item = Some(n);
             cx.top = cx.top.or(Some(n));
             if form == Form::Fn {
@@ -374,7 +379,7 @@ pub fn check_crate(
         for mut report in found.0 {
             let (rule, span) = (report.finding.rule, report.finding.range.clone());
             let minor = scopes.at(span.start).0;
-            if minor < report.since || !minimum::met(rule, minor, root, span.start) || nested(root, &report) {
+            if minor < report.since || !minimum::met(rule, minor, &cx, span.start) || nested(&cx, &report) {
                 continue;
             }
             let removed = facts.active(file, &span) == Some(false)
@@ -395,6 +400,7 @@ pub fn check_crate(
             if !rule.strip_prefix("clippy::").is_some_and(|r| documents.contains(&r)) {
                 keep_comments(root, &mut report);
             }
+            whole_lines(root, &mut report);
             out.push((file, Ok((level, report.finding))));
         }
     }
@@ -409,6 +415,17 @@ pub fn check_crate(
         }
     }
     (out, record)
+}
+
+// As rustc prints a suggestion: a removal from the start of a line to its end also removes the line end.
+fn whole_lines(root: Node<'_>, report: &mut Report) {
+    for (span, _, text) in &mut report.finding.edits {
+        let before = slice(root, 0..span.start);
+        let whole = text.is_empty() && (before.is_empty() || before.ends_with('\n'));
+        let after = slice(root, span.end..root.range().end);
+        let ending = ["\r\n", "\n"].into_iter().find(|e| whole && after.starts_with(e));
+        span.end += ending.map_or(0, str::len);
+    }
 }
 
 // Drop an edit that removes a comment. An edit can move one.

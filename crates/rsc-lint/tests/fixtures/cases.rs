@@ -230,7 +230,7 @@ pub(super) fn lifetimes(_native: bool) -> Vec<Finding> {
     ]
 }
 
-pub(super) fn traits(native: bool) -> Vec<Finding> {
+pub(super) fn traits(_native: bool) -> Vec<Finding> {
     vec![
         warning(
             "clippy::derive_ord_xor_partial_ord",
@@ -368,19 +368,15 @@ pub(super) fn traits(native: bool) -> Vec<Finding> {
             "clippy::from_over_into",
             1061..1085,
             "an implementation of `From` is preferred since it gives you `Into<_>` for free where the reverse isn't true",
-            if native {
-                &[]
-            } else {
-                &[
-                    (1066..1070, MACHINE, "From"),
-                    (1071..1073, MACHINE, "Number"),
-                    (1079..1085, MACHINE, "u8"),
-                    (1089..1093, MACHINE, "from"),
-                    (1094..1098, MACHINE, "val: Number"),
-                    (1101..1103, MACHINE, "Self"),
-                    (1104..1108, MACHINE, "val"),
-                ]
-            },
+            &[
+                (1066..1070, MACHINE, "From"),
+                (1071..1073, MACHINE, "Number"),
+                (1079..1085, MACHINE, "u8"),
+                (1089..1093, MACHINE, "from"),
+                (1094..1098, MACHINE, "val: Number"),
+                (1101..1103, MACHINE, "Self"),
+                (1104..1108, MACHINE, "val"),
+            ],
         ),
         warning(
             "clippy::infallible_try_from",

@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::{BTreeMap, btree_map::Entry};
 
 pub(super) const ROWS: &[Row] = &[
     Row("missing_const_for_fn", Check::Node(&[Form::Fn], constant)),
@@ -14,7 +13,7 @@ pub(super) const ROWS: &[Row] = &[
         "print_in_format_impl suspicious_arithmetic_impl suspicious_op_assign_impl unconditional_recursion",
         Check::Node(&[Form::Impl], methods),
     ),
-    Row("single_call_fn", Check::File(single_calls)),
+    Row("single_call_fn", Check::Node(&[Form::Fn], single_call)),
 ];
 
 fn constant<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
@@ -133,40 +132,15 @@ fn methods<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
     }
 }
 
-// Index local definitions. Drop a function on its second use, including uses as a function value.
-fn single_calls<'a>(cx: &Cx<'a>, out: &mut Output) {
-    let root = cx.root;
-    let mut functions = BTreeMap::new();
-    for item in items(root).filter(|i| function(*i)) {
-        if exported(item).is_none()
-            && child(item, N::Block).is_some()
-            && let Some(key) = item.children().find_map(|c| match c {
-                Element::Token(Kind::Ident | Kind::RawIdent, r) => Some(symbol(slice(item, r))),
-                _ => None,
-            })
-        {
-            // Clippy reports the function without its attributes and documentation.
-            functions.insert(key, (declared(item), false));
-        }
-    }
-    if functions.is_empty() {
-        return;
-    }
-    let skip = |kind| matches!(kind, N::Type | N::Pattern | N::Attribute | N::Generics);
-    let paths = root
-        .descendants_pruned(skip)
-        .filter(|n| !matches!(n.kind(), N::Expression | N::Item) || child(*n, N::TokenTree).is_none())
-        .flat_map(Node::child_nodes)
-        .filter(|n| n.kind() == N::Path && identifier(*n));
-    for path in paths {
-        if let Entry::Occupied(mut entry) = functions.entry(symbol(src(path)))
-            && std::mem::replace(&mut entry.get_mut().1, true)
-        {
-            entry.remove();
-        }
-    }
-    for (def, _) in functions.into_values().filter(|(_, used)| *used) {
-        out.add("clippy::single_call_fn", "this function is only used once", def);
+// A use as a function value counts too.
+fn single_call<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
+    if cx.item.is_none()
+        && exported(f).is_none()
+        && child(f, N::Block).is_some()
+        && cx.krate.types.uses(cx.file, f.range().start) == 1
+    {
+        // Clippy reports the function without its attributes and documentation.
+        out.add("clippy::single_call_fn", "this function is only used once", declared(f));
     }
 }
 

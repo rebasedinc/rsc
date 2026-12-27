@@ -63,20 +63,26 @@ impl Spec {
                 _ => false,
             };
         }
-        let name = matches!(p.kind, Kind::Ident | Kind::RawIdent | Kind::Keyword);
-        let literal = matches!(p.kind, Kind::Literal(_)) || matches!(p.text(), "true" | "false" | "-");
+        let (text, width) = (p.text(), compound(input));
+        let name = matches!(p.kind, Kind::Ident | Kind::RawIdent | Kind::Keyword) || text == "_";
+        let lifetime = matches!(p.kind, Kind::Lifetime | Kind::RawLifetime);
+        let minus = width == 1 && text == "-";
+        let literal = matches!(p.kind, Kind::Literal(_)) || matches!(text, "true" | "false") || minus;
+        let twice = width == 2 && word(input, 1) == text;
+        let root = twice && text == ":";
+        // A type, a pattern and an expression can start with each of these tokens.
+        let common = root || matches!(text, "(" | "[") || (width == 1 || twice) && matches!(text, "&" | "<");
+        let range = width > 1 && text == ".";
+        // The sets are those of `nonterminal_may_begin_with` in the pinned compiler.
         match self {
             Self::Tree => !p.close(),
-            Self::Ident => name && p.text() != "_",
-            Self::Lifetime => matches!(p.kind, Kind::Lifetime | Kind::RawLifetime),
+            Self::Ident => name && text != "_",
+            Self::Lifetime => lifetime,
             Self::Opaque(F::Literal) => literal,
-            Self::Opaque(F::Meta) => name || p.text() == ":",
-            Self::Opaque(F::Block) => p.text() == "{",
-            // Decide competition with a literal or another capture before committing to the type grammar.
+            Self::Opaque(F::Meta | F::Path) => name || root,
+            Self::Opaque(F::Block) => text == "{",
             Self::Opaque(F::Ty) => match p.kind {
-                Kind::Ident | Kind::RawIdent | Kind::Lifetime | Kind::RawLifetime => true,
                 Kind::Keyword | Kind::ForcedKeyword => {
-                    let text = p.text();
                     matches!(
                         text.strip_prefix("k#").unwrap_or(text),
                         "crate"
@@ -92,22 +98,49 @@ impl Spec {
                             | "dyn"
                     )
                 }
-                Kind::Punct(_) => match compound(input) {
-                    1 => matches!(p.text(), "(" | "[" | "?" | "!" | "<" | "&" | "*" | "_"),
-                    2 => matches!((p.text(), word(input, 1)), (":", ":") | ("&", "&") | ("<", "<")),
-                    _ => false,
-                },
-                _ => false,
+                _ => name || lifetime || common || width == 1 && matches!(text, "?" | "!" | "*"),
             },
-            Self::Opaque(F::Expr | F::Expr2021) => {
-                let modern = self == Self::Opaque(F::Expr) && edition >= Edition::E2024;
-                match p.text() {
-                    "_" | "const" => modern,
-                    "let" | "fn" | "pub" | "struct" | "mod" | "enum" | "type" => false,
-                    _ => name || literal || p.open() || matches!(p.text(), "&" | "*" | "!" | "|" | "<" | "." | ":"),
-                }
+            Self::Opaque(F::Pat | F::PatParam) => {
+                let or = self == Self::Opaque(F::Pat) && edition >= Edition::E2021;
+                let range = range && word(input, width - 1) == ".";
+                name || literal || common || range || or && width == 1 && text == "|"
             }
-            Self::Opaque(_) => !p.close() && !matches!(p.text(), "," | ";" | "="),
+            Self::Opaque(F::Expr | F::Expr2021) => match text {
+                "_" | "const" => self == Self::Opaque(F::Expr) && edition >= Edition::E2024,
+                _ if p.kind == Kind::Keyword => {
+                    matches!(
+                        text,
+                        "crate"
+                            | "self"
+                            | "Self"
+                            | "super"
+                            | "async"
+                            | "box"
+                            | "break"
+                            | "continue"
+                            | "do"
+                            | "false"
+                            | "for"
+                            | "gen"
+                            | "if"
+                            | "loop"
+                            | "match"
+                            | "move"
+                            | "return"
+                            | "static"
+                            | "true"
+                            | "try"
+                            | "unsafe"
+                            | "while"
+                            | "yield"
+                    )
+                }
+                "{" | "#" => true,
+                "!" | "*" => width == 1,
+                "|" => width == 1 || twice,
+                _ => name || lifetime || literal || common || range,
+            },
+            Self::Opaque(_) => !p.close() && !matches!(text, "," | ";" | "="),
         }
     }
 
@@ -131,6 +164,11 @@ impl Spec {
             _ => true,
         }
     }
+}
+
+/// Whether a `$` starts a variable or a repetition. At the end of a group it is a token as any other.
+fn variable(tokens: &[Piece], at: usize) -> bool {
+    word(tokens, at) == "$" && tokens.get(at + 1).is_some_and(|next| !next.close())
 }
 
 fn group_end(tokens: &[Piece], at: usize) -> Result<usize, Error> {
@@ -216,7 +254,7 @@ impl Program {
                 }
                 preceding.clear();
             }
-            if word(tokens, i) != "$" {
+            if !variable(tokens, i) {
                 empty = false;
                 let next = i + compound(&tokens[i..]);
                 self.code.push(Step::Token(offset + i..offset + next));
@@ -587,7 +625,7 @@ impl Template<'_, '_> {
         while i < tokens.len() {
             self.budget.charge(1)?;
             let slot = offset + i;
-            if word(tokens, i) != "$" {
+            if !variable(tokens, i) {
                 self.emit(&tokens[i], slot, path, None)?;
                 i += 1;
                 continue;

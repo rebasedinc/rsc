@@ -4,7 +4,7 @@
 
 use std::{fs, io, path::Path};
 
-use rsc_analysis::{SelfKind, Source, Ty, Typed, Types, store::Store};
+use rsc_analysis::{SelfKind, Source, Ty, Typed, Types, store::Store, typed};
 use rsc_resolve::{Input, expand::Expanded};
 use rsc_syntax::{Edition, NodeKind as N, SyntaxNode};
 
@@ -35,8 +35,10 @@ fn ask_with<T>(
         cfg: &|key, value| Some(key == "target_pointer_width" && value == Some("32")),
     };
     let load = |path: &str| (path == "lib.rs").then_some(source.as_bytes());
-    let expanded = Expanded::read("case", "lib.rs", input, load, || false).expect("a crate");
-    let (facts, code) = (expanded.written(), expanded.facts());
+    let expanded =
+        Expanded::read("case", "lib.rs", input, &|path| store.macro_at(path), load, || false).expect("a crate");
+    let code = expanded.facts();
+    let facts = expanded.written(&code);
     let root = facts.files().next().expect("the root file").1.root();
     let nodes = || {
         root.descendants()
@@ -51,7 +53,7 @@ fn ask_with<T>(
         .expect("a marked expression");
     let code = Source::new(&code);
     let types = Types::new(&facts, &code, store);
-    let typed = Typed::of(&types, 0, &function.range()).expect("a function with a body");
+    let typed = Typed::of(&types, 0, function).expect("a function with a body");
     question(&types, &typed, expression)
 }
 
@@ -217,6 +219,11 @@ fn types() {
         // `clone` copies the reference when the type below has no `Clone`.
         (
             "#[derive(Clone)] struct S; fn f(a: &Option<S>) { «a.clone()»; }",
+            "Option<S>",
+        ),
+        // The generated crates of an SDK write the whole path.
+        (
+            "#[derive(::std::clone::Clone)] struct S; fn f(a: &Option<S>) { «a.clone()»; }",
             "Option<S>",
         ),
         ("struct S; fn f(a: &Option<S>) { «a.clone()»; }", "&Option<S>"),
@@ -876,6 +883,105 @@ fn records() {
         // The function and the module are private.
         ("fn f() { «used::hidden()»; }", ""),
         ("fn f() { «used::shapes::all()»; }", ""),
+    ] {
+        let found = ask_with(store.clone(), Edition::E2024, marked, |_, typed, n| {
+            typed.display(&typed.ty(n)?)
+        });
+        assert_eq!(found.unwrap_or_default(), expected, "{marked}");
+    }
+}
+
+/// Contract: a call of a macro of another crate has the type of its output, and its `$crate` is the crate that defines it.
+/// Defect: `anyhow!(..)`, `info!(..)` and each item of `pin_project!` have no type, or they have that of another item.
+#[test]
+#[expect(clippy::literal_string_with_formatting_args, reason = "a source has a format string")]
+fn macros_of_other_crates() {
+    let inner = "
+        pub struct Deep(pub u16);
+        #[macro_export] macro_rules! deep { ($v:expr) => { $crate::Deep($v) } }
+        #[doc(hidden)] #[macro_export] macro_rules! __both { ($v:expr) => { ($crate::Deep($v), $v) } }
+    ";
+    let used = r#"
+        pub struct Error;
+        impl Error { pub fn new(text: std::fmt::Arguments<'_>) -> Self { Self } }
+        #[doc(hidden)] pub mod __private { pub use std::{format, format_args}; pub use inner::__both; }
+        pub mod prelude { pub use crate::error; pub use inner::*; }
+        #[macro_export]
+        macro_rules! error {
+            // One rule: any format string.
+            ($($arg:tt)*) => { $crate::Error::new($crate::__private::format_args!($($arg)*)) };
+        }
+        #[macro_export] macro_rules! text { ($($arg:tt)*) => { $crate::__private::format!($($arg)*) } }
+        #[macro_export] macro_rules! both { ($v:expr) => { $crate::__private::__both!($v) } }
+        #[macro_export] macro_rules! item {
+            (struct $name:ident { $($field:ident: $ty:ty),* }) => {
+                struct $name { $($field: $ty),* }
+                impl $name { fn made($($field: $ty),*) -> Self { Self { $($field),* } } }
+            };
+        }
+        #[macro_export] macro_rules! own { ($v:expr) => {{ let x = 1u8; $v }} }
+        #[macro_export(local_inner_macros)] macro_rules! outer { ($v:expr) => { __step!(!($v)) } }
+        #[doc(hidden)] #[macro_export] macro_rules! __step { ($v:expr) => { Some($v) } }
+        macro_rules! make { () => { #[macro_export] macro_rules! made { () => { $crate::Error } } } }
+        make!();
+        #[macro_export] macro_rules! used { () => { 1u8 } }
+    "#;
+    let large = "#[macro_export] macro_rules! large { () => { [VALUES] } }".replace("VALUES", &"1u8, ".repeat(2_000));
+    let used = &format!("{used}{large}");
+    let mut store = Store::standard();
+    for (name, source) in [("inner", inner), ("used", used)] {
+        let record = check_record::with(source, &store, |_, code| typed::record(name, code, store.clone()));
+        let record = record.expect("a complete record");
+        let load = &mut |of: &str| (of == name).then(|| record.clone());
+        let root = store.load(name, load).expect("a complete record");
+        store.know(&format!("crate {name}"), root);
+    }
+    for (marked, expected) in [
+        ("fn f() { let v = «used::error!(\"a {}\", 1)»; }", "Error"),
+        ("use used::error; fn f() { let v = «error!(\"a\")»; }", "Error"),
+        ("use used::error as fail; fn f() { let v = «fail!(\"a\")»; }", "Error"),
+        // The macro and the module have one name in two namespaces.
+        (
+            "mod error {} use used::error; fn f() { let v = «error!(\"a\")»; }",
+            "Error",
+        ),
+        (
+            "mod own { pub use used::error; } use own::*; fn f() { let v = «error!(\"a\")»; }",
+            "Error",
+        ),
+        (
+            "fn f() { let mut a = «Vec::new()»; used::own!(a.push(1u8)); }",
+            "Vec<u8>",
+        ),
+        ("fn f() { let v = «used::text!(\"a {}\", 1)»; }", "String"),
+        ("fn f() { let a = «1»; used::text!(\"{:a$}\", 1); }", "usize"),
+        // The crate has no link to the crate of these macros.
+        ("use used::prelude::*; fn f() { let v = «deep!(1)»; }", "Deep"),
+        (
+            "#[macro_use] extern crate used; fn f() { let v = «both!(1)»; }",
+            "(Deep, i32)",
+        ),
+        (
+            "used::item! { struct S { a: u8, b: bool } } fn f(s: S) { «s.b»; }",
+            "bool",
+        ),
+        ("used::item! { struct S { a: u8 } } fn f() { «S::made(1)»; }", "S"),
+        ("fn f(x: bool) { let v = «used::own!(x)»; }", "bool"),
+        ("fn f(x: bool) { let v = «used::outer!(x)»; }", "Option<bool>"),
+        ("fn f() { let v = «used::made!()»; }", "Error"),
+        // A macro can have the name of its crate, as `anyhow!`.
+        (
+            "use used::used; fn f() { used!(); let v = «used::error!(\"a\")»; }",
+            "Error",
+        ),
+        // The rules of the macro also bound the output, so a small crate can call it.
+        ("fn f() { let v = «used::large!()»; }", "[u8; 2000]"),
+        // A macro of the crate comes first.
+        (
+            "#[macro_use] extern crate used; macro_rules! error { () => { 1u8 } } fn f() { let v = «error!()»; }",
+            "u8",
+        ),
+        ("use used::*; fn f() { let v = «missing!()»; }", ""),
     ] {
         let found = ask_with(store.clone(), Edition::E2024, marked, |_, typed, n| {
             typed.display(&typed.ty(n)?)

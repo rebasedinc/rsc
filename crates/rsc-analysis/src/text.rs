@@ -2,6 +2,31 @@
 
 use crate::store::*;
 
+/// Each name of a public item of another crate, with the module that gives it the shortest path, in the order of the
+/// items. The shortest path of an item comes first.
+#[derive(Debug, Default)]
+pub(crate) struct Paths(pub(crate) Vec<(D, D, S)>);
+
+impl Paths {
+    /// The names of the shortest path to a definition. One without a path has only its own name.
+    pub(crate) fn to<'s>(&self, s: &'s Store, mut d: D) -> Vec<&'s str> {
+        let mut out = Vec::new();
+        let last = |d| {
+            self.0
+                .get(self.0.partition_point(|path| path.0 < d))
+                .filter(|path| path.0 == d)
+        };
+        // A module has a shorter path than its items.
+        while let Some((_, module, name)) = last(d) {
+            out.push(s.names.text(*name));
+            d = *module;
+        }
+        out.push(s.text(d));
+        out.reverse();
+        out
+    }
+}
+
 impl Store {
     /// The path of a definition. One of the crate itself has its name and the place of that name, because two of them
     /// can have one name.

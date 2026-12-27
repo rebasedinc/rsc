@@ -334,23 +334,28 @@ impl<'s> Crate<'s> {
         let loaded = Loaded::read(root, input, true, |path| {
             Ok(load(path).map(|bytes| parse(bytes, input.edition)))
         });
-        Self::from_loaded(loaded, input, None)
+        Self::from_loaded(loaded, input, None, |_| &[])
     }
 
-    /// The facts of the loaded files, whose trees get the arguments of the standard macros.
-    fn from_loaded(mut loaded: Loaded<'s>, input: &Input<'_>, view: Option<&'s expand::Expanded<'s>>) -> Self {
+    /// The facts of the loaded files, whose trees get the arguments of the standard macros and the known arguments of the
+    /// other ones.
+    fn from_loaded<'r>(
+        mut loaded: Loaded<'s>,
+        input: &Input<'_>,
+        view: Option<&'s expand::Expanded<'s>>,
+        known: impl Fn(&str) -> &'r [std::ops::Range<usize>],
+    ) -> Self {
         // A macro of the crate can read other input than the standard macro with its name.
         let own: BTreeSet<Vec<u8>> = loaded
             .files
             .iter()
             .flat_map(|(_, tree)| collect::macros(tree))
             .collect();
-        let open = |tree: SyntaxTree<'s>| tree.open(|name| !own.contains(name));
-        loaded.files = loaded
-            .files
-            .into_iter()
-            .map(|(path, tree)| (path, open(tree)))
-            .collect();
+        let open = |(path, tree): (String, SyntaxTree<'s>)| {
+            let tree = tree.open(|name| !own.contains(name), known(&path));
+            (path, tree)
+        };
+        loaded.files = loaded.files.into_iter().map(open).collect();
         let (parents, items, modules, (incomplete, open, rewritten), root, (names, resolving, opened)) = {
             let mut model = loaded.model(input, false, view);
             // The rules on visibility read the code as the source writes it, with an upper bound for each macro.
@@ -549,6 +554,8 @@ impl<'s> Crate<'s> {
                         _ => foreign = Some(name.clone()),
                     }
                 }
+                // A macro of another crate wrote the path.
+                None if i == 0 && part.starts_with('$') => foreign = Some((*part).to_owned()),
                 None if path.len() == 1 => return Some(open.map_or(Named::Free, Named::Glob)),
                 None => return None,
             }

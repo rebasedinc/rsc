@@ -11,6 +11,7 @@ use crate::{
     lower::*,
     solve::*,
     store::*,
+    text::Paths,
     typed::ty::{Print, text},
 };
 
@@ -83,9 +84,7 @@ pub(super) struct Holders {
     /// The inherent impls by the key of the self type.
     inherent: Map<u32, Vec<D>>,
     traits: Vec<D>,
-    /// Each name of a public item of another crate, with the module that gives it the shortest path. The shortest path of
-    /// an item comes first.
-    paths: Vec<(D, D, S)>,
+    paths: Paths,
 }
 
 /// A name that a scope gives, and its definition or [`NO`].
@@ -112,6 +111,13 @@ impl World<'_> {
                 _ => {}
             }
         }
+        out.paths = self.paths();
+        out
+    }
+
+    /// The paths of the public items of the crates that the code can name.
+    pub(crate) fn paths(&self) -> Paths {
+        let (s, mut out) = (&self.cx.s, Vec::new());
         // The shorter path comes first, and `std` before the other crates. It has each item of `core`. A prelude gives only
         // what no other path does.
         let mut crates: Vec<&str> = self.crates().collect();
@@ -134,15 +140,15 @@ impl World<'_> {
                     }
                     let new = std::mem::replace(&mut last_name[*d as usize], *name) == NO;
                     let prelude = last > 0 || s.names.text(*name) == "prelude";
-                    out.paths.push((*d, module, *name));
+                    out.push((*d, module, *name));
                     if new && s.kind(*d) == Kind::Mod {
                         queues[usize::from(prelude)].push(*d);
                     }
                 }
             }
         }
-        out.paths.sort_by_key(|path| path.0);
-        out
+        out.sort_by_key(|path| path.0);
+        Paths(out)
     }
 
     /// The names of the crates that the code can name.
@@ -285,10 +291,10 @@ impl World<'_> {
                 found.extend(all.map(|d| (order, length, name, d, Err(module))));
             }
         }
-        for (d, module, name) in &list.names.paths {
+        for (d, module, name) in &list.names.paths.0 {
             let name = s.names.text(*name);
             if let Some(order) = (list.far)(name).filter(|_| helps(d)) {
-                found.push((order, self.route(*module, list).len(), name, *d, Ok(*module)));
+                found.push((order, list.names.paths.to(s, *module).len(), name, *d, Ok(*module)));
             }
         }
         found.sort_unstable();
@@ -296,7 +302,7 @@ impl World<'_> {
         let paths = found.into_iter().filter_map(|(_, _, name, d, module)| {
             let way = match module {
                 Err(module) => self.way(from, module)?,
-                Ok(module) => self.route(module, list).join("::"),
+                Ok(module) => list.names.paths.to(s, module).join("::"),
             };
             seen.insert(d).then(|| (name.to_owned(), d, format!("{way}::{name}")))
         });
@@ -336,22 +342,11 @@ impl World<'_> {
         Some(self.way(from, up).filter(|_| seen && opens)? + "::" + name)
     }
 
-    /// The names of the shortest path to a module of another crate.
-    fn route(&self, mut module: D, list: &Listing<'_>) -> Vec<&str> {
-        let (s, mut out) = (&self.cx.s, Vec::new());
-        while let Some((_, up, name)) = list.names.path(module) {
-            out.push(s.names.text(*name));
-            module = *up;
-        }
-        out.push(s.text(module));
-        out.reverse();
-        out
-    }
-
     /// The path that imports an item for the code of a scope.
     fn import(&self, scope: Option<usize>, d: D, list: &Listing<'_>) -> Option<String> {
-        if let Some((_, module, name)) = list.names.path(d) {
-            return Some(self.route(*module, list).join("::") + "::" + self.cx.s.names.text(*name));
+        let path = list.names.paths.to(&self.cx.s, d);
+        if path.len() > 1 {
+            return Some(path.join("::"));
         }
         let from = self.src.krate.normal(scope?)?;
         let all = self
@@ -654,13 +649,5 @@ impl World<'_> {
             import: None,
             fits,
         }
-    }
-}
-
-impl Holders {
-    /// The path to an item of another crate: its module and its name there.
-    fn path(&self, d: D) -> Option<&(D, D, S)> {
-        let first = self.paths.partition_point(|path| path.0 < d);
-        self.paths.get(first).filter(|path| path.0 == d)
     }
 }

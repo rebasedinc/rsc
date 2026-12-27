@@ -158,13 +158,13 @@ impl Scopes {
 }
 
 /// Whether the minimum version at the offset has what a finding of the rule proposes there.
-pub(super) fn met(rule: &str, minor: u32, root: Node<'_>, offset: usize) -> bool {
+pub(super) fn met(rule: &str, minor: u32, cx: &Cx<'_>, offset: usize) -> bool {
     let Ok(i) = NEEDS.binary_search_by(|n| n.0.cmp(rule)) else {
         return true;
     };
     let (_, each, constant) = NEEDS[i];
     let minor = minor.min(NEWEST);
-    minor >= each && (minor >= constant || !in_constant(root, offset))
+    minor >= each && (minor >= constant || !in_constant(cx, offset))
 }
 
 // A minor number after the pinned toolchain hides nothing.
@@ -189,19 +189,28 @@ fn stated(n: Node<'_>) -> Option<Version> {
 
 /// Whether the innermost body that holds the offset is a `const` context: the body of a `const fn`, the value of a constant
 /// or a static, a `const` block or an array length. A closure and an `async` block are none.
-pub(super) fn in_constant(root: Node<'_>, offset: usize) -> bool {
-    let (mut found, mut at) = (false, root);
+pub(super) fn in_constant(cx: &Cx<'_>, offset: usize) -> bool {
+    let step = |found, at: Node<'_>, next: Node<'_>| match at.kind() {
+        N::Item if word(at, "fn") => next.kind() == N::Block && word(at, "const"),
+        N::Item => word(at, "const") || word(at, "static"),
+        N::Expression if closure(at) => false,
+        N::Expression if word(at, "const") => true,
+        N::Type | N::Aggregate if word(at, "[") && word(at, ";") => {
+            found || arg(at).is_some_and(|length| length.range() == next.range())
+        }
+        _ => found,
+    };
+    let (mut found, mut at) = (false, cx.root);
     while let Some(next) = at.child_nodes().find(|c| c.range().contains(&offset)) {
-        found = match at.kind() {
-            N::Item if word(at, "fn") => next.kind() == N::Block && word(at, "const"),
-            N::Item => word(at, "const") || word(at, "static"),
-            N::Expression if closure(at) => false,
-            N::Expression if word(at, "const") => true,
-            N::Type | N::Aggregate if word(at, "[") && word(at, ";") => {
-                found || arg(at).is_some_and(|length| length.range() == next.range())
-            }
-            _ => found,
-        };
+        found = step(found, at, next);
+        if next.kind() == N::Argument {
+            // The rules of a macro can write the item around its argument.
+            let around: Vec<_> = cx.krate.types.around(cx.file, &next.range()).map(|(_, n)| n).collect();
+            found = around
+                .windows(2)
+                .rev()
+                .fold(found, |found, pair| step(found, pair[1], pair[0]));
+        }
         at = next;
     }
     found

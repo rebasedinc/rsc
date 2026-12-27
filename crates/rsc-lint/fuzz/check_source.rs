@@ -210,8 +210,9 @@ fn check_outlines(files: [&[u8]; 2]) {
             "b.rs" => Some(files[1]),
             _ => None,
         };
-        let view = Expanded::read("fuzz", "lib.rs", input, load, || false).ok()?;
-        let (facts, expanded) = (view.written(), view.facts());
+        let view = Expanded::read("fuzz", "lib.rs", input, &|_| None, load, || false).ok()?;
+        let expanded = view.facts();
+        let facts = view.written(&expanded);
         let config = rsc_lint::clippy::config::ClippyConfig::default();
         let package = Package {
             minor: u32::MAX,
@@ -252,7 +253,8 @@ fn crate_check(bytes: &[u8]) {
     let Ok(view) = Traced::read("fuzz", "lib.rs", input, load, || false) else {
         return;
     };
-    let (facts, expanded) = (view.written(), view.facts());
+    let expanded = view.facts();
+    let facts = view.written(&expanded);
     let (_, tree) = expanded.files().next().expect("root");
     let valid = parse(bytes, Edition::E2024).diagnostics().is_empty();
     for token in view.occurrences("lib.rs") {

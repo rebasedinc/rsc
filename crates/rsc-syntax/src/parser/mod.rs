@@ -8,6 +8,7 @@ pub mod stream;
 mod types;
 
 use alloc::{vec, vec::Vec};
+use core::ops::Range;
 
 use crate::{
     Doc, Edition, Error, Kind, NodeKind as N, ParseDiagnostic, ParseError as E, SyntaxTree, lex,
@@ -141,11 +142,41 @@ impl<'s> Fragments<'_, 's> {
     /// Read one fragment. An expression can start with `_` or `const` in each edition.
     /// The cursor stays in front of a fragment with an error.
     pub fn read(&mut self, kind: stream::Fragment) -> bool {
-        let p = &mut *self.0;
+        self.0.read(kind, None)
+    }
+
+    /// Read the tokens of a group. Each of these ranges that is one expression gets a node. The ranges are sorted.
+    pub(crate) fn arguments(&mut self, ranges: &[Range<usize>]) {
+        self.0.arguments(ranges);
+    }
+}
+
+impl Parser<'_> {
+    fn arguments(&mut self, ranges: &[Range<usize>]) {
+        while !self.eof() && !self.closing() {
+            let (mark, start) = (self.mark(), self.tree.offset(self.pos));
+            let range = ranges.binary_search_by_key(&start, |range| range.start);
+            if range.is_ok_and(|i| self.read(stream::Fragment::Expr, Some(ranges[i].end))) {
+                self.finish(mark, N::Argument);
+            } else if self.group_end().is_some() {
+                self.bump();
+                self.nested(|p| p.arguments(ranges));
+                self.bump();
+                self.finish(mark, N::TokenTree);
+            } else {
+                self.bump();
+            }
+        }
+    }
+
+    /// Read a fragment, up to the byte `until` when there is one. Without it, the cursor stays.
+    fn read(&mut self, kind: stream::Fragment, until: Option<usize>) -> bool {
+        let p = self;
         let (pos, end, depth) = (p.pos, p.end, p.depth);
         let (nodes, errors) = (p.tree.nodes.len(), p.tree.errors.len());
         p.fragment(kind);
-        if p.end != end && !p.halted && !p.overflow && !p.rejected_since(errors) {
+        let whole = until.is_none_or(|until| p.tree.offset(p.end) == until);
+        if whole && p.end != end && !p.halted && !p.overflow && !p.rejected_since(errors) {
             return true;
         }
         (p.pos, p.end, p.depth) = (pos, end, depth);
