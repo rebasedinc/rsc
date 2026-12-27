@@ -275,8 +275,11 @@ It breaks `[256 * (x as usize) + y]` after `256`, although the product fits. The
 In `matches!`, rustfmt reads the range of `a | b..=c // why` and the next alternative as one expression, and splits the range.
 The formatter keeps the range on one row.
 
-Behind a comment, the value of a `const` or a `static` starts its own row. Rustfmt writes the other rows of such an `if` one level too deep.
+Behind a comment, a value starts its own row. Rustfmt can write the other rows one level too deep, as in an `if` of a `const` or a `static`, or in a `let` of a condition.
 The formatter gives them the indentation of the first one.
+
+Rustfmt moves a value with a comment between its operands or alternatives back to the row of the `=`, also past the limit.
+The formatter keeps its first row inside the limit.
 
 Rustfmt edits the native row in each case, so the [comparison](#qualification) reports `rustfmt edits` for such a file. [Contract tests](../../crates/rsc-fmt/tests/contracts.rs)
 
