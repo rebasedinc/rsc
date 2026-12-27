@@ -170,6 +170,14 @@ impl<'t> Cur<'_, 't> {
         Some(at)
     }
 
+    /// A name or `_`.
+    fn name(&mut self) -> Option<(u32, u32)> {
+        match self.punct(b'_') {
+            Some(at) => Some((at, at + 1)),
+            None => self.token(),
+        }
+    }
+
     fn peek_token(&self) -> Option<(u32, u32)> {
         match self.els.get(self.i) {
             Some(El::T(k, lo, hi)) if !matches!(k, Kind::Punct(_)) => Some((*lo, *hi)),
@@ -440,10 +448,7 @@ impl<'a> Ast<'a> {
                     cur.i += 1;
                     it.words |= word::MUT;
                 }
-                it.name = match cur.punct(b'_') {
-                    Some(at) => (at, at + 1),
-                    None => cur.token()?,
-                };
+                it.name = cur.name()?;
                 it.generics = self.opt_generics(cur)?;
                 cur.punct(b':')?;
                 let t = cur.node(NodeKind::Type)?;
@@ -465,7 +470,7 @@ impl<'a> Ast<'a> {
                 it.name = cur.token()?;
                 if self.word_at(cur.peek_token()) == b"as" {
                     cur.i += 1;
-                    it.abi = cur.token()?;
+                    it.abi = cur.name()?;
                 }
                 cur.punct(b';')?;
             }

@@ -948,12 +948,12 @@ fn operator_comments_keep_their_scope() {
     formatter_check::input(source);
 }
 
-/// External crates sort by the original name and then the alias. Moving across macro imports changes scope.
+/// External crates sort by the original name and then the alias, which can be `_`. Moving across macro imports changes scope.
 #[test]
 fn external_crates_keep_aliases_and_macro_boundaries() {
     let source = b"extern crate std as z; extern crate std as a; extern crate core;
 #[macro_use] extern crate macros;
-extern crate zebra; extern crate api;
+extern crate zebra; extern  crate api as  _;
 
 extern crate alpha;";
     let expected = b"extern crate core;
@@ -961,7 +961,7 @@ extern crate std as a;
 extern crate std as z;
 #[macro_use]
 extern crate macros;
-extern crate api;
+extern crate api as _;
 extern crate zebra;
 
 extern crate alpha;
