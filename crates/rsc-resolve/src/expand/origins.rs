@@ -3,9 +3,11 @@
 use super::{Error, Expanded, Form, Site, Traced};
 use rsc_syntax::stream::{Fragment, InputToken, Invisible, Spacing, TokenBuffer};
 use rsc_syntax::{Doc, Edition, Kind, SyntaxNode, SyntaxTree, ast::pos};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::rc::Rc;
+use std::sync::OnceLock;
 
 /// The location and hygiene of one leaf, including each opening and closing delimiter.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,7 +32,7 @@ pub struct Anchor {
     path: String,
     global: bool,
     form: Form,
-    parent: Option<(Arc<Anchor>, usize, Vec<usize>)>,
+    parent: Option<(Rc<Anchor>, usize, Vec<usize>)>,
 }
 
 /// One concrete capture in the selected arm.
@@ -58,7 +60,7 @@ pub enum Observation {
 #[derive(Debug)]
 pub struct Call {
     /// Logical identity. Equal siblings invalidate the key.
-    pub anchor: Option<Arc<Anchor>>,
+    pub anchor: Option<Rc<Anchor>>,
     /// Source of the invocation.
     pub site: Span,
     /// Selected definition, absent for a built-in.
@@ -93,8 +95,8 @@ pub struct Call {
 #[derive(Debug)]
 pub(super) struct Combination {
     pub input: usize,
-    pub previous: Option<Arc<Step>>,
-    pub result: Option<Arc<Step>>,
+    pub previous: Option<Rc<Step>>,
+    pub result: Option<Rc<Step>>,
 }
 
 /// How an expansion produced one token.
@@ -130,7 +132,7 @@ pub struct Step {
     /// Origin of this substitution.
     pub contribution: Contribution,
     /// Earlier substitution of the same input.
-    pub previous: Option<Arc<Step>>,
+    pub previous: Option<Rc<Step>>,
 }
 
 /// A generated token. The expanded range belongs to its virtual file.
@@ -172,7 +174,7 @@ pub(super) struct Caller {
     pub unit: usize,
     call: usize,
     /// The step of each token when no one follows the chains.
-    step: Option<Arc<Step>>,
+    step: Option<Rc<Step>>,
 }
 
 impl Caller {
@@ -188,7 +190,7 @@ impl Caller {
         Self {
             unit,
             call,
-            step: (!traced).then(|| Arc::new(step)),
+            step: (!traced).then(|| Rc::new(step)),
         }
     }
 
@@ -201,10 +203,10 @@ impl Caller {
 #[derive(Clone, Debug)]
 pub(super) struct Piece {
     pub kind: Kind,
-    pub spelling: Arc<str>,
+    pub spelling: Rc<str>,
     pub spacing: Spacing,
     pub invisible: Option<(Invisible, bool)>,
-    pub step: Option<Arc<Step>>,
+    pub step: Option<Rc<Step>>,
     pub edition: Edition,
     pub unit: u16,
     pub file: u32,
@@ -227,7 +229,7 @@ impl Piece {
         }
     }
 
-    pub(super) fn combined(&self, unit: usize) -> Option<Arc<Step>> {
+    pub(super) fn combined(&self, unit: usize) -> Option<Rc<Step>> {
         std::iter::successors(self.step.as_ref(), |step| step.previous.as_ref())
             .find(|step| step.unit == unit && step.contribution == Contribution::Combined)
             .cloned()
@@ -272,7 +274,7 @@ impl Piece {
     pub(super) fn marker(source: &Self, origin: Invisible, open: bool) -> Self {
         Self {
             kind: Kind::Whitespace,
-            spelling: Arc::default(),
+            spelling: Rc::default(),
             spacing: Spacing::Alone,
             invisible: Some((origin, open)),
             ..source.clone()
@@ -295,32 +297,36 @@ impl Piece {
             Kind::Ident | Kind::Keyword | Kind::Punct(b'_') => token.kind,
             _ => return Err(Error::Definition),
         };
-        self.spelling = Arc::from(text);
+        self.spelling = Rc::from(text);
         Ok(())
     }
 
-    pub(super) fn derive(&mut self, by: &Caller, slot: usize, path: &[usize], variable: Option<&str>) {
-        if self.invisible.is_none() && variable.is_none() {
-            self.context = pos(by.call + 1);
-        }
+    /// This token as the expansion of a call writes it.
+    pub(super) fn derived(&self, by: &Caller, slot: usize, path: &[usize], variable: Option<&str>) -> Self {
         // `$crate` keeps its unit through each capture.
-        if let Some(step) = by.step.as_ref().filter(|_| self.text() != "crate") {
-            self.step = Some(step.clone());
-            return;
+        let known = by.step.as_ref().filter(|_| self.text() != "crate");
+        let step = known.cloned().unwrap_or_else(|| {
+            let contribution = match variable {
+                _ if self.invisible.is_some() => Contribution::Boundary,
+                Some(name) => Contribution::Capture(name.to_owned()),
+                None => Contribution::Definition,
+            };
+            Rc::new(Step {
+                unit: by.unit,
+                call: by.call,
+                slot,
+                repetition: path.to_vec(),
+                contribution,
+                previous: self.step.clone(),
+            })
+        });
+        let written = self.invisible.is_none() && variable.is_none();
+        Self {
+            context: if written { pos(by.call + 1) } else { self.context },
+            step: Some(step),
+            spelling: self.spelling.clone(),
+            ..*self
         }
-        let contribution = match variable {
-            _ if self.invisible.is_some() => Contribution::Boundary,
-            Some(name) => Contribution::Capture(name.to_owned()),
-            None => Contribution::Definition,
-        };
-        self.step = Some(Arc::new(Step {
-            unit: by.unit,
-            call: by.call,
-            slot,
-            repetition: path.to_vec(),
-            contribution,
-            previous: self.step.take(),
-        }));
     }
 }
 
@@ -338,7 +344,7 @@ pub(super) fn physical(unit: usize, id: usize, node: SyntaxNode<'_>) -> Result<V
     let mut pieces = Vec::new();
     let unit = u16::try_from(unit).map_err(|_| Error::Limit)?;
     // Most spellings of a file occur again.
-    let mut spellings: HashMap<&str, Arc<str>> = HashMap::new();
+    let mut spellings: HashMap<&str, Rc<str>> = HashMap::new();
     while let Some((kind, range)) = iter.next() {
         if matches!(
             kind,
@@ -354,7 +360,7 @@ pub(super) fn physical(unit: usize, id: usize, node: SyntaxNode<'_>) -> Result<V
         let text = node.slice(range.clone()).ok_or(Error::Definition)?;
         pieces.push(Piece {
             kind,
-            spelling: spellings.entry(text).or_insert_with(|| Arc::from(text)).clone(),
+            spelling: spellings.entry(text).or_insert_with(|| Rc::from(text)).clone(),
             spacing,
             invisible: None,
             step: None,
@@ -391,7 +397,8 @@ impl Tokens<'_> {
 
 impl Stream {
     /// Without a place, the tokens get no tree.
-    pub(super) fn new(pieces: Vec<Piece>, edition: Edition, place: Option<Fragment>) -> Result<Self, Error> {
+    pub(super) fn new(mut pieces: Vec<Piece>, edition: Edition, place: Option<Fragment>) -> Result<Self, Error> {
+        pieces.shrink_to_fit();
         let mut buffer = buffer(&pieces, edition)?;
         if let Some(place) = place {
             buffer = buffer.parsed(place);
@@ -522,7 +529,6 @@ impl Expanded<'_> {
                 let calls = nested.remove(&(OUTPUT + output)).unwrap_or_default();
                 frames.push(Frame::new(Some(&stream.buffer), stream.pieces, calls, close));
             }
-            pieces.shrink_to_fit();
             self.streams
                 .insert(id, Stream::new(pieces, self.input.edition, Some(Fragment::Item))?);
         }
@@ -539,43 +545,48 @@ impl Expanded<'_> {
 }
 
 impl Expanded<'_> {
-    pub(super) fn pieces(&self, id: usize, node: SyntaxNode<'_>) -> Result<Vec<Piece>, Error> {
+    pub(super) fn pieces(&self, id: usize, node: SyntaxNode<'_>) -> Result<Cow<'_, [Piece]>, Error> {
         self.pieces_at(id, node, node.range())
     }
 
-    pub(super) fn pieces_at(&self, id: usize, node: SyntaxNode<'_>, range: Range<usize>) -> Result<Vec<Piece>, Error> {
+    pub(super) fn pieces_at(
+        &self,
+        id: usize,
+        node: SyntaxNode<'_>,
+        range: Range<usize>,
+    ) -> Result<Cow<'_, [Piece]>, Error> {
         let pieces = match self.stream(id) {
             None => {
                 let mut tokens = physical(self.slot(), id, node)?;
                 tokens.retain(|p| range.contains(&(p.start as usize)));
-                tokens
+                Cow::Owned(tokens)
             }
-            Some(s) => s.pieces[s.buffer.indices(range)].to_vec(),
+            Some(s) => Cow::Borrowed(&s.pieces[s.buffer.indices(range)]),
         };
         let comment = |p: &Piece| matches!(p.kind, Kind::LineComment(_) | Kind::BlockComment(_));
         if !pieces.iter().any(comment) {
             return Ok(pieces);
         }
         let mut tokens = Vec::with_capacity(pieces.len());
-        for piece in pieces {
-            if comment(&piece) {
+        for piece in pieces.iter() {
+            if comment(piece) {
                 rsc_syntax::stream::doc_attribute(piece.kind, piece.text(), |kind, text| {
                     tokens.push(Piece {
                         kind,
-                        spelling: Arc::from(text),
+                        spelling: Rc::from(text),
                         spacing: Spacing::Alone,
                         ..piece.clone()
                     });
                 })
                 .map_err(Error::Syntax)?;
             } else {
-                tokens.push(piece);
+                tokens.push(piece.clone());
             }
             if tokens.len() > 2_097_152 {
                 return Err(Error::Limit);
             }
         }
-        Ok(tokens)
+        Ok(Cow::Owned(tokens))
     }
 
     pub(super) fn span(&self, id: usize, node: SyntaxNode<'_>) -> Span {
@@ -606,12 +617,12 @@ impl Expanded<'_> {
         }
     }
 
-    pub(super) fn anchor(&self, site: &Site<'_>, head: &Piece) -> Arc<Anchor> {
+    pub(super) fn anchor(&self, site: &Site<'_>, head: &Piece) -> Rc<Anchor> {
         let parent = head
             .step
             .as_ref()
             .and_then(|s| Some((self.call(s.call)?.anchor.clone()?, s.slot, s.repetition.clone())));
-        Arc::new(Anchor {
+        Rc::new(Anchor {
             unit: self.unit.clone(),
             global: site.global,
             owners: site.owners.iter().map(|s| (*s).to_owned()).collect(),

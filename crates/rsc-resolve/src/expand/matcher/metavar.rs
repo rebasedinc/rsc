@@ -5,7 +5,7 @@ use super::{Bindings, Budget, Error, Fragment, Invisible, Kind, Piece, Spec, Tem
 use crate::collect::Features;
 use rsc_syntax::{Base, Literal, stream::Spacing};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::rc::Rc;
 
 pub(super) struct Expression {
     pub width: usize,
@@ -14,16 +14,16 @@ pub(super) struct Expression {
 
 enum Op {
     Dollar,
-    Ignore(Arc<str>),
+    Ignore(Rc<str>),
     Index(usize),
     Len(usize),
-    Count(Arc<str>, usize),
+    Count(Rc<str>, usize),
     Concat(Vec<Part>),
 }
 
 enum Part {
-    Text(Arc<str>),
-    Variable(Arc<str>),
+    Text(Rc<str>),
+    Variable(Rc<str>),
 }
 
 pub(super) fn compile(tokens: &[Piece], features: Features) -> Result<BTreeMap<usize, Expression>, Error> {
@@ -61,7 +61,7 @@ pub(super) fn compile(tokens: &[Piece], features: Features) -> Result<BTreeMap<u
     Ok(expressions)
 }
 
-fn variable(tokens: &[Piece]) -> Result<Arc<str>, Error> {
+fn variable(tokens: &[Piece]) -> Result<Rc<str>, Error> {
     match tokens {
         [dollar, name, ..]
             if dollar.text() == "$" && matches!(name.kind, Kind::Keyword | Kind::Ident | Kind::RawIdent) =>
@@ -85,7 +85,7 @@ fn parse(name: &str, args: &[Piece]) -> Result<Op, Error> {
             let mut parts = Vec::new();
             for part in args.split(|p| p.text() == ",") {
                 parts.push(match part {
-                    [p] => Part::Text(Arc::from(atom(p, false)?)),
+                    [p] => Part::Text(Rc::from(atom(p, false)?)),
                     [_, _] => Part::Variable(variable(part)?),
                     _ => return Err(Error::Definition),
                 });
@@ -127,43 +127,44 @@ fn atom(p: &Piece, literal: bool) -> Result<&str, Error> {
     }
 }
 
-impl Bindings<'_> {
+impl Bindings {
     fn count(&self, levels: &[usize], path: &[usize], depth: usize, budget: &mut Budget<'_>) -> Result<usize, Error> {
         let mut row = path.to_vec();
         // rustc measures the remaining height down the first branch. An empty sequence ends that branch.
-        let mut height = 0;
-        for &level in levels.get(path.len()..).ok_or(Error::Repetition)? {
-            height += 1;
-            if self.rows(level, &row) == 0 {
+        let mut end = path.len();
+        while let Some(levels) = levels.get(..=end) {
+            end += 1;
+            if self.rows(levels, &row).ok_or(Error::Repetition)? == 0 {
                 break;
             }
             row.push(0);
         }
-        if depth >= height {
+        if path.len() + depth >= end {
             return Err(Error::Repetition);
         }
         row.truncate(path.len());
-        self.sum(&levels[path.len()..path.len() + height - depth], &mut row, budget)
+        self.sum(&levels[..end - depth], &mut row, budget)
     }
 
+    // The rows of the last repetition in one row of the others.
     fn sum(&self, levels: &[usize], row: &mut Vec<usize>, budget: &mut Budget<'_>) -> Result<usize, Error> {
         budget.charge(1)?;
-        let (&level, rest) = levels.split_first().ok_or(Error::Repetition)?;
-        let rows = self.rows(level, row);
-        if rest.is_empty() {
+        let own = levels.get(..=row.len()).ok_or(Error::Repetition)?;
+        let rows = self.rows(own, row).ok_or(Error::Repetition)?;
+        if own.len() == levels.len() {
             return Ok(rows);
         }
         let mut count = 0;
         for i in 0..rows {
             row.push(i);
-            count += self.sum(rest, row, budget)?;
+            count += self.sum(levels, row, budget)?;
             row.pop();
         }
         Ok(count)
     }
 }
 
-impl Template<'_, '_, '_> {
+impl Template<'_, '_> {
     pub(super) fn expression(
         &mut self,
         expr: &Expression,
@@ -179,29 +180,29 @@ impl Template<'_, '_, '_> {
         p.spacing = Spacing::Alone;
         let variable = |name: &str| self.program.variables.get(name).ok_or(Error::Definition);
         let number = match &expr.op {
-            Op::Dollar => return self.emit(p, slot, path, None),
+            Op::Dollar => return self.emit(&p, slot, path, None),
             Op::Ignore(name) => {
                 variable(name)?;
                 return Ok(());
             }
             Op::Index(d) => *path.iter().rev().nth(*d).ok_or(Error::Repetition)?,
             Op::Len(d) => *self.lengths.iter().rev().nth(*d).ok_or(Error::Repetition)?,
-            Op::Count(name, d) => self.bindings.count(&variable(name)?.1, path, *d, self.budget)?,
+            Op::Count(name, d) => self.bindings.count(&variable(name)?.levels, path, *d, self.budget)?,
             Op::Concat(parts) => return self.concat(p, parts, slot, path),
         };
         p.kind = Kind::Literal(Literal::Integer(Base::Decimal));
-        p.spelling = Arc::from(number.to_string());
-        self.emit(p, slot, path, None)
+        p.spelling = Rc::from(number.to_string());
+        self.emit(&p, slot, path, None)
     }
 
     fn operand(&self, name: &str, path: &[usize]) -> Result<(usize, bool), Error> {
-        let (spec, levels) = self.program.variables.get(name).ok_or(Error::Definition)?;
-        let literal = match spec {
+        let variable = self.program.variables.get(name).ok_or(Error::Definition)?;
+        let literal = match variable.spec {
             Spec::Ident | Spec::Tree => false,
             Spec::Opaque(Fragment::Literal) => true,
             _ => return Err(Error::Definition),
         };
-        let range = self.bindings.capture(name, levels.len(), path)?;
+        let range = self.bindings.capture(variable, path)?;
         let mut input = &self.args[range.clone()];
         // Only a literal capture can look through forwarded literal delimiters.
         while let [first, inner @ .., last] = input {
@@ -243,13 +244,13 @@ impl Template<'_, '_, '_> {
             text.push_str(value);
         }
         p.name(text)?;
-        self.emit(p, slot, path, None)?;
+        self.emit(&p, slot, path, None)?;
         let step = self
             .output
             .last_mut()
             .and_then(|p| p.step.as_mut())
             .ok_or(Error::Definition)?;
-        Arc::make_mut(step).contribution = Contribution::Combined;
+        Rc::make_mut(step).contribution = Contribution::Combined;
         for edge in &mut self.combinations[first..] {
             edge.result = Some(step.clone());
         }

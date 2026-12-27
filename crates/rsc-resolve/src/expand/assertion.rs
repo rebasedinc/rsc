@@ -6,7 +6,7 @@ use super::{Budget, Caller, Contribution, Error, Expanded, Piece, matcher, origi
 use crate::Input;
 use rsc_syntax::stream::{Fragment, Invisible, Spacing};
 use rsc_syntax::{Edition, Kind, Literal};
-use std::sync::Arc;
+use std::rc::Rc;
 
 pub(super) enum Part<'a> {
     Word(Kind, &'a str, Spacing, Contribution),
@@ -43,14 +43,14 @@ pub(super) fn write(
         let (tokens, name, group) = match part {
             Part::Capture(tokens, name, group) => (tokens, name, group),
             Part::Word(kind, text, spacing, contribution) => {
-                let mut piece = Piece {
+                let piece = Piece {
                     kind,
-                    spelling: Arc::from(text),
+                    spelling: Rc::from(text),
                     spacing,
                     ..head.clone()
                 };
-                piece.derive(call, slot, &[], None);
-                Arc::make_mut(piece.step.as_mut().ok_or(Error::Definition)?).contribution = contribution;
+                let mut piece = piece.derived(call, slot, &[], None);
+                Rc::make_mut(piece.step.as_mut().ok_or(Error::Definition)?).contribution = contribution;
                 budget.emit(&piece)?;
                 output.push(piece);
                 continue;
@@ -58,12 +58,9 @@ pub(super) fn write(
         };
         // The negation applies to the whole condition.
         let marker = |open| group.then(|| Piece::marker(head, Invisible::MetaVar(Fragment::Expr), open));
-        for mut piece in marker(true)
-            .into_iter()
-            .chain(tokens.iter().cloned())
-            .chain(marker(false))
-        {
-            piece.derive(call, slot, &[], Some(name));
+        let (open, close) = (marker(true), marker(false));
+        for piece in open.iter().chain(tokens).chain(&close) {
+            let piece = piece.derived(call, slot, &[], Some(name));
             budget.emit(&piece)?;
             output.push(piece);
         }

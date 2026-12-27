@@ -7,7 +7,7 @@ use crate::{Input, Loaded, Visibility};
 use rsc_syntax::{Edition, Kind, NodeKind as N, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::Arc;
+use std::rc::Rc;
 
 /// The role of a compilation in the host plan. A native build can have the same triple for both roles.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,7 +132,7 @@ pub(crate) struct Links {
     pub slot: usize,
     pub aliases: BTreeMap<String, usize>,
     // Keep one interface per unit. Re-exports and $crate can refer to a transitive dependency.
-    dependencies: BTreeMap<usize, Arc<Interface>>,
+    dependencies: BTreeMap<usize, Rc<Interface>>,
 }
 
 impl Links {
@@ -143,7 +143,7 @@ impl Links {
             && self
                 .dependencies
                 .iter()
-                .all(|(k, a)| other.dependencies.get(k).is_some_and(|b| Arc::ptr_eq(a, b)))
+                .all(|(k, a)| other.dependencies.get(k).is_some_and(|b| Rc::ptr_eq(a, b)))
     }
 
     pub(crate) fn root(&self, name: &str) -> Option<Address> {
@@ -228,7 +228,7 @@ impl Links {
 /// All requested units at one revision. The project retains no borrowed compiler metadata.
 #[derive(Debug)]
 pub struct Project<'s> {
-    units: Vec<(Unit<'s>, Traced<'s>, Arc<Interface>)>,
+    units: Vec<(Unit<'s>, Traced<'s>, Rc<Interface>)>,
     by_key: BTreeMap<&'s str, usize>,
 }
 
@@ -300,7 +300,7 @@ impl<'s> Project<'s> {
                     .extend(dep.links.dependencies.iter().map(|(&k, v)| (k, v.clone())));
             }
             let view = view.expand(|path| host.file(key, path), Some(host), &cancel)?;
-            let interface = Arc::new(view.interface());
+            let interface = Rc::new(view.interface());
             project.by_key.insert(key, slot);
             project.units.push((*unit, Traced(view), interface));
             for user in users.get(key).into_iter().flatten() {

@@ -7,7 +7,7 @@ use rsc_syntax::stream::{Fragment, Invisible, TokenBuffer};
 use rsc_syntax::{Edition, Kind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::Arc;
+use std::rc::Rc;
 
 const DEPTH: usize = 32;
 const THREADS: usize = 4096;
@@ -169,19 +169,27 @@ fn repeat(tokens: &[Piece], at: usize) -> Result<Repeat, Error> {
     })
 }
 
-// Literal tokens and variable names refer to the original definition.
+// Literal tokens refer to the original definition. Variables and repetitions have their number in the arm.
 enum Step {
     Token(Range<usize>),
     Bind(usize, Spec),
-    Enter(Option<usize>),
-    Exit(usize, Option<usize>),
-    Again(usize),
+    Enter(usize, Option<usize>),
+    Exit(Option<usize>),
+    Again(usize, usize),
+}
+
+struct Variable {
+    index: usize,
+    spec: Spec,
+    /// The repetitions around it, the outermost first.
+    levels: Vec<usize>,
 }
 
 #[derive(Default)]
 struct Program {
     code: Vec<Step>,
-    variables: BTreeMap<Arc<str>, (Spec, Vec<usize>)>,
+    variables: BTreeMap<Rc<str>, Variable>,
+    repetitions: usize,
     expressions: BTreeMap<usize, metavar::Expression>,
 }
 
@@ -216,9 +224,10 @@ impl Program {
             } else if word(tokens, i + 1) == "(" {
                 let r = repeat(tokens, i)?;
                 let op = word(tokens, r.op);
-                let enter = self.code.len();
-                self.code.push(Step::Enter(None));
-                path.push(enter);
+                let (enter, level) = (self.code.len(), self.repetitions);
+                self.repetitions += 1;
+                self.code.push(Step::Enter(level, None));
+                path.push(level);
                 let mut ends = preceding.clone();
                 let nullable =
                     self.compile(&tokens[r.body.clone()], offset + r.body.start, path, edition, &mut ends)?;
@@ -241,13 +250,13 @@ impl Program {
                     }
                 }
                 let again = self.code.len() + 1;
-                self.code.push(Step::Exit(enter, (op != "?").then_some(again)));
+                self.code.push(Step::Exit((op != "?").then_some(again)));
                 if let Some(separator) = r.separator {
                     self.code.push(Step::Token(offset + separator..offset + r.op));
                 }
-                self.code.push(Step::Again(enter + 1));
+                self.code.push(Step::Again(level, enter + 1));
                 if op != "+" {
-                    self.code[enter] = Step::Enter(Some(self.code.len()));
+                    self.code[enter] = Step::Enter(level, Some(self.code.len()));
                 }
                 i = r.op + 1;
             } else {
@@ -261,84 +270,138 @@ impl Program {
                 let spec = Spec::read(word(tokens, i + 3))?;
                 i += 4;
                 preceding.push(spec);
-                if self
-                    .variables
-                    .insert(tokens[name].spelling.clone(), (spec, path.clone()))
-                    .is_some()
-                {
+                let (index, levels) = (self.variables.len(), path.clone());
+                let variable = Variable { index, spec, levels };
+                if self.variables.insert(tokens[name].spelling.clone(), variable).is_some() {
                     return Err(Error::Definition);
                 }
                 empty &= spec == Spec::Opaque(Fragment::Vis);
-                self.code.push(Step::Bind(offset + name, spec));
+                self.code.push(Step::Bind(index, spec));
             }
         }
         Ok(empty)
     }
 }
 
-#[derive(Clone, Default)]
+/// A state of the search: its next step and its last event.
+#[derive(Clone, Copy, Default)]
 struct Thread {
     pc: usize,
-    path: Vec<usize>,
-    log: Option<usize>,
+    last: Option<usize>,
 }
 
-struct Entry<'a> {
-    prev: Option<usize>,
-    path: Vec<usize>,
-    event: Event<'a>,
+enum Event {
+    /// The tokens of a variable.
+    Capture(usize, Range<usize>),
+    /// A row of the repetition around it reaches a repetition.
+    Enter(usize),
+    /// A row of a repetition starts.
+    Row(usize),
 }
 
-enum Event<'a> {
-    Capture(&'a str, Range<usize>),
-    // Record the count even if every nested repetition was empty.
-    Count(usize, usize),
-}
-
+/// The events of all threads, each with the event before it in its thread.
 #[derive(Default)]
-struct Bindings<'a> {
-    values: BTreeMap<(&'a str, Vec<usize>), Range<usize>>,
-    counts: BTreeMap<usize, BTreeMap<Vec<usize>, usize>>,
+struct Search {
+    threads: Vec<Thread>,
+    next: Vec<Thread>,
+    log: Vec<(Option<usize>, Event)>,
+    buffer: Option<TokenBuffer>,
 }
 
-impl Bindings<'_> {
-    fn rows(&self, level: usize, path: &[usize]) -> usize {
-        self.counts
-            .get(&level)
-            .and_then(|rows| rows.get(path))
-            .copied()
-            .unwrap_or(0)
+impl Search {
+    fn add(&mut self, t: &mut Thread, event: Event) {
+        self.log.push((t.last, event));
+        t.last = Some(self.log.len() - 1);
+    }
+}
+
+/// The captures of an arm. A row has its number in all rows of its repetition.
+struct Bindings {
+    /// The tokens of each variable in each row of the innermost repetition around it.
+    values: Vec<Vec<Range<usize>>>,
+    /// The first row of each repetition in each row of the repetition around it, and then the number of its rows.
+    starts: Vec<Vec<usize>>,
+}
+
+impl Bindings {
+    fn read(program: &Program, log: &[(Option<usize>, Event)], last: Option<usize>) -> Self {
+        let events: Vec<_> = std::iter::successors(last, |i| log[*i].0).collect();
+        let mut values = vec![Vec::new(); program.variables.len()];
+        let mut starts = vec![Vec::new(); program.repetitions];
+        let mut rows = vec![0; program.repetitions];
+        for i in events.into_iter().rev() {
+            match &log[i].1 {
+                Event::Capture(variable, input) => values[*variable].push(input.clone()),
+                Event::Enter(level) => starts[*level].push(rows[*level]),
+                Event::Row(level) => rows[*level] += 1,
+            }
+        }
+        starts.iter_mut().zip(rows).for_each(|(starts, rows)| starts.push(rows));
+        Self { values, starts }
     }
 
-    fn capture(&self, name: &str, depth: usize, path: &[usize]) -> Result<Range<usize>, Error> {
-        let key = path.get(..depth).ok_or(Error::Repetition)?.to_vec();
-        self.values.get(&(name, key)).cloned().ok_or(Error::Repetition)
+    /// The number of a row, from its index in each of the repetitions around it.
+    fn row(&self, levels: &[usize], path: &[usize]) -> Option<usize> {
+        let mut levels = levels.iter().zip(path);
+        levels.try_fold(0, |row, (level, index)| Some(self.starts[*level].get(row)? + index))
+    }
+
+    /// The number of rows of the last repetition in one row of the others.
+    fn rows(&self, levels: &[usize], path: &[usize]) -> Option<usize> {
+        let (last, outer) = levels.split_last()?;
+        let (starts, row) = (&self.starts[*last], self.row(outer, path)?);
+        Some(starts.get(row + 1)? - starts[row])
+    }
+
+    fn capture(&self, variable: &Variable, path: &[usize]) -> Result<Range<usize>, Error> {
+        let row = self.row(
+            &variable.levels,
+            path.get(..variable.levels.len()).ok_or(Error::Repetition)?,
+        );
+        let value = row.and_then(|row| self.values[variable.index].get(row));
+        value.cloned().ok_or(Error::Repetition)
+    }
+
+    /// Each capture of a variable with its index in each repetition.
+    fn captures(&self, variable: &Variable) -> impl Iterator<Item = (Vec<usize>, Range<usize>)> {
+        self.values[variable.index].iter().enumerate().map(|(mut row, input)| {
+            let mut path: Vec<_> = (variable.levels.iter().rev())
+                .map(|level| {
+                    let starts = &self.starts[*level];
+                    let outer = starts.partition_point(|start| *start <= row) - 1;
+                    std::mem::replace(&mut row, outer) - starts[outer]
+                })
+                .collect();
+            path.reverse();
+            (path, input.clone())
+        })
     }
 }
 
 impl Program {
-    fn run<'a>(
+    fn run(
         &self,
-        body: &'a [Piece],
+        body: &[Piece],
         args: &[Piece],
         edition: Edition,
         features: &BTreeSet<&str>,
-        buffer: &mut Option<TokenBuffer>,
+        search: &mut Search,
         budget: &mut Budget,
-    ) -> Result<Option<Bindings<'a>>, Error> {
-        let mut threads = vec![Thread::default()];
-        let mut log = Vec::new();
+    ) -> Result<Option<Bindings>, Error> {
+        search.threads.clear();
+        search.threads.push(Thread::default());
+        search.log.clear();
         let mut at = 0;
         // Each round consumes a token or an empty visibility. The step budget bounds empty cycles.
         loop {
-            let mut next = Vec::new();
+            search.next.clear();
             let mut capture = None;
             let mut done = None;
             let token = args.get(at);
             let width = compound(&args[at..]);
-            while let Some(mut t) = threads.pop() {
+            while let Some(mut t) = search.threads.pop() {
                 budget.charge(1)?;
-                if threads.len() + next.len() >= THREADS || log.len() >= 65_536 {
+                if search.threads.len() + search.next.len() >= THREADS || search.log.len() >= 65_536 {
                     return Err(Error::Limit);
                 }
                 let Some(step) = self.code.get(t.pc) else {
@@ -357,82 +420,48 @@ impl Program {
                                 .zip(&args[at..at + width])
                                 .all(|(p, a)| a.invisible.is_none() && p.text() == a.text())
                         {
-                            next.push(t);
+                            search.next.push(t);
                         }
                         continue;
                     }
-                    Step::Bind(index, spec) => {
-                        let name = body[index].text();
+                    Step::Bind(variable, spec) => {
                         if spec == Spec::Opaque(Fragment::Vis)
                             && token.is_none_or(|a| a.text() != "pub" && a.invisible.is_none())
                         {
-                            log.push(Entry {
-                                prev: t.log,
-                                path: t.path.clone(),
-                                event: Event::Capture(name, at..at),
-                            });
-                            t.log = Some(log.len() - 1);
+                            search.add(&mut t, Event::Capture(variable, at..at));
                         } else {
-                            if spec.starts(&args[at..], edition) && capture.replace((t, name, spec)).is_some() {
+                            if spec.starts(&args[at..], edition) && capture.replace((t, variable, spec)).is_some() {
                                 return Err(Error::Ambiguous);
                             }
                             continue;
                         }
                     }
-                    Step::Enter(skip) => {
-                        if let Some(pc) = skip {
-                            threads.push(Thread { pc, ..t.clone() });
-                        }
-                        t.path.push(0);
+                    Step::Enter(level, skip) => {
+                        search.add(&mut t, Event::Enter(level));
+                        search.threads.extend(skip.map(|pc| Thread { pc, ..t }));
+                        search.add(&mut t, Event::Row(level));
                     }
-                    Step::Exit(level, again) => {
-                        if let Some(pc) = again {
-                            threads.push(Thread { pc, ..t.clone() });
-                        }
-                        let count = t.path.pop().ok_or(Error::Definition)? + 1;
-                        log.push(Entry {
-                            prev: t.log,
-                            path: t.path.clone(),
-                            event: Event::Count(level, count),
-                        });
-                        t.log = Some(log.len() - 1);
+                    Step::Exit(again) => {
+                        search.threads.extend(again.map(|pc| Thread { pc, ..t }));
                         // Skip the separator and jump instruction.
-                        t.pc += if matches!(self.code.get(t.pc), Some(Step::Again(_))) {
+                        t.pc += if matches!(self.code.get(t.pc), Some(Step::Again(..))) {
                             1
                         } else {
                             2
                         };
                     }
-                    Step::Again(start) => {
-                        *t.path.last_mut().ok_or(Error::Definition)? += 1;
+                    Step::Again(level, start) => {
+                        search.add(&mut t, Event::Row(level));
                         t.pc = start;
                     }
                 }
-                threads.push(t);
+                search.threads.push(t);
             }
             if let Some(t) = done {
-                let mut bindings = Bindings::default();
-                let mut tail = t.log;
-                while let Some(i) = tail {
-                    let entry = &log[i];
-                    match &entry.event {
-                        Event::Capture(name, input) => {
-                            bindings.values.insert((name, entry.path.clone()), input.clone());
-                        }
-                        Event::Count(level, count) => {
-                            bindings
-                                .counts
-                                .entry(*level)
-                                .or_default()
-                                .insert(entry.path.clone(), *count);
-                        }
-                    }
-                    tail = entry.prev;
-                }
-                return Ok(Some(bindings));
+                return Ok(Some(Bindings::read(self, &search.log, t.last)));
             }
-            if let Some((mut t, name, spec)) = capture {
-                if !next.is_empty() {
+            if let Some((mut t, variable, spec)) = capture {
+                if !search.next.is_empty() {
                     return Err(Error::Ambiguous);
                 }
                 let length = match spec {
@@ -448,9 +477,9 @@ impl Program {
                         | Fragment::Stmt,
                     ) if args[at].invisible.is_some() => group_end(args, at)? + 1 - at,
                     Spec::Opaque(f) => {
-                        let input = match buffer {
+                        let input = match &mut search.buffer {
                             Some(input) => input,
-                            None => buffer.insert(
+                            None => search.buffer.insert(
                                 TokenBuffer::new(edition, args.iter().map(Piece::input)).map_err(Error::Syntax)?,
                             ),
                         };
@@ -471,20 +500,15 @@ impl Program {
                 if length == 0 {
                     return Err(Error::Definition);
                 }
-                log.push(Entry {
-                    prev: t.log,
-                    path: t.path.clone(),
-                    event: Event::Capture(name, at..at + length),
-                });
-                t.log = Some(log.len() - 1);
-                next.push(t);
+                search.add(&mut t, Event::Capture(variable, at..at + length));
+                search.next.push(t);
                 at += length;
-            } else if next.is_empty() {
+            } else if search.next.is_empty() {
                 return Ok(None);
             } else {
                 at += width;
             }
-            threads = next;
+            std::mem::swap(&mut search.threads, &mut search.next);
         }
     }
 }
@@ -534,9 +558,9 @@ pub(super) struct Match {
     pub output: Vec<Piece>,
 }
 
-struct Template<'a, 'b, 'c> {
+struct Template<'b, 'c> {
     program: &'b Program,
-    bindings: Bindings<'a>,
+    bindings: Bindings,
     args: &'b [Piece],
     call: &'b Caller,
     output: Vec<Piece>,
@@ -545,14 +569,13 @@ struct Template<'a, 'b, 'c> {
     budget: &'b mut Budget<'c>,
 }
 
-impl Template<'_, '_, '_> {
-    fn emit(&mut self, mut piece: Piece, slot: usize, path: &[usize], variable: Option<&str>) -> Result<(), Error> {
+impl Template<'_, '_> {
+    fn emit(&mut self, piece: &Piece, slot: usize, path: &[usize], variable: Option<&str>) -> Result<(), Error> {
         if self.output.len() >= 1 << 20 {
             return Err(Error::Limit);
         }
-        self.budget.emit(&piece)?;
-        piece.derive(self.call, slot, path, variable);
-        self.output.push(piece);
+        self.budget.emit(piece)?;
+        self.output.push(piece.derived(self.call, slot, path, variable));
         Ok(())
     }
 
@@ -565,7 +588,7 @@ impl Template<'_, '_, '_> {
             self.budget.charge(1)?;
             let slot = offset + i;
             if word(tokens, i) != "$" {
-                self.emit(tokens[i].clone(), slot, path, None)?;
+                self.emit(&tokens[i], slot, path, None)?;
                 i += 1;
                 continue;
             }
@@ -580,10 +603,10 @@ impl Template<'_, '_, '_> {
                 while let Some(token) = scan.next() {
                     if token.text() == "$"
                         && let Some(variable) = scan.next()
-                        && let Some((_, levels)) = self.program.variables.get(variable.text())
-                        && let Some(&level) = levels.get(path.len())
+                        && let Some(variable) = self.program.variables.get(variable.text())
+                        && let Some(levels) = variable.levels.get(..=path.len())
                     {
-                        let n = self.bindings.rows(level, path);
+                        let n = self.bindings.rows(levels, path).ok_or(Error::Repetition)?;
                         if count.replace(n).is_some_and(|prev| prev != n) {
                             return Err(Error::Repetition);
                         }
@@ -599,7 +622,7 @@ impl Template<'_, '_, '_> {
                         && let Some(sep) = r.separator
                     {
                         for (j, p) in tokens[sep..r.op].iter().enumerate() {
-                            self.emit(p.clone(), offset + sep + j, path, None)?;
+                            self.emit(p, offset + sep + j, path, None)?;
                         }
                     }
                     path.push(index);
@@ -609,10 +632,10 @@ impl Template<'_, '_, '_> {
                 self.lengths.pop();
                 i = r.op + 1;
             } else if name == "crate" {
-                self.emit(tokens[i + 1].clone(), slot, path, None)?;
+                self.emit(&tokens[i + 1], slot, path, None)?;
                 let last = self.output.last_mut().ok_or(Error::Definition)?;
                 let step = last.step.as_mut().ok_or(Error::Definition)?;
-                Arc::make_mut(step).contribution = super::Contribution::CrateRoot(tokens[i].unit.into());
+                Rc::make_mut(step).contribution = super::Contribution::CrateRoot(tokens[i].unit.into());
                 i += 2;
             } else if matches!(name, "{" | "$") {
                 let expression = self.program.expressions.get(&slot).ok_or(Error::Definition)?;
@@ -621,29 +644,29 @@ impl Template<'_, '_, '_> {
             } else {
                 // An unbound metavariable can belong to a generated matcher.
                 // Pass both tokens through with their own definition sites.
-                let Some((spec, levels)) = self.program.variables.get(name) else {
+                let Some(known) = self.program.variables.get(name) else {
                     let variable = tokens.get(i + 1).ok_or(Error::Definition)?;
                     if !Spec::Ident.starts(&tokens[i + 1..], tokens[i].edition) {
                         return Err(Error::Definition);
                     }
-                    self.emit(tokens[i].clone(), slot, path, None)?;
-                    self.emit(variable.clone(), slot + 1, path, None)?;
+                    self.emit(&tokens[i], slot, path, None)?;
+                    self.emit(variable, slot + 1, path, None)?;
                     i += 2;
                     continue;
                 };
-                let range = self.bindings.capture(name, levels.len(), path)?;
-                let marker = |open| match spec {
-                    Spec::Opaque(f) => Some(Piece::marker(&tokens[i], Invisible::MetaVar(*f), open)),
+                let range = self.bindings.capture(known, path)?;
+                let marker = |open| match known.spec {
+                    Spec::Opaque(f) => Some(Piece::marker(&tokens[i], Invisible::MetaVar(f), open)),
                     _ => None,
                 };
                 if let Some(p) = marker(true) {
-                    self.emit(p, slot, path, Some(name))?;
+                    self.emit(&p, slot, path, Some(name))?;
                 }
-                for index in range {
-                    self.emit(self.args[index].clone(), slot, path, Some(name))?;
+                for piece in &self.args[range] {
+                    self.emit(piece, slot, path, Some(name))?;
                 }
                 if let Some(p) = marker(false) {
-                    self.emit(p, slot, path, Some(name))?;
+                    self.emit(&p, slot, path, Some(name))?;
                 }
                 i += 2;
             }
@@ -720,19 +743,18 @@ impl Rules {
         budget: &mut Budget,
     ) -> Result<Match, Error> {
         let body = &self.tokens;
-        let mut buffer = None;
+        let mut search = Search::default();
         for (arm, (program, tokens)) in self.arms.iter().enumerate() {
-            if let Some(bindings) = program.run(body, args, self.edition, features, &mut buffer, budget)? {
-                let captures = bindings
-                    .values
-                    .iter()
-                    .filter(|_| call.traced())
-                    .map(|((name, path), range)| Capture {
-                        name: (*name).to_owned(),
-                        repetition: path.clone(),
-                        inputs: args[range.clone()].iter().map(Piece::span).collect(),
+            if let Some(bindings) = program.run(body, args, self.edition, features, &mut search, budget)? {
+                let known = program.variables.iter().filter(|_| call.traced());
+                let captures = known.flat_map(|(name, variable)| {
+                    bindings.captures(variable).map(|(repetition, range)| Capture {
+                        name: name.to_string(),
+                        repetition,
+                        inputs: args[range].iter().map(Piece::span).collect(),
                     })
-                    .collect();
+                });
+                let captures = captures.collect();
                 let mut template = Template {
                     program,
                     bindings,

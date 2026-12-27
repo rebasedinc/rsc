@@ -4,7 +4,7 @@ use super::{Budget, Caller, Contribution, Error, Expanded, Form, Piece, Round, S
 use crate::{directory, join};
 use rsc_syntax::stream::Spacing;
 use rsc_syntax::{Kind, Literal, parse, parse_expression};
-use std::sync::Arc;
+use std::rc::Rc;
 
 /// The values of the operands. Each one is a string. `concat!` also takes a character, a Boolean value and a number
 /// with an optional minus sign.
@@ -57,13 +57,12 @@ impl Expanded<'_> {
         let mut output = Vec::new();
         let mut observation = None;
         let mut emit = |kind: Kind, text: &str, spacing: Spacing| -> Result<(), Error> {
-            let mut p = head.clone();
+            let mut p = head.derived(call, output.len(), &[], None);
             p.kind = kind;
-            p.spelling = Arc::from(text);
+            p.spelling = Rc::from(text);
             p.spacing = spacing;
-            p.derive(call, output.len(), &[], None);
             let step = p.step.as_mut().ok_or(Error::Definition)?;
-            Arc::make_mut(step).contribution = Contribution::Combined;
+            Rc::make_mut(step).contribution = Contribution::Combined;
             budget.emit(&p)?;
             output.push(p);
             Ok(())
@@ -131,10 +130,10 @@ impl Expanded<'_> {
                     }
                     output = origins::physical(self.slot(), file, tree.root())?;
                     for (slot, p) in output.iter_mut().enumerate() {
-                        p.derive(call, slot, &[], None);
+                        *p = p.derived(call, slot, &[], None);
                         p.context = head.context;
                         let step = p.step.as_mut().ok_or(Error::Definition)?;
-                        Arc::make_mut(step).contribution = Contribution::Included;
+                        Rc::make_mut(step).contribution = Contribution::Included;
                         budget.emit(p)?;
                     }
                 } else if name == "include_str" {

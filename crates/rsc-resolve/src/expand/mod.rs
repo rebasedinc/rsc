@@ -20,7 +20,7 @@ use rsc_syntax::stream::{Fragment, Invisible, Spacing};
 use rsc_syntax::{Kind, Literal, NodeKind as N, ParseError, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::Arc;
+use std::rc::Rc;
 
 /// Invocation position selects the output grammar.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -569,9 +569,9 @@ impl<'s> Expanded<'s> {
             return Err(Error::Definition);
         };
         let mut groups = def.node.child_nodes().filter(|n| n.kind() == N::TokenTree);
-        let mut tokens = self.pieces(file, groups.next().ok_or(Error::Definition)?)?;
+        let mut tokens = self.pieces(file, groups.next().ok_or(Error::Definition)?)?.into_owned();
         if let Some(body) = groups.next() {
-            tokens.extend(self.pieces(file, body)?);
+            tokens.extend_from_slice(&self.pieces(file, body)?);
         }
         Ok(RuleSource { kind, tokens })
     }
@@ -852,11 +852,8 @@ impl<'s> Expanded<'s> {
             if let Some(error) = tree.diagnostics().iter().find(|d| d.rejects_parse()) {
                 return Err(Error::Syntax(error.reason));
             }
-            let markers = [true, false].map(|open| {
-                let mut marker = Piece::marker(head, Invisible::Expression, open);
-                marker.derive(call, 0, &[], None);
-                marker
-            });
+            let markers =
+                [true, false].map(|open| Piece::marker(head, Invisible::Expression, open).derived(call, 0, &[], None));
             markers.iter().try_for_each(|marker| budget.emit(marker))?;
             group = Some(markers);
         }
@@ -926,11 +923,11 @@ impl<'s> Expanded<'s> {
         let selected = select_branch(args, form, input.edition, input.cfg)?;
         // The branch is one capture. Each token keeps its span and earlier substitutions.
         let slot = selected.start;
-        let mut output = args[selected].to_vec();
-        for token in &mut output {
-            token.derive(call, slot, &[], Some("branch"));
-            budget.emit(token)?;
-        }
+        let branch = args[selected].iter();
+        let output: Vec<_> = branch
+            .map(|token| token.derived(call, slot, &[], Some("branch")))
+            .collect();
+        output.iter().try_for_each(|token| budget.emit(token))?;
         Ok(matcher::Match {
             arm: 0,
             captures: Vec::new(),
@@ -1142,7 +1139,7 @@ fn builtin(
                 _ => return Err(Error::Unsupported(name.to_owned())),
             };
             out.kind = Kind::Literal(Literal::Str);
-            out.spelling = Arc::from(observations::quoted(&text)?);
+            out.spelling = Rc::from(observations::quoted(&text)?);
         }
         "cfg" => {
             let words: Vec<_> = args.iter().map(|p| (p.text(), p.kind)).collect();
@@ -1150,13 +1147,13 @@ fn builtin(
                 .map_err(Error::Syntax)?
                 .ok_or(Error::Configuration)?;
             out.kind = Kind::Keyword;
-            out.spelling = Arc::from(if on { "true" } else { "false" });
+            out.spelling = Rc::from(if on { "true" } else { "false" });
         }
         _ => return Err(Error::Unsupported(name.to_owned())),
     }
-    out.derive(call, 0, &[], None);
+    let mut out = out.derived(call, 0, &[], None);
     if let Some(step) = out.step.as_mut() {
-        Arc::make_mut(step).contribution = Contribution::Combined;
+        Rc::make_mut(step).contribution = Contribution::Combined;
     }
     budget.emit(&out)?;
     Ok(matcher::Match {
