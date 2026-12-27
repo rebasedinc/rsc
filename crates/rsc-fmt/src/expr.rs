@@ -626,6 +626,18 @@ impl<'a> Engine<'a> {
         (h, v)
     }
 
+    /// The value or pattern of a struct without a field. The brace is at `lo`.
+    pub(crate) fn empty_record(&mut self, path: Text, lo: u32, hi: u32, shape: Shape) -> R {
+        if !self.ast.has_comment(lo, hi) {
+            return Some(self.buf.cat(&[P::T(path), P::S(" {}")]));
+        }
+        if self.flat_mode {
+            return None;
+        }
+        let front = self.buf.cat(&[P::T(path), P::S(" {")]);
+        Some(self.only_comments(front, (lo + 1, hi - 1), " ", "}", shape))
+    }
+
     fn struct_lit(&mut self, id: Id, shape: Shape) -> R {
         let n = self.ast.get(id);
         let ast = self.ast;
@@ -633,12 +645,7 @@ impl<'a> Engine<'a> {
         let path = self.path(kids[0], shape.sub_width(2)?, true)?;
         let fields = &kids[1..];
         match fields {
-            [] => {
-                if self.ast.has_comment(n.a, n.hi) && self.flat_mode {
-                    return None;
-                }
-                return Some(self.buf.cat(&[P::T(path), P::S(" {}")]));
-            }
+            [] => return self.empty_record(path, n.a, n.hi, shape),
             [one] if self.kind(*one) == K::FieldRest => {
                 return Some(self.buf.cat(&[P::T(path), P::S(" { .. }")]));
             }

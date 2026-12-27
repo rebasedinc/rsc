@@ -341,7 +341,7 @@ impl<'a> Engine<'a> {
         let fields = &kids[1..];
         let mut rest = n.flags & REST != 0;
         if fields.is_empty() && !rest {
-            return Some(self.buf.cat(&[P::T(path), P::S(" {}")]));
+            return self.empty_record(path, n.a, n.hi, shape);
         }
         let (h, v) = self.struct_shapes(shape, path.len() + 3, if rest { 6 } else { 2 });
         let room = h.map_or(0, |s| s.width);

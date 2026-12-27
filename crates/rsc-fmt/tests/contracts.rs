@@ -110,7 +110,7 @@ fn claimed_issues_of_rustfmt_stay_closed() {
 
 /// Rustfmt keeps the source of a statement when it has no place for a comment. The comment stays between its two parts,
 /// or it goes in front of the code that holds both. A comment in front of a value or a body leaves the rest its layout.
-/// The formatter kept the source of each of these statements.
+/// The formatter kept the source of each of these statements. The comment of a struct without a field left its braces.
 #[test]
 fn a_comment_between_two_parts_leaves_the_code_its_layout() {
     let source = b"fn f() {
@@ -130,6 +130,12 @@ fn a_comment_between_two_parts_leaves_the_code_its_layout() {
     let a=X{ y:// z
         b( ),c };
     let a=async move /* d */ { e( ) };
+    let a=A{ /* k */ };
+    b(A{ // k
+    });
+    let A{
+    // k
+    }=a;
     match a // f
     {
     // g
@@ -160,6 +166,13 @@ fn a_comment_between_two_parts_leaves_the_code_its_layout() {
         c,
     };
     let a = async move /* d */ { e() };
+    let a = A { /* k */ };
+    b(A {
+        // k
+    });
+    let A {
+        // k
+    } = a;
     match a
     // f
     {
