@@ -17,11 +17,12 @@ A missing required fact leaves the comparison incomplete. Count these cases sepa
 [`verified::check_crate`](../../crates/rsc-lint/src/clippy/verified/package.rs) checks one crate as the
 driver does in one build. A host calls it once for each build of a crate. No other call runs a rule on source code.
 
-1. Read the crate with [`rsc_resolve::expand::Expanded::read`](parser.md#resolve-names-and-trace-macro-expansions). Supply the edition, the external crates and the host `cfg`.
-   `written()` gives the files as the source writes them. `facts()` gives the crate after the expansion of its macros.
-2. Make an `rsc_analysis::Source` from `facts()`. Add the records of the other crates to `Store::standard()`. The [types](#types-of-the-crate) come from both.
-3. Supply a `Package` with the minimum Rust minor version, `clippy.toml` settings, external crates and format macros.
-4. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
+1. Add the records of the other crates to `Store::standard()`.
+2. Read the crate with [`rsc_resolve::expand::Expanded::read`](parser.md#resolve-names-and-trace-macro-expansions). Supply the edition, the external crates and the host `cfg`. `Store::macro_at` gives the macros of the other crates.
+   `facts()` gives the crate after the expansion of its macros. `written(&facts)` gives the files as the source writes them.
+3. Make an `rsc_analysis::Source` from `facts()`. The [types](#types-of-the-crate) come from it and from the store.
+4. Supply a `Package` with the minimum Rust minor version, `clippy.toml` settings, external crates and format macros.
+5. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
 
 One walk of each module file calls each rule that can be on. It also gives the rustc lint [`unreachable_pub`](#unreachable-public-items).
 Each `Finding` has the rule, the primary range, the message and the edits of the driver. `note` holds the reason that `clippy.toml` gives.
@@ -354,7 +355,7 @@ Code below an attribute macro, such as `#[tokio::main]`, has the types that it h
 | A use of another crate | The store holds no record of that crate. |
 | A name of the prelude, such as `Vec`, below a glob import of such a crate | The import can hide the name. |
 | A name of an item whose `cfg` the host cannot decide | The name can also come from the prelude or from another crate. |
-| The output of a macro of another crate | The expansion does not have that macro. |
+| The output of a procedural macro, or of a macro of a crate without a record | The expansion does not have its rules. |
 | A call with a constant in its path, such as `s.as_chunks::<3>()` | The analysis does not read that constant yet. |
 
 [`Store::standard()`](../../crates/rsc-analysis/src/standard.rs) holds the definitions of the standard library for `x86_64-unknown-linux-gnu`. Each host gives the same findings.
@@ -474,7 +475,7 @@ A line with `-` in a [probe record](../../crates/rsc-lint/tests/fixtures/probes)
 The check also stays silent or withholds the edit where it needs one of these facts:
 
 - a [type](#types-of-the-crate) of another crate, when the store holds no record of it
-- the expansion of a macro other than a standard format macro
+- the output of a procedural macro, or an item in the arguments of a macro
 - the file of an `include!`, or the document that a `doc` attribute includes
 - the value of a constant that only the compiler computes, or the `cfg` of a type of another crate
 
