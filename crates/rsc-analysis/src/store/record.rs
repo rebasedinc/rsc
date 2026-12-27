@@ -31,7 +31,7 @@ impl fmt::Display for BadRecord {
 impl std::error::Error for BadRecord {}
 
 /// The first word of a record: `rsc`, then the version of the format.
-const FORMAT: u32 = 0x7273_6301;
+const FORMAT: u32 = 0x7273_6302;
 /// The words of the header: the format, then the number of rows in each table.
 const HEADER: usize = 7;
 /// The words of a definition.

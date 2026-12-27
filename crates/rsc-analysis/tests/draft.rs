@@ -1,11 +1,14 @@
 //! What an editor can ask about a function while a person writes it. `«` and `»` mark the name at the cursor. Each
 //! answer follows from the rules of the language, written by hand.
 
+use std::ops::Range;
+
 use rsc_analysis::{
     Source,
-    draft::{Called, Defined, Draft, Drafts, code},
+    draft::{Called, Defined, Draft, Drafts, What, code},
     outline,
     store::Store,
+    typed,
 };
 use rsc_resolve::{Input, expand::Expanded};
 use rsc_syntax::{Edition, parse};
@@ -35,6 +38,16 @@ const ITEMS: &str = "
     macro_rules! own { ($($t:tt)*) => {} }
 ";
 
+/// A crate that the cases can name.
+const OTHER: &str = "
+    pub mod deep { pub struct Buried; }
+    pub use deep::Buried;
+    pub mod prelude { pub use crate::Buried; pub struct Early; }
+    #[doc(hidden)] pub struct Internal;
+    struct Private;
+    #[macro_export] macro_rules! other_call { () => {} }
+";
+
 fn cfg(key: &str, value: Option<&str>) -> Option<bool> {
     Some(key == "target_pointer_width" && value == Some("64"))
 }
@@ -46,34 +59,50 @@ fn split(marked: &str) -> (&str, &str, &str) {
     (before, typed, after)
 }
 
-/// Ask about a marked draft of a file. The definitions come from its saved text.
-fn ask<T>(saved: &str, marked: &str, question: impl FnOnce(&mut Drafts<'_>, &Draft) -> T) -> T {
+/// The draft of a marked text.
+fn draft(marked: &str) -> Draft {
     let (before, typed, after) = split(marked);
-    let saved = outline(saved.as_bytes(), &code(&parse(saved.as_bytes(), EDITION)));
+    let cursor = before.len()..before.len() + typed.len();
+    drafted(&[before, typed, after].concat(), cursor)
+}
+
+fn drafted(text: &str, cursor: Range<usize>) -> Draft {
+    Draft::read("lib.rs", text, cursor, EDITION, &cfg, |draft, _| draft.clone()).expect("a draft")
+}
+
+/// Read a crate from its only file.
+fn read<T>(name: &str, text: &[u8], crates: &[&str], ask: impl FnOnce(&Source<'_>) -> T) -> T {
     let input = Input {
         edition: EDITION,
-        crates: &[],
+        crates,
         cfg: &cfg,
     };
-    let load = |path: &str| (path == "lib.rs").then_some(&saved[..]);
-    let expanded = Expanded::read("case", "lib.rs", input, load, || false).expect("a crate");
-    let facts = expanded.facts();
-    let source = Source::new(&facts);
-    let mut drafts = Drafts::new(&source, Store::standard(), &cfg);
-    let cursor = before.len()..before.len() + typed.len();
-    let draft = Draft::new("lib.rs", &[before, typed, after].concat(), cursor, EDITION).expect("an item");
-    question(&mut drafts, &draft)
+    let load = |path: &str| (path == "lib.rs").then_some(text);
+    let expanded = Expanded::read(name, "lib.rs", input, load, || false).expect("a crate");
+    ask(&Source::new(&expanded.facts()))
+}
+
+/// Ask about a marked draft of a file. The definitions come from its saved text.
+fn ask<T>(saved: &str, marked: &str, question: impl FnOnce(&mut Drafts<'_>, &Draft) -> T) -> T {
+    let mut store = Store::standard();
+    let other = |source: &Source<'_>| typed::record("other", source, store.clone()).expect("a record");
+    let record = read("other", OTHER.as_bytes(), &[], other);
+    let root = store.load("other", &mut |_| Some(record.clone())).expect("a crate");
+    store.know("crate other", root);
+    let saved = outline(saved.as_bytes(), &code(&parse(saved.as_bytes(), EDITION)));
+    read("case", &saved, &["other"], |source| {
+        question(&mut Drafts::new(source, store, &cfg), &draft(marked))
+    })
 }
 
 /// The names of a list with the typed letters, in their alphabetical order. A `=` stands behind a name whose value fits,
-/// a `!` behind the name of the place, and the import of its trait behind a method. The methods that each type has are
-/// left out.
+/// a `!` behind the name of the place, a `~` behind a name that the code after it does not take, and the import of its
+/// trait behind a method. The methods that each type has are left out.
 fn members(saved: &str, marked: &str) -> Option<String> {
     let (_, typed, _) = split(marked);
     let wanted = |name: &str| name.contains(typed);
-    let offers = ask(saved, marked, |drafts, draft| {
-        drafts.members(draft, &wanted, !typed.is_empty())
-    })?;
+    let far = |name: &str| (!typed.is_empty() && wanted(name)).then_some(0);
+    let offers = ask(saved, marked, |drafts, draft| drafts.offers(draft, &wanted, &far))?;
     let common = [
         "into",
         "try_into",
@@ -88,11 +117,32 @@ fn members(saved: &str, marked: &str) -> Option<String> {
         .map(|o| {
             let mark = |on, mark| if on { mark } else { "" };
             let import = o.import.map(|path| format!(" ({path})")).unwrap_or_default();
-            format!("{}{}{}{import}", o.name, mark(o.fits, "="), mark(o.named, "!"))
+            let (fits, named, suits) = (mark(o.fits, "="), mark(o.named, "!"), mark(!o.suits, "~"));
+            format!("{}{fits}{named}{suits}{import}", o.name)
         })
         .collect();
     names.sort();
     Some(names.join(" "))
+}
+
+/// The names of a list without a path that hold the typed letters, the nearest one first: each with what it names, its path
+/// or its type, and the path of its import. The definitions come from the outline of the draft.
+fn scoped(marked: &str) -> String {
+    let (_, typed, _) = split(marked);
+    let draft = draft(marked);
+    let saved = str::from_utf8(draft.outline().expect("a whole file")).expect("a text");
+    let wanted = |name: &str| name.contains(typed);
+    let far = |name: &str| (!typed.is_empty() && name.starts_with(typed)).then_some(0);
+    let offers = ask(saved, marked, |drafts, draft| drafts.offers(draft, &wanted, &far));
+    let names = offers.into_iter().flatten().map(|o| {
+        let what = match o.what {
+            What::Item(kind) => format!("{kind:?}"),
+            what => format!("{what:?}"),
+        };
+        let import = o.import.map(|path| format!(" ({path})")).unwrap_or_default();
+        format!("{} {what} {}{import}", o.name, o.path).trim_end().to_owned()
+    });
+    names.collect::<Vec<_>>().join(", ")
 }
 
 /// Contract: the code of a function is what only that function reads, and an item in it is no part of the code. Defect:
@@ -128,10 +178,7 @@ fn code_of_functions() {
         ("impl S { fn f(s: S) { S { a: s.«» b: 1 }; } fn g() {} }", None),
     ];
     for (marked, expected) in drafts {
-        let (before, typed, after) = split(marked);
-        let cursor = before.len()..before.len() + typed.len();
-        let draft = Draft::new("lib.rs", &[before, typed, after].concat(), cursor, EDITION).expect("an item");
-        assert_eq!(draft.outline(), expected.map(str::as_bytes), "{marked}");
+        assert_eq!(draft(marked).outline(), expected.map(str::as_bytes), "{marked}");
     }
 }
 
@@ -177,6 +224,25 @@ fn names() {
         // The items that a trait declares.
         ("m::Far::«»;", Some("far")),
         ("<S as m::Far>::«»;", Some("far")),
+        // A path of modules, also in the groups of a `use` item. Only a variant follows an enum there.
+        ("m::«»;", Some("Far Private")),
+        ("self::m::«F»::far;", Some("Far")),
+        ("mod n { fn g() { super::«tak»; } }", Some("takes")),
+        ("mod n { fn g() { super::super::«tak»; } }", None),
+        ("use m::«»;", Some("Far Private")),
+        ("use crate::{E::«», m};", Some("One Two")),
+        ("use std::{mem, collections::{HashMap, «BTreeS»}};", Some("BTreeSet")),
+        ("use ::std::collections::«BTreeS»;", Some("BTreeSet")),
+        ("let a = ::«»;", Some("core other std")),
+        // The fields that a struct expression or a pattern does not have yet.
+        ("S { ok: true, «» };", Some("a")),
+        ("S { «» };", Some("a ok")),
+        ("let S { a, «» } = S::new(1);", Some("ok")),
+        ("let p: m::Private; let m::Private { «» } = p;", Some("shown")),
+        // The code after the name takes a function, a macro or a type.
+        ("let s = S::new(1); s.«»();", Some("a~ is_ok ok~")),
+        ("«own»!();", Some("own")),
+        ("«take»!();", Some("takes~")),
         // An item in the body stands before the statement.
         ("use m::Far as _; let s = S::new(1); s.«»;", Some("a far is_ok ok")),
         ("use m::Far; let s = S::new(1); s.«»;", Some("a far is_ok ok")),
@@ -195,7 +261,7 @@ fn names() {
         ),
         ("unknown().«»;", None),
         ("let c = |x| x.«»;", None),
-        ("m::«»;", None),
+        ("unknown::«»;", None),
     ];
     for (body, expected) in cases {
         let draft = [ITEMS, "fn f() { ", body, " }"].concat();
@@ -211,13 +277,191 @@ fn imports() {
     let cases = [
         ("let s = S::new(1); s.«far»;", "far (crate::m::Far)"),
         ("use m::Far; let s = S::new(1); s.«far»;", "far"),
-        ("E::One.«deref»;", "deref (core::ops::deref::Deref)"),
+        ("E::One.«deref»;", "deref (std::ops::Deref)"),
         ("[1u8].«iter»;", "into_iter iter iter_mut"),
     ];
     for (body, expected) in cases {
         let draft = [ITEMS, "fn f() { ", body, " }"].concat();
         let found = members(&draft.replace(['«', '»'], ""), &draft);
         assert_eq!(found.as_deref(), Some(expected), "{body}");
+    }
+}
+
+/// Contract: a name without a path completes to what the compiler finds there: the locals, the items of each block and of
+/// the module, the macros, the crates, the prelude and the primitive types. The nearest one hides the others of its
+/// namespace. Defect: the editor offers a name that the code cannot use, or it misses one.
+#[test]
+fn scopes() {
+    let items = "
+        fn leaf() -> u8 { 0 }
+        macro_rules! leaf { () => {} }
+        mod leaf {
+            pub(super) const LEAF: u8 = 1;
+            const OWN: u8 = 1;
+            pub mod below { pub struct Leaves; pub struct Lost; }
+        }
+        use leaf::below::{Leaves as Twig, *};
+    ";
+    let cases = [
+        // A local hides the function, but not the module and the macro.
+        (
+            "fn f(leaf: bool) { let leaf = 1u8; { let leaf = 'c'; } «leaf»; }",
+            "leaf Local u8, leaf Mod crate::leaf, leaf Macro crate::leaf",
+        ),
+        (
+            "fn f() { «leaf»; let leaf = 1u8; }",
+            "leaf Mod crate::leaf, leaf Fn crate::leaf, leaf Macro crate::leaf",
+        ),
+        // An item of a block hides that of the module.
+        (
+            "fn f() { { const Twig: u8 = 1; «Twig»; } }",
+            "Twig Const crate::Twig, Twig Struct crate::leaf::below::Leaves",
+        ),
+        // The names of an import, and of each public item behind a glob import.
+        ("fn f() { «Lea»; }", "Leaves Struct crate::leaf::below::Leaves"),
+        (
+            "mod n { use super::leaf::*; fn f() { «LEAF»; } }",
+            "LEAF Const crate::leaf::LEAF",
+        ),
+        ("mod n { use super::leaf::*; fn f() { «OWN»; } }", ""),
+        (
+            "use std::collections::*; fn f() { «HashMap»; }",
+            "HashMap Struct std::collections::hash::map::HashMap",
+        ),
+        // The parameters of an `impl` reach its members, and no other item in them.
+        (
+            "impl<OneOf> Of<OneOf> { fn f<TwoOf>(a: «eOf», b: TwoOf) {} }",
+            "OneOf Generic",
+        ),
+        (
+            "impl<OneOf> Of<OneOf> { fn f<TwoOf>(a: «oOf», b: TwoOf) {} }",
+            "TwoOf Generic",
+        ),
+        ("fn f<OneOf>() { fn g(a: «OneOf») {} }", ""),
+        (
+            "struct Pair<OneOf, TwoOf> { one: OneOf, two: «TwoOf» }",
+            "TwoOf Generic",
+        ),
+        ("impl Twig { fn f(&self) { «Self» } }", "Self Keyword"),
+        ("impl Twig { fn f(&self) { fn g() { «Self» } } }", ""),
+        // The prelude, the crates and the primitive types.
+        ("fn f() { «Som»; }", "Some Variant core::option::Option::Some"),
+        ("fn f() { «bool»; }", "bool Primitive"),
+        ("fn f() { «f1»; }", ""),
+        ("fn f() { «core»; }", "core Crate core"),
+        ("fn f() { «proc_macro»; }", ""),
+        (
+            "extern crate proc_macro; fn f() { «proc_macro»; }",
+            "proc_macro Mod proc_macro",
+        ),
+        (
+            "fn f() { «unreach»!(); }",
+            "unreachable Macro core::macros::unreachable",
+        ),
+    ];
+    for (own, expected) in cases {
+        assert_eq!(scoped(&[items, own].concat()), expected, "{own}");
+    }
+}
+
+/// Contract: a name out of scope has the shortest path that the code can import, and a name in scope has none. Defect: the
+/// import names a private item or a private module, or the file already has it.
+#[test]
+fn paths() {
+    let items = "
+        mod m {
+            pub struct Deep;
+            struct DeepOwn;
+            pub(super) fn deeply() {}
+            mod inner { pub struct Deeper; pub struct Kept; }
+            pub use inner::Deeper;
+            use inner::Kept as DeepKept;
+        }
+        #[macro_export] macro_rules! deepest { () => {} }
+    ";
+    let cases = [
+        (
+            "fn f() { «Deep»; }",
+            "Deep Struct crate::m::Deep (crate::m::Deep), Deeper Struct crate::m::inner::Deeper (crate::m::Deeper)",
+        ),
+        ("fn f() { «deepl»; }", "deeply Fn crate::m::deeply (crate::m::deeply)"),
+        ("fn f() { «Kept»; }", ""),
+        (
+            "use m::Deep; fn f() { «Deep»; }",
+            "Deep Struct crate::m::Deep, Deeper Struct crate::m::inner::Deeper (crate::m::Deeper)",
+        ),
+        // A module that has the next name of the path.
+        (
+            "mod fmt { pub struct Page; } mod n { fn f() { «fmt»::Page; } }",
+            "fmt Mod crate::fmt (crate::fmt)",
+        ),
+        (
+            "mod fmt { pub struct Page; } mod n { fn f() { «fmt»::Debug; } }",
+            "fmt Mod alloc::fmt (std::fmt)",
+        ),
+        // The module of a function has no path.
+        ("fn g() { pub mod n { pub struct Apart; } } fn f() { «Apart»; }", ""),
+        (
+            "fn f() { «HashMap»; }",
+            "HashMap Struct std::collections::hash::map::HashMap (std::collections::HashMap)",
+        ),
+        (
+            "use std::collections::HashMap; fn f() { «HashMap»; }",
+            "HashMap Struct std::collections::hash::map::HashMap",
+        ),
+        (
+            "fn f() { «Duratio»; }",
+            "Duration Struct core::time::Duration (std::time::Duration)",
+        ),
+        // An item of another crate that its documentation hides has none.
+        (
+            "fn f() { «Buried»; }",
+            "Buried Struct other::deep::Buried (other::Buried)",
+        ),
+        (
+            "fn f() { «Early»; }",
+            "Early Struct other::prelude::Early (other::prelude::Early)",
+        ),
+        ("fn f() { «Internal»; }", ""),
+        ("fn f() { «Private»; }", ""),
+        (
+            "fn f() { «other_c»!(); }",
+            "other_call Macro other::other_call (other::other_call)",
+        ),
+        // No import helps a `use` item, an attribute or a visibility.
+        ("use «HashMap»;", ""),
+        ("#[«HashMap»] fn f() {}", ""),
+        ("pub(in «Deep») fn f() {}", ""),
+    ];
+    for (own, expected) in cases {
+        assert_eq!(scoped(&[items, own].concat()), expected, "{own}");
+    }
+    let expected = "Duration Struct core::time::Duration (core::time::Duration)";
+    assert_eq!(scoped("#![no_std] fn f() { «Duratio»; }"), expected);
+}
+
+/// Contract: code that a `cfg` attribute removes from the crate has the names that it has with the attribute gone. Defect:
+/// a person who writes the code of another platform gets no list.
+#[test]
+fn other_platforms() {
+    let cases = [
+        ("#[cfg(windows)] fn f(s: S) { s.«» }", "a is_ok ok"),
+        (
+            "#[cfg(windows)] mod w { use super::S; fn f(s: S) { s.«» } }",
+            "a is_ok ok",
+        ),
+        ("fn f(s: S) { #[cfg(windows)] { s.«» } }", "a is_ok ok"),
+        ("fn f(s: S) { #[cfg(windows)] s.«»; }", "a is_ok ok"),
+        (
+            "#[cfg(windows)] fn f(s: S) { #[cfg(windows)] let x = s.«»; }",
+            "a is_ok ok",
+        ),
+    ];
+    for (own, expected) in cases {
+        let marked = [ITEMS, own].concat();
+        let draft = draft(&marked);
+        let host = str::from_utf8(draft.outline().expect("a whole file")).expect("a text");
+        assert_eq!(members(host, &marked).as_deref(), Some(expected), "{own}");
     }
 }
 
@@ -246,6 +490,30 @@ fn moved_items() {
     }
 }
 
+/// Contract: the definitions of the saved text answer the head of an item that a person writes now, and no other change of
+/// the outline. Defect: the editor reads the whole crate again at each letter of a signature, or a list has old names.
+#[test]
+fn open_items() {
+    let saved = "struct S; fn f() { 1; } mod m { fn g() {} }";
+    let outline = outline(saved.as_bytes(), &code(&parse(saved.as_bytes(), EDITION)));
+    let cases = [
+        ("struct S; fn f() { «S» } mod m { fn g() {} }", true),
+        (
+            "struct S; fn f() { 1; } mod m { fn g() { let a = 1; let b = 2; let c = 3; let d = 4; «S» } }",
+            true,
+        ),
+        ("struct S; fn f(s: «S») { 1; } mod m { fn g() {} }", true),
+        ("struct S; fn f() { 1; } fn new(s: «S») mod m { fn g() {} }", true),
+        ("struct S; fn f() { 1; } mod m { fn g() {} const A: «S» }", true),
+        ("struct New; fn f(s: «S») { 1; } mod m { fn g() {} }", false),
+        ("struct S; fn f(s: «S») { 1; } mod m { fn g(a: u8) {} }", false),
+        ("struct S; fn f(a: u8) { «S» } mod m { fn g() {} }", false),
+    ];
+    for (marked, expected) in cases {
+        assert_eq!(draft(marked).continues(&outline), expected, "{marked}");
+    }
+}
+
 /// Contract: an answer comes from the crate and its own draft alone, also when the code names a constant of the head of
 /// its item. Defect: the types of the saved head, or of the draft before this one, go to other code, or the editor stops.
 #[test]
@@ -267,10 +535,10 @@ fn own_types() {
         let (start, _, end) = split(case);
         let start = [ITEMS, start].concat();
         let names = ask(&saved, &before, |drafts, draft| {
-            drafts.members(draft, &|_| true, false).expect("the type is known");
+            drafts.offers(draft, &|_| true, &|_| None).expect("the type is known");
             let cursor = start.len()..start.len();
-            let next = Draft::new("lib.rs", &[&start, end].concat(), cursor, EDITION).expect("an item");
-            drafts.members(&next, &|name| name.contains("ok"), false)
+            let next = drafted(&[&start, end].concat(), cursor);
+            drafts.offers(&next, &|name| name.contains("ok"), &|_| None)
         });
         let names: Vec<String> = names.into_iter().flatten().map(|offer| offer.name).collect();
         assert_eq!(names, ["ok", "is_ok"], "{case}");

@@ -8,7 +8,7 @@
 
 mod collect;
 pub mod expand;
-pub use collect::{Condition, Ns as Namespace, Written, conditions, written};
+pub use collect::{Condition, Ns as Namespace, conditions, hiding};
 mod levels;
 mod resolve;
 pub use resolve::PRELUDE;
@@ -122,22 +122,26 @@ pub enum Named {
     Glob(bool),
 }
 
-/// What a name names, or `None` when the facts cannot state it, and whether each crate can use the name.
-pub(crate) type Binding = (Option<Named>, bool);
+/// What a name names, or `None` when the facts cannot state it, and the code that can use the name.
+pub type Binding = (Option<Named>, Visibility);
 
-/// The type and value names of one scope after the imports.
+/// The names of one scope after the imports.
 #[derive(Debug, Default)]
 pub(crate) struct Names {
     pub(crate) parent: Option<usize>,
     /// A block of a body. A name that it lacks can come from the scope around it.
     pub(crate) block: bool,
-    /// The path of each glob import of another crate, and whether each crate can use its names here. Such an import can
-    /// bind any name.
-    pub(crate) open: Vec<(Box<str>, bool)>,
+    /// The path of each glob import of another crate, and the code that can use its names here. Such an import can bind
+    /// any name.
+    pub(crate) open: Vec<(Box<str>, Visibility)>,
     /// The traits that `use Trait as _` brings into scope.
     pub(crate) hidden: Vec<Named>,
     pub(crate) types: BTreeMap<Box<str>, Binding>,
     pub(crate) values: BTreeMap<Box<str>, Binding>,
+    /// The macros that a path can name.
+    pub(crate) macros: BTreeMap<Box<str>, Binding>,
+    /// Each `macro_rules!` that the code in this scope and in the scopes below it can use without a path.
+    pub(crate) rules: Vec<(Box<str>, Named)>,
 }
 
 impl Names {
@@ -470,14 +474,12 @@ impl<'s> Crate<'s> {
     /// without facts, or a path below a name that a glob import can bind.
     #[must_use]
     pub fn named(&self, file: usize, start: usize, path: &[&str], value: bool) -> Option<Named> {
-        // A parent has a smaller index than its scope, so each walk ends.
-        let module = |mut scope: usize| {
-            while self.names.get(scope)?.block {
-                scope = self.names.get(scope)?.parent?;
-            }
-            Some(scope)
-        };
-        let mut scope = *self.resolving.get(&(file, start))?;
+        self.named_in(self.scope(file, start)?, path, value)
+    }
+
+    /// As [`Crate::named`], for code in a scope.
+    #[must_use]
+    pub fn named_in(&self, mut scope: usize, path: &[&str], value: bool) -> Option<Named> {
         let mut found = None;
         let mut foreign: Option<String> = None;
         let mut open = None;
@@ -494,11 +496,11 @@ impl<'s> Crate<'s> {
                     continue;
                 }
                 "self" => {
-                    scope = module(scope)?;
+                    scope = self.normal(scope)?;
                     continue;
                 }
                 "super" => {
-                    scope = module(self.names.get(module(scope)?)?.parent?)?;
+                    scope = self.above(scope)?;
                     continue;
                 }
                 name if i == 0 => {
@@ -554,18 +556,120 @@ impl<'s> Crate<'s> {
         foreign.map(Named::Foreign).or(found)
     }
 
-    // The scope of a definition, and each scope around it whose names it also sees.
-    fn around(&self, file: usize, start: usize) -> impl Iterator<Item = &Names> {
-        let scope = self.scope(file, start).and_then(|s| self.names.get(s));
-        // A parent has a smaller index than its scope, so the walk ends.
-        let above = |names: &&Names| self.names.get(names.parent.filter(|_| names.block)?);
-        std::iter::successors(scope, above)
+    /// The nearest module at or above a scope. A parent has a smaller index than its scope, so the walk ends.
+    #[must_use]
+    pub fn normal(&self, mut scope: usize) -> Option<usize> {
+        while self.names.get(scope)?.block {
+            scope = self.names.get(scope)?.parent?;
+        }
+        Some(scope)
+    }
+
+    // The module above that of a scope.
+    fn above(&self, scope: usize) -> Option<usize> {
+        self.normal(self.names.get(self.normal(scope)?)?.parent?)
+    }
+
+    /// The scope of the module that the inline modules `inside` of file `file` hold.
+    #[must_use]
+    pub fn module_in(&self, file: usize, inside: &[&str]) -> Option<usize> {
+        let mut scope = match self.declaration(file) {
+            None => (file == 0).then_some(0)?,
+            // A macro call adds its tree to the scope around it.
+            Some(at) => *self.opened.get(&at).or_else(|| self.resolving.get(&at))?,
+        };
+        for name in inside {
+            scope = self.opens(scope, &["self", name])?;
+        }
+        Some(scope)
+    }
+
+    /// The module, the enum or the trait of the crate whose names can follow `path` in the code of a scope.
+    #[must_use]
+    pub fn opens(&self, scope: usize, path: &[&str]) -> Option<usize> {
+        let (last, before) = path.split_last()?;
+        let from = || {
+            if before.is_empty() {
+                Some(scope)
+            } else {
+                self.opens(scope, before)
+            }
+        };
+        match *last {
+            "crate" => Some(0),
+            "self" => self.normal(from()?),
+            "super" => self.above(from()?),
+            _ => match self.named_in(scope, path, false)? {
+                Named::Local(file, start) => self.opened.get(&(file, start)).copied(),
+                _ => None,
+            },
+        }
+    }
+
+    /// The scope, and each scope around it whose names its code also sees.
+    pub fn around(&self, scope: Option<usize>) -> impl Iterator<Item = usize> {
+        std::iter::successors(scope, |scope| {
+            self.names.get(*scope).filter(|names| names.block)?.parent
+        })
+    }
+
+    fn names(&self, scope: Option<usize>) -> impl Iterator<Item = &Names> {
+        self.around(scope).filter_map(|scope| self.names.get(scope))
+    }
+
+    /// The names that a scope binds: its types, its values, then the macros that a path can name. A name of another crate
+    /// is one of the types, because its namespace is unknown.
+    pub fn bound(&self, scope: usize) -> impl Iterator<Item = (&str, &Binding)> {
+        let names = self.names.get(scope).into_iter();
+        let all = names.flat_map(|names| names.types.iter().chain(&names.values).chain(&names.macros));
+        all.map(|(name, binding)| (&**name, binding))
+    }
+
+    /// The module of another crate behind each glob import of a scope, and the code that can use its names here.
+    pub fn opened(&self, scope: usize) -> impl Iterator<Item = (&str, Visibility)> {
+        let names = self.names.get(scope).into_iter();
+        names.flat_map(|names| names.open.iter().map(|(path, vis)| (&**path, *vis)))
+    }
+
+    /// Each `macro_rules!` that the code of a scope can use without a path. An inner one comes first. The order of the
+    /// definitions in a file has no effect.
+    pub fn rules(&self, scope: usize) -> impl Iterator<Item = (&str, &Named)> {
+        let up = std::iter::successors(self.names.get(scope), |names| self.names.get(names.parent?));
+        up.flat_map(|names| names.rules.iter().rev().map(|(name, named)| (&**name, named)))
+    }
+
+    /// Each crate that a path can start with in every module: its name in the code, then its own name. This crate is
+    /// `self`.
+    pub fn crates(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.crates.iter().map(|(name, own)| (&**name, &**own))
+    }
+
+    /// Whether an import or a `macro` item gives the code of the definition at `start` of file `file` a macro of the crate
+    /// with this name.
+    #[must_use]
+    pub fn imports_macro(&self, file: usize, start: usize, name: &str) -> bool {
+        let mut scopes = self.names(self.scope(file, start));
+        scopes.any(|names| names.macros.contains_key(name))
+    }
+
+    /// Whether the code of a module can use a name with this visibility.
+    #[must_use]
+    pub fn accessible(&self, module: usize, vis: Visibility) -> bool {
+        match vis {
+            Visibility::Public => true,
+            Visibility::Restricted(to) => std::iter::successors(Some(module), |m| self.parent(*m)).any(|m| m == to),
+        }
     }
 
     /// The path of each glob import of another crate that can bind a name where the definition at `start` of file
     /// `file` writes it, such as `std::collections`.
     pub fn globs(&self, file: usize, start: usize) -> impl Iterator<Item = &str> {
-        self.around(file, start)
+        self.globs_in(self.scope(file, start))
+    }
+
+    /// As [`Crate::globs`], for code in a scope.
+    pub fn globs_in(&self, scope: Option<usize>) -> impl Iterator<Item = &str> {
+        self.names(scope)
             .flat_map(|names| names.open.iter().map(|path| &*path.0))
     }
 
@@ -581,22 +685,19 @@ impl<'s> Crate<'s> {
         self.resolving.get(&(file, start)).copied()
     }
 
-    /// The types and the traits that the scopes around the definition at `start` of file `file` name, also the traits
-    /// of `use Trait as _`.
-    pub fn visible(&self, file: usize, start: usize) -> impl Iterator<Item = &Named> {
-        self.around(file, start)
+    /// The types and the traits that the code of a scope can name without a path, also the traits of `use Trait as _`.
+    pub fn visible(&self, scope: Option<usize>) -> impl Iterator<Item = &Named> {
+        self.names(scope)
             .flat_map(|names| names.types.values().filter_map(|n| n.0.as_ref()).chain(&names.hidden))
     }
 
-    /// The types and the values of a module that each crate can use, with what they name. The name `*` has a module of
-    /// another crate, whose public names belong to this module too.
+    /// The names of a module that each crate can use, with what they name. The name `*` has a module of another crate,
+    /// whose public names belong to this module too.
     pub fn exports(&self, module: usize) -> impl Iterator<Item = (&str, Named)> {
-        self.names.get(module).into_iter().flat_map(|names| {
-            let own = names.types.iter().chain(&names.values).filter(|(_, n)| n.1);
-            let open = names.open.iter().filter(|n| n.1);
-            own.filter_map(|(name, n)| Some((&**name, n.0.clone()?)))
-                .chain(open.map(|n| ("*", Named::Foreign(n.0.clone().into()))))
-        })
+        let own = self.bound(module).filter(|(_, n)| n.1 == Visibility::Public);
+        let open = self.opened(module).filter(|n| n.1 == Visibility::Public);
+        own.filter_map(|(name, n)| Some((name, n.0.clone()?)))
+            .chain(open.map(|n| ("*", Named::Foreign(n.0.to_owned()))))
     }
 
     /// Each module below the root with its name. A parent comes first.

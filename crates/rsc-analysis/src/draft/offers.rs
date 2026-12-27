@@ -1,24 +1,60 @@
 //! The names that can complete the one at the cursor of a draft.
 
-use crate::{lower::*, solve::*, store::*};
+use std::collections::BTreeSet;
+
+use rsc_resolve::{Named, Visibility};
+use rsc_syntax::ast::Id;
+
+use super::{CURSOR, Place};
+use crate::{
+    body::*,
+    lower::*,
+    solve::*,
+    store::*,
+    typed::ty::{Print, text},
+};
+
+/// The most names of a list that need an import.
+pub const IMPORTS: usize = 100;
+
+/// What a name names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum What {
+    /// A definition.
+    Item(Kind),
+    /// A parameter or a binding of the function at the cursor.
+    Local,
+    /// A generic parameter.
+    Generic,
+    /// A crate.
+    Crate,
+    /// A primitive type.
+    Primitive,
+    /// A keyword, such as `Self`. The host can add more of them to a list.
+    Keyword,
+}
 
 /// A name that can complete the one at the cursor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Offer {
     /// The name.
     pub name: String,
-    /// The kind of its definition.
-    pub kind: Kind,
+    /// What it names.
+    pub what: What,
     /// Whether it is a function with a `self` parameter.
     pub method: bool,
-    /// Whether a trait declares it.
-    pub of_trait: bool,
-    /// The path of its definition from the root of its crate. A field of a tuple has none.
+    /// The kind of the definition that holds it, such as a trait. [`Kind::Other`] for a name without a definition.
+    pub holder: Kind,
+    /// The path of its definition from the root of its crate, or the type of a local. A field of a tuple has none, and so
+    /// does a name whose definition or type is not known.
     pub path: String,
-    /// The number of `Deref` steps from the receiver to the type that has it.
+    /// The number of `Deref` steps from the receiver to the type that has it. For a name without a path, its distance
+    /// from the cursor: each local and each scope counts.
     pub steps: usize,
-    /// The path of the trait that the code must import first.
+    /// The path that the code must import first: that of the name, or that of the trait of a method.
     pub import: Option<String>,
+    /// The code around the cursor takes what it names, such as a macro before a `!`.
+    pub suits: bool,
     /// The place takes its value, or the value that it returns.
     pub fits: bool,
     /// The place has the same name: a field, a `let` or a parameter of a function of the crate.
@@ -27,10 +63,17 @@ pub struct Offer {
 
 /// What a list of names needs.
 pub(super) struct Listing<'l> {
+    /// Whether the list takes a name.
     pub(super) wanted: &'l dyn Fn(&str) -> bool,
-    pub(super) far: bool,
+    /// The order of a name that needs an import, or none for a name that the list leaves out.
+    pub(super) far: &'l dyn Fn(&str) -> Option<usize>,
+    /// The type of the place.
     pub(super) want: T,
+    /// The name of the place.
     pub(super) name: Option<&'l str>,
+    /// The name after that of the list in its path.
+    pub(super) next: Option<&'l str>,
+    pub(super) place: Place,
     pub(super) names: &'l Holders,
 }
 
@@ -40,6 +83,20 @@ pub(super) struct Holders {
     /// The inherent impls by the key of the self type.
     inherent: Map<u32, Vec<D>>,
     traits: Vec<D>,
+    /// Each public item of another crate, with the module and the name there that give the shortest path.
+    paths: Vec<(D, D, S)>,
+}
+
+/// A name that a scope gives, and its definition or [`NO`].
+type Given<'n> = (&'n str, What, D);
+
+/// The namespace of a name: a type, a value or a macro.
+const fn space(what: What) -> u8 {
+    match what {
+        What::Item(Kind::Macro) => 2,
+        What::Item(Kind::Fn | Kind::Const | Kind::Static | Kind::Variant) | What::Local => 1,
+        _ => 0,
+    }
 }
 
 impl World<'_> {
@@ -54,7 +111,316 @@ impl World<'_> {
                 _ => {}
             }
         }
+        // The shorter path comes first, and `std` before the other crates. It has each item of `core`. A prelude gives only
+        // what no other path does.
+        let mut crates: Vec<&str> = self.crates().collect();
+        crates.sort_by_key(|name| (*name != "std", *name != "core"));
+        if crates.first() == Some(&"std") {
+            crates.retain(|name| *name != "core");
+        }
+        let roots = crates.iter().map(|name| s.path(name, false)).filter(|d| *d != NO);
+        let (mut queues, mut seen) = ([roots.collect::<Vec<D>>(), Vec::new()], vec![false; s.count() as usize]);
+        for last in 0..queues.len() {
+            let mut next = 0;
+            while let Some(&module) = queues[last].get(next) {
+                next += 1;
+                for [name, d] in s.items(module).as_chunks().0 {
+                    if s.flag(*d, HIDDEN | UNSTABLE) || std::mem::replace(&mut seen[*d as usize], true) {
+                        continue;
+                    }
+                    let prelude = last > 0 || s.names.text(*name) == "prelude";
+                    out.paths.push((*d, module, *name));
+                    if s.kind(*d) == Kind::Mod {
+                        queues[usize::from(prelude)].push(*d);
+                    }
+                }
+            }
+        }
+        out.paths.sort_unstable();
         out
+    }
+
+    /// The names of the crates that the code can name.
+    fn crates(&self) -> impl Iterator<Item = &str> {
+        let krate = self.src.krate;
+        // Only an `extern crate` item gives these ones.
+        let own = move |name: &str| krate.bound(0).any(|(bound, _)| bound == name);
+        let given = move |name: &str| match name {
+            "alloc" | "proc_macro" => own(name),
+            "std" => krate.library() == Some("std") || own(name),
+            _ => true,
+        };
+        krate.crates().map(|(name, _)| name).filter(move |name| given(name))
+    }
+
+    fn given_crates(&self) -> impl Iterator<Item = Given<'_>> {
+        self.crates()
+            .map(|name| (name, What::Crate, self.cx.s.path(name, false)))
+    }
+
+    /// The names that a module of another crate gives, or the variants of an enum.
+    fn given_by(&self, d: D) -> impl Iterator<Item = Given<'_>> {
+        let s = &self.cx.s;
+        let items = if d == NO { &[][..] } else { s.items(d) };
+        let (pairs, variants) = match (d != NO).then(|| s.kind(d)) {
+            Some(Kind::Mod) => (items.as_chunks().0, &[][..]),
+            Some(Kind::Enum) => (&[][..], items),
+            _ => (&[][..], &[][..]),
+        };
+        let pairs = pairs.iter().map(|[name, d]| (*name, *d));
+        let all = pairs.chain(variants.iter().map(|d| (s.def(*d).name, *d)));
+        all.filter(|(_, d)| !s.flag(*d, HIDDEN | UNSTABLE))
+            .map(|(name, d)| (s.names.text(name), What::Item(s.kind(d)), d))
+    }
+
+    /// The names that a scope of the crate gives to the code of the module `from`.
+    fn given_in(&self, scope: usize, from: usize) -> Vec<Given<'_>> {
+        let (krate, mut out) = (self.src.krate, Vec::new());
+        for (name, (named, _)) in krate
+            .bound(scope)
+            .filter(|(_, binding)| krate.accessible(from, binding.1))
+        {
+            let found = named.as_ref().map_or_else(Vec::new, |named| self.named(named));
+            if found.is_empty() {
+                out.push((name, What::Item(Kind::Other), NO));
+            }
+            out.extend(found.into_iter().map(|d| (name, What::Item(self.cx.s.kind(d)), d)));
+        }
+        for (path, _) in krate.opened(scope).filter(|(_, vis)| krate.accessible(from, *vis)) {
+            out.extend(self.given_by(self.cx.s.path(path, false)));
+        }
+        out
+    }
+
+    /// The names that code in a scope can use without a path, but no local one. The nearest ones come first, each with
+    /// its distance.
+    fn in_reach(&self, scope: Option<usize>) -> Vec<(Given<'_>, usize)> {
+        let (krate, s) = (self.src.krate, &self.cx.s);
+        let mut groups: Vec<Vec<Given<'_>>> = Vec::new();
+        let from = scope.and_then(|scope| krate.normal(scope)).unwrap_or(0);
+        groups.extend(krate.around(scope).map(|scope| self.given_in(scope, from)));
+        let rules = scope.into_iter().flat_map(|scope| krate.rules(scope));
+        let rules = rules.flat_map(|(name, named)| self.named(named).into_iter().map(move |d| (name, d)));
+        groups.push(rules.map(|(name, d)| (name, What::Item(Kind::Macro), d)).collect());
+        groups.push(self.given_crates().collect());
+        let library = krate.library().map_or(NO, |name| s.path(name, false));
+        let macros = self
+            .given_by(library)
+            .filter(|given| given.1 == What::Item(Kind::Macro));
+        groups.push(self.given_by(self.prelude).chain(macros).collect());
+        let stable = PRIMS.iter().filter(|name| !matches!(**name, "!" | "f16" | "f128"));
+        groups.push(stable.map(|name| (*name, What::Primitive, NO)).collect());
+        let all = groups.into_iter().enumerate();
+        all.flat_map(|(i, group)| group.into_iter().map(move |given| (given, i)))
+            .collect()
+    }
+
+    /// The names of a list without a path: the `locals` with their types, the names in scope, then those that need an
+    /// import.
+    pub(super) fn without_path(&mut self, at: At, locals: Vec<(String, What, T)>, list: &Listing<'_>) -> Vec<Offer> {
+        let scope = self.src.names(at);
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        let first = locals.len();
+        for (steps, (name, what, t)) in locals.into_iter().enumerate() {
+            if (list.wanted)(&name) && seen.insert((name.clone(), space(what))) {
+                let path = text(self, t, Print::Editor).unwrap_or_default();
+                let offer = self.offer(name, (what, NO), steps, list, |_| t);
+                out.push(Offer { path, ..offer });
+            }
+        }
+        let reach = self.in_reach(scope);
+        let near = reach
+            .iter()
+            .filter(|((name, ..), _)| !["_", CURSOR].contains(name) && (list.wanted)(name));
+        let near = near.filter(|((name, what, _), _)| seen.insert(((*name).to_owned(), space(*what))));
+        let near: Vec<_> = near
+            .map(|((name, what, d), steps)| ((*name).to_owned(), *what, *d, first + steps, None))
+            .collect();
+        let far = match scope.filter(|_| list.place != Place::Any) {
+            Some(scope) => self.imports(scope, &reach.iter().map(|given| given.0.2).collect(), list),
+            None => Vec::new(),
+        };
+        let far = far.into_iter().map(|(name, d, path)| {
+            let what = What::Item(self.cx.s.kind(d));
+            (name, what, d, first + reach.len(), Some(path))
+        });
+        let all: Vec<_> = near.into_iter().chain(far).collect();
+        for (name, what, d, steps, import) in all {
+            let offer = self.offer(name, (what, d), steps, list, |w| w.value_of(d));
+            out.push(Offer { import, ..offer });
+        }
+        out
+    }
+
+    /// The names that need an import in the code of a scope, when the place takes what they name: each with its definition
+    /// and the shortest path to it. A module has the next name of the path. The definitions `near` need none.
+    fn imports(&self, scope: usize, near: &BTreeSet<D>, list: &Listing<'_>) -> Vec<(String, D, String)> {
+        let (krate, s) = (self.src.krate, &self.cx.s);
+        let Some(from) = krate.normal(scope) else {
+            return Vec::new();
+        };
+        let holds = |module: D, next: &str| {
+            let own = self.modules.iter().find(|(_, own)| **own == module);
+            let names = match own {
+                Some((module, _)) => self.given_in(*module, from),
+                None => self.given_by(module).collect(),
+            };
+            names.iter().any(|given| given.0 == next)
+        };
+        let helps = |d: &D| {
+            let whole = || s.kind(*d) != Kind::Mod || list.next.is_none_or(|next| holds(*d, next));
+            !near.contains(d) && list.place.takes(What::Item(s.kind(*d))) && whole()
+        };
+        let mut found = Vec::new();
+        for (module, name, named) in self.importable(from) {
+            if let Some(order) = (list.far)(name) {
+                let length = std::iter::successors(Some(module), |module| krate.parent(*module)).count();
+                let all = self.named(named).into_iter().filter(helps);
+                found.extend(all.map(|d| (order, length, name, d, Err(module))));
+            }
+        }
+        for (d, module, name) in &list.names.paths {
+            let name = s.names.text(*name);
+            if let Some(order) = (list.far)(name).filter(|_| helps(d)) {
+                found.push((order, self.route(*module, list).len(), name, *d, Ok(*module)));
+            }
+        }
+        found.sort_unstable();
+        let mut seen = BTreeSet::new();
+        let paths = found.into_iter().filter_map(|(_, _, name, d, module)| {
+            let way = match module {
+                Err(module) => self.way(from, module)?,
+                Ok(module) => self.route(module, list).join("::"),
+            };
+            seen.insert(d).then(|| (name.to_owned(), d, format!("{way}::{name}")))
+        });
+        paths.take(IMPORTS).collect()
+    }
+
+    /// Each name of the crate that the code of the module `from` can import, with the module that gives it. A private
+    /// import gives none.
+    fn importable(&self, from: usize) -> impl Iterator<Item = (usize, &str, &Named)> {
+        let krate = self.src.krate;
+        let modules = std::iter::once(0).chain(krate.modules().map(|module| module.0));
+        modules.flat_map(move |module| {
+            let own = move |named: &Named| match named {
+                Named::Local(file, start) => krate.item_at(*file, *start).is_none_or(|item| item.module == module),
+                _ => false,
+            };
+            krate.bound(module).filter_map(move |(name, (named, vis))| {
+                let named = named.as_ref()?;
+                let shown = *vis != Visibility::Restricted(module) || own(named);
+                (shown && name != "_" && krate.accessible(from, *vis)).then_some((module, name, named))
+            })
+        })
+    }
+
+    /// The path to a module of the crate, when the code of the module `from` can use it.
+    fn way(&self, from: usize, module: usize) -> Option<String> {
+        let krate = self.src.krate;
+        let Some(up) = krate.parent(module) else {
+            return Some("crate".to_owned());
+        };
+        let name = self.cx.s.text(*self.modules.get(&module)?);
+        let seen = krate
+            .module(module)
+            .is_some_and(|item| krate.accessible(from, item.nominal));
+        // No path leads to a module in a function.
+        let opens = krate.opens(up, &["self", name]) == Some(module);
+        Some(self.way(from, up).filter(|_| seen && opens)? + "::" + name)
+    }
+
+    /// The names of the shortest path to a module of another crate.
+    fn route(&self, mut module: D, list: &Listing<'_>) -> Vec<&str> {
+        let (s, mut out) = (&self.cx.s, Vec::new());
+        while let Some((_, up, name)) = list.names.path(module) {
+            out.push(s.names.text(*name));
+            module = *up;
+        }
+        out.push(s.text(module));
+        out.reverse();
+        out
+    }
+
+    /// The path that imports an item for the code of a scope.
+    fn import(&self, scope: Option<usize>, d: D, list: &Listing<'_>) -> Option<String> {
+        if let Some((_, module, name)) = list.names.path(d) {
+            return Some(self.route(*module, list).join("::") + "::" + self.cx.s.names.text(*name));
+        }
+        let from = self.src.krate.normal(scope?)?;
+        let all = self
+            .importable(from)
+            .filter(|(_, _, named)| self.definition(named) == d);
+        let paths = all.filter_map(|(module, name, _)| Some(self.way(from, module)? + "::" + name));
+        paths.min_by_key(|path| path.matches("::").count())
+    }
+
+    /// The names after a path that has only names: those of a module, or the variants of an enum.
+    pub(super) fn after_path(&mut self, at: At, path: &[&str], list: &Listing<'_>) -> Option<Vec<Offer>> {
+        let (krate, scope) = (self.src.krate, self.src.names(at)?);
+        let found = match krate.opens(scope, path) {
+            _ if path == [""] => self.given_crates().collect(),
+            Some(inner) => self.given_in(inner, krate.normal(scope)?),
+            None => match self.resolve(at, path, false) {
+                (Res::Def(d), used) if used == path.len() => self.given_by(d).collect(),
+                _ => return None,
+            },
+        };
+        let mut seen = BTreeSet::new();
+        let found = found.into_iter().filter(|(name, what, _)| {
+            !["_", CURSOR].contains(name) && (list.wanted)(name) && seen.insert((*name, space(*what)))
+        });
+        let found: Vec<_> = found.map(|(name, what, d)| (name.to_owned(), what, d)).collect();
+        let offers = found
+            .into_iter()
+            .map(|(name, what, d)| self.offer(name, (what, d), 0, list, |w| w.value_of(d)));
+        Some(offers.collect())
+    }
+
+    /// The fields that a struct expression or a pattern has no name for yet, without the name `at_cursor`.
+    pub(super) fn other_fields(
+        &mut self,
+        at: At,
+        (of, at_cursor): (Id, Id),
+        answers: &Answers,
+        list: &Listing<'_>,
+    ) -> Option<Vec<Offer>> {
+        let (src, file) = (self.src, at.file);
+        let path = src.ast(file).kid(of, 0);
+        let (d, _) = *answers.callee.get(&pair(file, path))?;
+        let t = answers.ty[file as usize][path as usize];
+        let others = src.ast(file).kids(of)[1..].iter().filter(|other| **other != at_cursor);
+        let others: Vec<&str> = others.map(|other| src.name(file, *other)).collect();
+        let mut fields = self.cx.s.items(d).to_vec();
+        fields.retain(|f| {
+            let name = self.cx.s.text(*f);
+            (list.wanted)(name) && !others.contains(&name) && self.sees(at, *f)
+        });
+        let offers = fields.into_iter().enumerate().map(|(i, f)| {
+            let (name, field) = (self.cx.s.text(f).to_owned(), What::Item(Kind::Field));
+            self.offer(name, (field, f), i, list, |w| w.field_ty(t, f))
+        });
+        Some(offers.collect())
+    }
+
+    /// The type of the value that the name of an item gives: a type gives a value of itself.
+    fn value_of(&mut self, d: D) -> T {
+        let kind = if d == NO { Kind::Other } else { self.cx.s.kind(d) };
+        match kind {
+            Kind::Struct | Kind::Union | Kind::Enum | Kind::Variant => {
+                let of = if kind == Kind::Variant {
+                    self.cx.s.def(d).parent
+                } else {
+                    d
+                };
+                let args = self.cx.fresh(of);
+                let args = self.cx.s.t.args(args).to_vec();
+                self.make(K::Adt, &[of], &args)
+            }
+            Kind::Fn | Kind::Const | Kind::Static | Kind::Type => self.gives(d, Vec::new(), None),
+            _ => Terms::ERROR,
+        }
     }
 
     /// Whether a trait can have an impl for one of these types.
@@ -90,25 +456,28 @@ impl World<'_> {
             }
         }
         holders.extend(traits.iter().copied().filter(|of| self.applies(*of, types)));
-        let mut out: Vec<S> = holders.iter().flat_map(|d| self.items_of(*d, list, method)).collect();
+        let mut out: Vec<S> = holders
+            .iter()
+            .flat_map(|d| self.items_of(*d, list.wanted, method))
+            .collect();
         out.sort_unstable();
         out.dedup();
         out
     }
 
     /// The names of the items of a definition that the list takes. No code can call `Drop::drop`.
-    fn items_of(&self, holder: D, list: &Listing<'_>, method: bool) -> Vec<S> {
+    fn items_of(&self, holder: D, wanted: &dyn Fn(&str) -> bool, method: bool) -> Vec<S> {
         let s = &self.cx.s;
         if holder == s.known("drop") {
             return Vec::new();
         }
-        let offered = s.items(holder).iter().filter(|d| self.offered(**d, list, method));
+        let offered = s.items(holder).iter().filter(|d| self.offered(**d, wanted, method));
         offered.map(|d| s.def(*d).name).collect()
     }
 
-    fn offered(&self, d: D, list: &Listing<'_>, method: bool) -> bool {
+    fn offered(&self, d: D, wanted: &dyn Fn(&str) -> bool, method: bool) -> bool {
         let s = &self.cx.s;
-        !s.flag(d, UNSTABLE) && (!method || s.flag(d, METHOD)) && (list.wanted)(s.text(d))
+        !s.flag(d, UNSTABLE) && (!method || s.flag(d, METHOD)) && wanted(s.text(d))
     }
 
     /// The fields and the methods that a name after the `.` of a value can select, when the type of the value is known.
@@ -135,7 +504,7 @@ impl World<'_> {
             };
             for (name, d, ty) in fields {
                 if (list.wanted)(&name) && !out.iter().any(|o| o.name == name) {
-                    out.push(self.offer(name, d, ty, count, None, list));
+                    out.push(self.offer(name, (What::Item(Kind::Field), d), count, list, |_| ty));
                 }
             }
             (step, count) = (self.cx.deref(t, false), count + 1);
@@ -145,15 +514,31 @@ impl World<'_> {
         let types: Vec<T> = steps.iter().flat_map(|(t, _)| borrowed(self, *t)).collect();
         let near = self.names_of(&types, &traits, list, true);
         for &name in &near {
-            out.extend(self.offer_method(at, &steps, name, &traits, None, list));
+            out.extend(self.offer_method(at, &steps, name, &traits, list));
         }
-        for &of in list.names.traits.iter().filter(|_| list.far) {
-            let mut far = self.items_of(of, list, true);
-            far.retain(|name| near.binary_search(name).is_err());
-            if !far.is_empty() && traits.binary_search(&of).is_err() && self.sees(at, of) && self.applies(of, &types) {
-                for name in far {
-                    out.extend(self.offer_method(at, &steps, name, &[of], Some(of), list));
-                }
+        let mut far: Vec<(usize, S, D)> = Vec::new();
+        for &of in list.names.traits.iter().filter(|of| traits.binary_search(of).is_err()) {
+            let names = self.items_of(of, &|name| (list.far)(name).is_some(), true);
+            let names = names.into_iter().filter(|name| near.binary_search(name).is_err());
+            far.extend(names.filter_map(|name| Some(((list.far)(self.cx.s.names.text(name))?, name, of))));
+        }
+        far.sort_unstable();
+        let (scope, mut imports) = (self.src.names(at), Map::default());
+        for (_, name, of) in far {
+            // A trait without a path or without an impl gives no method.
+            let import = imports.entry(of).or_insert_with(|| {
+                let import = Some(of)
+                    .filter(|of| self.sees(at, *of))
+                    .and_then(|of| self.import(scope, of, list));
+                import.filter(|_| self.applies(of, &types))
+            });
+            if let Some(import) = import
+                .clone()
+                .filter(|_| out.iter().filter(|o| o.import.is_some()).count() < IMPORTS)
+            {
+                let offer = self.offer_method(at, &steps, name, &[of], list);
+                let import = Some(import);
+                out.extend(offer.map(|offer| Offer { import, ..offer }));
             }
         }
         Some(out)
@@ -165,14 +550,15 @@ impl World<'_> {
         steps: &[(T, bool)],
         name: S,
         traits: &[D],
-        import: Option<D>,
         list: &Listing<'_>,
     ) -> Option<Offer> {
         let m = self.cx.mark();
         let offer = self.method_of(at, steps, name, traits).map(|pick| {
-            let ty = self.gives(pick.item, pick.args, Some(pick.this));
             let name = self.cx.s.names.text(name).to_owned();
-            self.offer(name, pick.item, ty, pick.steps.len() - 1, import, list)
+            let (d, steps) = (pick.item, pick.steps.len() - 1);
+            self.offer(name, (What::Item(self.cx.s.kind(d)), d), steps, list, |w| {
+                w.gives(d, pick.args, Some(pick.this))
+            })
         });
         self.cx.undo(m);
         offer
@@ -188,12 +574,11 @@ impl World<'_> {
         for name in self.names_of(&[t], &traits, list, false) {
             let m = self.cx.mark();
             if let Some((item, args)) = self.associated(at, t, name, &traits) {
-                let ty = match self.cx.s.kind(item) {
+                let (kind, name) = (self.cx.s.kind(item), self.cx.s.names.text(name).to_owned());
+                out.push(self.offer(name, (What::Item(kind), item), 0, list, |w| match kind {
                     Kind::Variant => t,
-                    _ => self.gives(item, args, None),
-                };
-                let name = self.cx.s.names.text(name).to_owned();
-                out.push(self.offer(name, item, ty, 0, None, list));
+                    _ => w.gives(item, args, None),
+                }));
             }
             self.cx.undo(m);
         }
@@ -203,13 +588,10 @@ impl World<'_> {
     /// The functions and the constants of a trait.
     pub(super) fn after_trait(&mut self, of: D, list: &Listing<'_>) -> Vec<Offer> {
         let mut items = self.cx.s.items(of).to_vec();
-        items.retain(|d| self.offered(*d, list, false));
+        items.retain(|d| self.offered(*d, list.wanted, false));
         let offers = items.into_iter().map(|d| {
-            let m = self.cx.mark();
-            let (name, ty) = (self.cx.s.text(d).to_owned(), self.gives(d, Vec::new(), None));
-            let offer = self.offer(name, d, ty, 0, None, list);
-            self.cx.undo(m);
-            offer
+            let (name, what) = (self.cx.s.text(d).to_owned(), What::Item(self.cx.s.kind(d)));
+            self.offer(name, (what, d), 0, list, |w| w.gives(d, Vec::new(), None))
         });
         offers.collect()
     }
@@ -235,22 +617,45 @@ impl World<'_> {
         self.cx.s.t.arg(ty, 0)
     }
 
-    /// A name with the type of its value or of the value that it returns.
-    fn offer(&mut self, name: String, d: D, ty: T, steps: usize, import: Option<D>, list: &Listing<'_>) -> Offer {
+    /// A name with its definition. `ty` gives the type of its value or of the value that it returns.
+    fn offer(
+        &mut self,
+        name: String,
+        (what, d): (What, D),
+        steps: usize,
+        list: &Listing<'_>,
+        ty: impl FnOnce(&mut Self) -> T,
+    ) -> Offer {
         let m = self.cx.mark();
-        let known = !self.is_unknown(list.want) && !self.is_unknown(ty);
-        let fits = known && self.cx.attempt(|cx| cx.fits(ty, list.want));
+        let fits = !self.is_unknown(list.want) && {
+            let ty = ty(self);
+            !self.is_unknown(ty) && self.cx.attempt(|cx| cx.fits(ty, list.want))
+        };
         self.cx.undo(m);
+        let s = &self.cx.s;
         Offer {
             named: list.name == Some(&name),
+            suits: list.place.takes(what),
             name,
-            kind: if d == NO { Kind::Field } else { self.cx.s.kind(d) },
-            method: d != NO && self.cx.s.flag(d, METHOD),
-            of_trait: d != NO && self.cx.s.kind(self.cx.s.def(d).parent) == Kind::Trait,
-            path: if d == NO { String::new() } else { self.cx.s.names_to(d) },
+            what,
+            method: d != NO && s.flag(d, METHOD),
+            holder: if d == NO || s.def(d).parent == NO {
+                Kind::Other
+            } else {
+                s.kind(s.def(d).parent)
+            },
+            path: if d == NO { String::new() } else { s.names_to(d) },
             steps,
-            import: import.map(|of| self.cx.s.names_to(of)),
+            import: None,
             fits,
         }
+    }
+}
+
+impl Holders {
+    /// The path to an item of another crate: its module and its name there.
+    fn path(&self, d: D) -> Option<&(D, D, S)> {
+        let first = self.paths.partition_point(|path| path.0 < d);
+        self.paths.get(first).filter(|path| path.0 == d)
     }
 }

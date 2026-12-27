@@ -4,11 +4,7 @@ use std::rc::Rc;
 
 use rsc_syntax::Edition;
 
-use crate::{
-    lower::*,
-    solve::*,
-    store::*,
-};
+use crate::{lower::*, solve::*, store::*};
 
 /// What gives the arguments of the holder of an item.
 #[derive(Clone, Copy, Debug)]
@@ -284,8 +280,7 @@ impl World<'_> {
     /// The traits in scope, for each scope one time, and whether another trait or impl can exist. An impl of a trait has
     /// that trait in scope.
     pub(crate) fn in_scope(&mut self, at: At) -> (Rc<[D]>, bool) {
-        let (file, start) = self.src.definition(at);
-        let scope = self.src.krate.scope(file, start).map_or(NO, row);
+        let scope = self.src.names(at).map_or(NO, row);
         let own = match self.cx.holder(at.d) {
             NO => NO,
             up if self.cx.s.kind(up) == Kind::Trait => up,

@@ -38,6 +38,8 @@ pub(crate) struct Slot<'a> {
     pub(crate) conditions: Rc<[(Range<usize>, Option<bool>)]>,
     /// The first byte of each item here, with its file and its first byte in the crate.
     pub(crate) places: Rc<[(u32, (usize, usize))]>,
+    /// The scope of each other item here: that of the module around it.
+    pub(crate) scope: Option<usize>,
 }
 
 /// The macro calls of the expansion of a crate.
@@ -69,6 +71,11 @@ impl<'a> Source<'a> {
             .map(|(path, _)| source.number(path).unwrap_or(NO))
             .collect();
         source
+    }
+
+    /// The path of each file of the crate, also of one that only a macro call declares.
+    pub fn files(&self) -> impl Iterator<Item = &'a str> {
+        self.krate.files().map(|(path, _)| path)
     }
 
     /// The number of a source file.
@@ -139,13 +146,13 @@ impl<'a> Source<'a> {
         self.tokens.get(file as usize).copied().flatten()
     }
 
-    /// The definition that has the names of a place: its file and its first byte in the crate.
-    pub(crate) fn definition(&self, at: At) -> (usize, usize) {
+    /// The scope that has the names of a place.
+    pub(crate) fn names(&self, at: At) -> Option<usize> {
         if (at.file as usize) < self.files.len() {
-            return (at.file as usize, at.start as usize);
+            return self.krate.scope(at.file as usize, at.start as usize);
         }
         let place = self.draft.places.iter().find(|(start, _)| *start == at.start);
-        place.map_or((usize::MAX, 0), |(_, place)| *place)
+        place.map_or(self.draft.scope, |(_, (file, start))| self.krate.scope(*file, *start))
     }
 
     /// A name without the `r#` of a raw one.
@@ -188,6 +195,16 @@ impl<'a> Source<'a> {
             .map(Terms::prim)
     }
 
+    /// The flags that the attributes of an item give: [`HIDDEN`].
+    fn marks(&self, file: u32, id: Id) -> u32 {
+        let mut attrs = self.ast(file).attrs(id).iter().filter(|x| x.role == a::Role::Other);
+        let hidden = attrs.any(|x| {
+            let text = self.text(file, (x.lo, x.hi));
+            attribute(text) == "doc" && text.contains("hidden")
+        });
+        if hidden { HIDDEN } else { 0 }
+    }
+
     /// The attribute that boxes the future of each `async` function of an item.
     fn boxes(&self, file: u32, id: Id) -> Option<&'a str> {
         let attrs = self.ast(file).attrs(id).iter().filter(|x| x.role != a::Role::Doc);
@@ -202,14 +219,10 @@ impl<'a> Source<'a> {
 
     /// Whether code at a place can name a definition.
     pub(crate) fn sees(&self, at: At, to: Site) -> bool {
-        let item = |(file, start)| self.krate.item_at(file, start);
-        let to = item((to.file as usize, self.ast(to.file).lo(to.id) as usize)).map(|i| i.nominal);
-        match (to, item(self.definition(at))) {
-            (Some(Visibility::Restricted(module)), Some(from)) => {
-                std::iter::successors(Some(from.module), |m| self.krate.parent(*m)).any(|m| m == module)
-            }
-            _ => true,
-        }
+        let to = (self.krate).item_at(to.file as usize, self.ast(to.file).lo(to.id) as usize);
+        let from = self.names(at).and_then(|scope| self.krate.normal(scope));
+        to.zip(from)
+            .is_none_or(|(to, from)| self.krate.accessible(from, to.nominal))
     }
 
     /// The start of the item whose scope has the names of a block with these statements.
@@ -219,8 +232,8 @@ impl<'a> Source<'a> {
             .iter()
             .filter(|k| ast.get(**k).kind == N::StItem && self.on(at.file, **k));
         items.map(|k| ast.lo(*k)).find(|start| {
-            let (file, start) = self.definition(At { start: *start, ..at });
-            self.krate.scope(file, start).is_some()
+            let (start, known) = (*start, self.draft.places.iter().any(|(own, _)| own == start));
+            (known || (at.file as usize) < self.files.len()) && self.names(At { start, ..at }).is_some()
         })
     }
 
@@ -268,12 +281,13 @@ pub(crate) struct World<'a> {
     pub(crate) sites: Vec<Site>,
     first: D,
     /// The definition of each module.
-    modules: Map<usize, D>,
+    pub(crate) modules: Map<usize, D>,
     /// The definition of an item or a variant, by file and first byte.
     at: Map<u64, D>,
     /// The parameter or the opaque type of each `impl Trait`, by file and node.
     hidden: Map<u64, T>,
-    prelude: D,
+    /// The module whose names each module has.
+    pub(crate) prelude: D,
     /// The current code is a body, so an omitted type is a new variable.
     pub(crate) infer: bool,
     /// The types that the code names since the last body, by file and node.
@@ -392,15 +406,16 @@ impl<'a> World<'a> {
     fn add(&mut self, kind: Kind, file: u32, name: (u32, u32), parent: D, id: Id, start: u32) -> D {
         let mut def = Def::new(kind, self.cx.s.names.add(self.src.text(file, name)), parent);
         (def.flags, def.place) = (LOCAL | self.around, self.src.place(file, name.0));
-        if let Some(item) = self
-            .src
-            .krate
-            .item_at(file as usize, self.src.ast(file).lo(id) as usize)
+        let (krate, at) = (self.src.krate, (file as usize, self.src.ast(file).lo(id) as usize));
+        if krate
+            .item_at(at.0, at.1)
+            .is_some_and(|item| item.nominal == Visibility::Public)
         {
-            def.flags |= if item.nominal == Visibility::Public { PUBLIC } else { 0 };
-            if parent == NO {
-                def.parent = self.modules.get(&item.module).copied().unwrap_or(NO);
-            }
+            def.flags |= PUBLIC;
+        }
+        if parent == NO {
+            let module = krate.scope(at.0, at.1).and_then(|scope| krate.normal(scope));
+            def.parent = module.map_or(NO, |module| self.modules.get(&module).copied().unwrap_or(NO));
         }
         self.define(def, file, id, start)
     }
@@ -452,13 +467,19 @@ impl<'a> World<'a> {
             Form::Trait | Form::TraitAlias => Kind::Trait,
             Form::TypeAlias => Kind::Type,
             Form::Const => Kind::Const,
+            Form::MacroDef => Kind::Macro,
             Form::Mod | Form::Foreign => {
+                let module = (src.krate).module_at(file as usize, start as usize);
+                if let Some(&d) = module.and_then(|module| self.modules.get(&module)) {
+                    self.cx.s.change(d).flags |= src.marks(file, id);
+                }
                 self.around |= if it.form == Form::Foreign { FOREIGN } else { 0 };
                 return kids.iter().for_each(|k| self.collect(file, *k, NO));
             }
             _ => return,
         };
         let d = self.add(kind, file, it.name, parent, id, start);
+        self.cx.s.change(d).flags |= src.marks(file, id);
         self.at.insert(pair(file, start), d);
         let gains = matches!(kind, Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait);
         // A derive marks its type later, and `async_trait` adds no impl.
@@ -888,6 +909,17 @@ impl<'a> World<'a> {
         }
     }
 
+    /// Each definition that a name of a scope gives, also a module and a macro.
+    pub(crate) fn named(&self, named: &Named) -> Vec<D> {
+        let module = match named {
+            Named::Foreign(path) => return self.cx.s.paths(path),
+            Named::Local(file, start) => self.src.krate.module_at(*file, *start),
+            _ => None,
+        };
+        let d = module.map_or_else(|| self.definition(named), |module| self.modules[&module]);
+        Some(d).filter(|d| *d != NO).into_iter().collect()
+    }
+
     /// Give each module that another crate can name the names that it can use there.
     fn exports(&mut self) {
         let krate = self.src.krate;
@@ -895,35 +927,25 @@ impl<'a> World<'a> {
         while let Some(module) = queue.pop() {
             let (mut items, mut globs) = (Vec::new(), Vec::new());
             for (name, named) in krate.exports(module) {
-                let mut found = [NO; 2];
-                match &named {
+                let found = match &named {
                     Named::Foreign(path) if name == "*" => {
                         open |= self.lacks(path);
                         globs.push(self.cx.s.path(path, false));
-                    }
-                    Named::Foreign(path) => {
-                        found = [false, true].map(|value| self.cx.s.path(path, value));
-                        open |= found == [NO; 2] && self.lacks(path);
+                        continue;
                     }
                     Named::Local(file, start) => {
-                        found[0] = match krate.module_at(*file, *start) {
-                            Some(m) => {
-                                if !seen.contains(&m) {
-                                    seen.push(m);
-                                    queue.push(m);
-                                }
-                                self.modules.get(&m).copied().unwrap_or(NO)
-                            }
-                            None => self.local(*file, *start),
+                        let module = krate.module_at(*file, *start);
+                        if let Some(m) = module.filter(|m| !seen.contains(m)) {
+                            seen.push(m);
+                            queue.push(m);
                         }
+                        self.named(&named)
                     }
-                    _ => {}
-                }
-                if found[0] == found[1] {
-                    found[1] = NO;
-                }
+                    named => self.named(named),
+                };
+                open |= found.is_empty() && matches!(&named, Named::Foreign(path) if self.lacks(path));
                 let name = self.cx.s.names.add(name);
-                items.extend(found.into_iter().filter(|d| *d != NO).map(|d| [name, d]));
+                items.extend(found.into_iter().map(|d| [name, d]));
             }
             let own: Vec<S> = items.iter().map(|item| item[0]).collect();
             for glob in globs.into_iter().filter(|d| *d != NO) {
@@ -972,13 +994,14 @@ impl<'a> World<'a> {
         if let Some(p) = self.param(at.d, first) {
             return (Res::Type(p), 1);
         }
-        let (krate, (file, start)) = (self.src.krate, self.src.definition(at));
+        let (krate, scope) = (self.src.krate, self.src.names(at));
+        let look = |path: &[&str], value| krate.named_in(scope?, path, value);
         for n in (1..=names.len()).rev() {
             let (path, value) = (&names[..n], last && n == names.len());
-            let mut named = krate.named(file, start, path, value);
+            let mut named = look(path, value);
             if value && !matches!(named, Some(Named::Local(..) | Named::Foreign(_))) {
                 // The constructor of a tuple struct has the name of its type.
-                let ty = krate.named(file, start, path, false);
+                let ty = look(path, false);
                 let own = match ty {
                     Some(Named::Local(f, s)) => self.local(f, s),
                     _ => NO,
@@ -997,7 +1020,7 @@ impl<'a> World<'a> {
                 },
                 Some(Named::Free) => self.cx.s.child(self.prelude, first, value),
                 Some(Named::Glob(_)) => {
-                    let globs: Vec<D> = krate.globs(file, start).map(|g| self.cx.s.path(g, false)).collect();
+                    let globs: Vec<D> = krate.globs_in(scope).map(|g| self.cx.s.path(g, false)).collect();
                     // A module that is not known can have the name, so the prelude does not decide it.
                     known = !globs.contains(&NO);
                     let prelude = known.then_some(self.prelude);
@@ -1044,16 +1067,16 @@ impl<'a> World<'a> {
 
     /// Whether a trait that is not known can be in scope at a place, or a trait can have an impl that is not known.
     pub(crate) fn open(&self, at: At) -> bool {
-        let (krate, (file, start)) = (self.src.krate, self.src.definition(at));
+        let (krate, scope) = (self.src.krate, self.src.names(at));
         let unknown = |n: &Named| matches!(n, Named::Foreign(path) if self.definition(n) == NO && self.lacks(path));
-        krate.open() || krate.visible(file, start).any(unknown) || krate.globs(file, start).any(|g| self.lacks(g))
+        krate.open() || krate.visible(scope).any(unknown) || krate.globs_in(scope).any(|g| self.lacks(g))
     }
 
     /// The traits that a method call can use.
     pub(crate) fn traits(&self, at: At) -> Vec<D> {
-        let (krate, (file, start)) = (self.src.krate, self.src.definition(at));
-        let mut out: Vec<D> = krate.visible(file, start).map(|n| self.definition(n)).collect();
-        let globs = krate.globs(file, start).map(|g| self.cx.s.path(g, false));
+        let (krate, scope) = (self.src.krate, self.src.names(at));
+        let mut out: Vec<D> = krate.visible(scope).map(|n| self.definition(n)).collect();
+        let globs = krate.globs_in(scope).map(|g| self.cx.s.path(g, false));
         for module in globs.chain([self.prelude]).filter(|m| *m != NO) {
             out.extend(self.cx.s.items(module).iter().skip(1).step_by(2));
         }

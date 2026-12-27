@@ -5,12 +5,12 @@
 use std::collections::HashMap;
 
 use crate::store::{
-    AUTO, D, DEFAULT, Def, FREES, K, Kind, L, LIFETIME, LOCAL, METHOD, NEGATIVE, NO, PRIMS, PUBLIC, SKIP_ARRAY,
+    AUTO, D, DEFAULT, Def, FREES, HIDDEN, K, Kind, L, LIFETIME, LOCAL, METHOD, NEGATIVE, NO, PRIMS, PUBLIC, SKIP_ARRAY,
     SKIP_BOXED, Store, T, TUPLE, Terms, UNIT, UNSTABLE,
 };
 use rustc_attr_ir::find_attr;
 use rustc_hir::{
-    def::{CtorKind, DefKind, Res},
+    def::{CtorKind, DefKind, MacroKinds, Res},
     def_id::DefId,
 };
 use rustc_middle::ty::{
@@ -78,6 +78,7 @@ impl<'tcx> Writer<'tcx> {
             DefKind::Static { .. } => Kind::Static,
             DefKind::Impl { .. } => Kind::Impl,
             DefKind::OpaqueTy => Kind::Opaque,
+            DefKind::Macro(_) => Kind::Macro,
             _ => Kind::Other,
         };
         let name = if root {
@@ -97,6 +98,7 @@ impl<'tcx> Writer<'tcx> {
             } else {
                 0
             };
+            def.flags |= if tcx.is_doc_hidden(id) { HIDDEN } else { 0 };
         }
         if kind == DefKind::AssocFn && tcx.associated_item(id).is_method() {
             def.flags |= METHOD;
@@ -342,10 +344,8 @@ impl<'tcx> Writer<'tcx> {
                 for child in tcx.module_children(id) {
                     if let Res::Def(kind, target) = child.res
                         && child.vis.is_public()
-                        && !matches!(
-                            kind,
-                            DefKind::Macro(..) | DefKind::Ctor(..) | DefKind::Use | DefKind::ExternCrate
-                        )
+                        && !matches!(kind, DefKind::Ctor(..) | DefKind::Use | DefKind::ExternCrate)
+                        && !matches!(kind, DefKind::Macro(kinds) if !kinds.contains(MacroKinds::BANG))
                     {
                         items.extend([self.name(child.ident.name), self.def(target)]);
                     }

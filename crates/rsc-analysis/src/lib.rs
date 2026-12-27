@@ -1,6 +1,5 @@
 //! The types of a crate from its source: what each expression, method and trait selects ([`Typed`], [`Types`]), and the
 //! local names of one function ([`Locals`]). A record ([`store::Store`]) holds the definitions of each other crate.
-//! [`written`] gives a host the names that the items and the imports bind at a byte, beside the locals.
 
 mod body;
 mod coerce;
@@ -21,7 +20,6 @@ use rsc_syntax::{Element, Kind, SyntaxNode};
 pub use locals::{Local, LocalKind, Locals};
 pub use lower::integer;
 pub use outline::outline;
-pub use rsc_resolve::{Written, written};
 pub use standard::WRITER;
 pub use typed::{
     Expected, INTEGERS, Selection, SelfKind, Size, Source, Ty, Typed, Types, Value, bounds, operation, unescape,

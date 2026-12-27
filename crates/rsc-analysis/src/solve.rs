@@ -501,9 +501,9 @@ impl Cx {
         out
     }
 
-    /// The holder of an item whose generic parameters the item also has.
+    /// The holder of an item whose generic parameters the item also has. [`NO`] has none.
     pub(crate) fn holder(&self, d: D) -> D {
-        let up = self.s.def(d).parent;
+        let up = if d == NO { NO } else { self.s.def(d).parent };
         let own = up != NO && matches!(self.s.kind(up), Kind::Trait | Kind::Impl | Kind::Enum);
         if own { up } else { NO }
     }

@@ -616,11 +616,13 @@ pub enum Kind {
     Opaque,
     /// A definition that no type needs.
     Other,
+    /// A macro that a call with `!` names. Only the items of a module name it.
+    Macro,
     /// Only in a record: the definition of another one. The name is the one of that record, and `before` is the row.
     Extern,
 }
 
-const DEF_KINDS: [Kind; 15] = [
+const DEF_KINDS: [Kind; 16] = [
     Kind::Mod,
     Kind::Struct,
     Kind::Union,
@@ -635,6 +637,7 @@ const DEF_KINDS: [Kind; 15] = [
     Kind::Impl,
     Kind::Opaque,
     Kind::Other,
+    Kind::Macro,
     Kind::Extern,
 ];
 
@@ -671,6 +674,8 @@ pub(crate) const OPEN: u32 = 1 << 13;
 pub const LIFETIME: u32 = 1 << 14;
 /// `#[rustc_insignificant_dtor]`: only the arguments of the type can make its drop count.
 pub const FREES: u32 = 1 << 16;
+/// `#[doc(hidden)]`: only the code of a macro names the definition.
+pub const HIDDEN: u32 = 1 << 17;
 
 /// Some words of the lists of a store: the first one and their number.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -922,6 +927,24 @@ impl Store {
         at
     }
 
+    /// Each definition at a path from the root of a crate: a type, a value and a macro can have one name.
+    pub(crate) fn paths(&self, path: &str) -> Vec<D> {
+        let (module, name) = path.rsplit_once("::").unwrap_or_default();
+        let (module, name) = (self.path(module, false), self.names.find(name));
+        let mut found = vec![self.path(path, false)];
+        if module != NO && self.kind(module) == Kind::Mod {
+            let named = self
+                .items(module)
+                .as_chunks()
+                .0
+                .iter()
+                .filter(|[own, _]| Some(*own) == name);
+            found = named.map(|[_, d]| *d).collect();
+        }
+        found.retain(|d| *d != NO);
+        found
+    }
+
     pub(crate) fn child(&self, at: D, name: &str, value: bool) -> D {
         let found = self.names.find(name).and_then(|s| self.children(at, s));
         let [ty, val] = found.unwrap_or([NO; 2]);
@@ -1027,6 +1050,9 @@ impl Store {
                     for pair_ in self.list(def.items).to_vec().as_chunks().0 {
                         let [name, item] = *pair_;
                         let of = *self.def(item);
+                        if of.kind == Kind::Macro {
+                            continue;
+                        }
                         let slot = self.own.children.entry(pair(d, name)).or_insert([NO; 2]);
                         match of.kind {
                             Kind::Fn | Kind::Const | Kind::Static => slot[1] = item,

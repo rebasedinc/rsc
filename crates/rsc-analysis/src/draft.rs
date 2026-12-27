@@ -7,25 +7,25 @@ mod offers;
 use std::ops::Range;
 
 use rsc_syntax::{
-    Edition, NodeKind as N, SyntaxNode, SyntaxTree,
+    Edition, Element, Kind as Token, NodeKind as N, SyntaxNode, SyntaxTree,
     ast::{Ast, Id, K as A, NONE, Node, pos},
     parse,
 };
 
 use crate::{
-    Source,
+    LocalKind, Locals, Source,
     body::*,
     lower::*,
     outline::outline,
     store::*,
     typed::{
-        syntax::{child, has},
+        syntax::{child, has, words},
         ty::{Print, given, text},
     },
 };
 
 use offers::{Holders, Listing};
-pub use offers::Offer;
+pub use offers::{IMPORTS, Offer, What};
 
 /// The name that stands for the one at the cursor. No crate defines it.
 const CURSOR: &str = "__at_the_cursor";
@@ -67,11 +67,121 @@ pub fn whole(tree: &SyntaxTree<'_>) -> bool {
     errors.all(|at| bodies().any(|body| body.start < at && at < body.end))
 }
 
+/// The bytes of the code of an item: the block of a function, or what the braces of an item with other items hold.
+fn inner(item: SyntaxNode<'_>) -> Option<usize> {
+    if has(item, "fn") {
+        return child(item, N::Block).map(|body| body.range().start);
+    }
+    let holds = ["mod", "impl", "trait", "extern"].iter().any(|word| has(item, word));
+    let mut children = item.children().filter(|_| holds);
+    children.find_map(|c| match c {
+        Element::Token(Token::Punct(b'{'), range) => Some(range.start),
+        _ => None,
+    })
+}
+
+/// The names of the path that ends before byte `at` of an item, also through the groups of a `use` item. `None` without a
+/// `.` or a `::` there. A path that has more than names gives none, and so does a `.`. An empty name stands for each crate:
+/// nothing comes before the `::`.
+fn path(item: SyntaxNode<'_>, at: usize) -> Option<Vec<String>> {
+    let tokens = item.tokens().take_while(|(_, range)| range.end <= at);
+    let trivia = |kind| matches!(kind, Token::Whitespace | Token::LineComment(_) | Token::BlockComment(_));
+    let named = |kind, text| match kind {
+        Token::Ident | Token::RawIdent => true,
+        _ => matches!(text, "crate" | "self" | "super" | "Self"),
+    };
+    let all: Vec<(bool, &str)> = (tokens.filter(|(kind, _)| !trivia(*kind)))
+        .filter_map(|(kind, range)| item.slice(range).map(|text| (named(kind, text), text)))
+        .collect();
+    let (mut before, mut names) = (&all[..], Vec::new());
+    loop {
+        match before {
+            [.., (_, "."), (_, ".")] => return None,
+            [.., (_, ".")] => return Some(names),
+            [rest @ .., (true, name), (_, ":"), (_, ":")] => {
+                names.push(name.trim_start_matches("r#").to_owned());
+                before = rest;
+            }
+            [.., (_, ">"), (_, ":"), (_, ":")] => return Some(Vec::new()),
+            [.., (_, ":"), (_, ":")] if names.is_empty() => return Some(vec![String::new()]),
+            // The path before the group that holds the name.
+            _ if has(item, "use") => {
+                let mut depth = 0;
+                let open = before.iter().rposition(|(_, word)| {
+                    depth += i32::from(*word == "}") - i32::from(*word == "{");
+                    depth < 0
+                });
+                before = &before[..open.unwrap_or(0)];
+                if !matches!(before, [.., (_, ":"), (_, ":")]) {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    names.reverse();
+    (!names.is_empty()).then_some(names)
+}
+
+/// What the code around a name takes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Place {
+    /// A `(` follows.
+    Call,
+    /// A `!` follows.
+    Macro,
+    /// A `::` follows.
+    Path,
+    Type,
+    Bound,
+    Pattern,
+    Value,
+    /// A `use` item, an attribute or a visibility. No import helps a name there.
+    Any,
+}
+
+impl Place {
+    /// The place of a name, by the code after it and the syntax `around` it.
+    fn of(after: &str, around: Self) -> Self {
+        let after = after.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+        match after.as_bytes() {
+            _ if around == Self::Any => around,
+            [b'(', ..] | [b':', b':', b'<', ..] => Self::Call,
+            [b'!', next, ..] if *next != b'=' => Self::Macro,
+            [b':', b':', ..] => Self::Path,
+            _ => around,
+        }
+    }
+
+    /// Whether the place takes what a name names.
+    fn takes(self, what: What) -> bool {
+        use What::{Crate, Generic, Item, Keyword, Local, Primitive};
+        let path = matches!(what, Crate | Item(Kind::Mod | Kind::Other));
+        let ty = matches!(what, Generic | Primitive | Keyword)
+            || matches!(
+                what,
+                Item(Kind::Struct | Kind::Union | Kind::Enum | Kind::Type | Kind::Trait)
+            );
+        match self {
+            Self::Call => matches!(
+                what,
+                Local | Keyword | Item(Kind::Fn | Kind::Struct | Kind::Variant | Kind::Other)
+            ),
+            Self::Macro => matches!(what, Item(Kind::Macro | Kind::Other)),
+            Self::Path | Self::Type => path || ty,
+            Self::Bound => path || what == Item(Kind::Trait),
+            Self::Pattern => !matches!(what, Local | Generic | Item(Kind::Fn | Kind::Trait)),
+            Self::Value => what != Generic,
+            Self::Any => true,
+        }
+    }
+}
+
 /// One item of a draft, with the place of the cursor.
 #[derive(Clone, Debug)]
 pub struct Draft {
     path: String,
-    /// The first byte of the item in the file.
+    /// The first byte of the item in the file. Without an item, that of the cursor.
     start: usize,
     text: String,
     cursor: u32,
@@ -79,17 +189,35 @@ pub struct Draft {
     name: (usize, usize),
     /// The first byte of the item and of each item in it, and the bytes in the outline up to the code of the item.
     places: Vec<(u32, Range<usize>)>,
-    /// The outline of the file.
+    /// The outline of the file, with [`CURSOR`] for the name at the cursor.
     outline: Vec<u8>,
     /// [`whole`].
     whole: bool,
+    /// The bytes in the outline of the item that the user writes now. An item whose code holds the cursor has none.
+    open: Range<usize>,
+    /// The names of the inline modules around the cursor, the outer one first.
+    inside: Vec<String>,
+    /// The type parameters around the cursor, and `Self`.
+    generics: Vec<String>,
+    /// [`path`] before the cursor.
+    before: Option<Vec<String>>,
+    /// The next name of the path that the name at the cursor starts.
+    next: Option<String>,
+    place: Place,
 }
 
 impl Draft {
-    /// The innermost item around the name at `cursor` in the text of a file. An empty cursor stands where a name can come
-    /// next, or behind the end of an expression.
-    #[must_use]
-    pub fn new(path: &str, source: &str, cursor: Range<usize>, edition: Edition) -> Option<Self> {
+    /// Give `take` the innermost item around the name at `cursor` in the text of a file, and the tree of that text with
+    /// another name at the cursor. An empty cursor stands where a name can come next, or behind the end of an expression.
+    /// Each `cfg` attribute around the cursor counts as true.
+    pub fn read<R>(
+        path: &str,
+        source: &str,
+        cursor: Range<usize>,
+        edition: Edition,
+        cfg: &dyn Fn(&str, Option<&str>) -> Option<bool>,
+        take: impl FnOnce(&Self, &SyntaxTree<'_>) -> R,
+    ) -> Option<R> {
         let (before, after) = (source.get(..cursor.start)?, source.get(cursor.end..)?);
         let word = |c: char| c.is_alphanumeric() || c == '_';
         let ended = cursor.is_empty() && before.trim_end().ends_with(|c| word(c) || ")]}?\"'".contains(c));
@@ -103,48 +231,84 @@ impl Draft {
         };
         let text = [before, &name, after].concat();
         let tree = parse(text.as_bytes(), edition);
+        let hidden = rsc_resolve::hiding(&tree, cursor.start, cfg);
+        if !hidden.is_empty() {
+            let mut shown = source.as_bytes().to_vec();
+            for part in hidden {
+                shown.get_mut(part)?.fill(b' ');
+            }
+            return Self::read(path, str::from_utf8(&shown).ok()?, cursor, edition, cfg, take);
+        }
         let (mut item, mut node) = (None, tree.root());
+        let (mut inside, mut generics, mut place) = (Vec::new(), Vec::new(), Place::Value);
         let holds = |n: &Range<usize>| n.start <= cursor.start && cursor.end < n.end;
         while let Some(next) = node.child_nodes().find(|n| holds(&n.range())) {
-            node = next;
-            item = Some(node).filter(|n| n.kind() == N::Item).or(item);
-        }
-        let item = item?;
-        let Range { start, end } = item.range();
-        // The name is not a part of the file.
-        let place = |at: usize| {
-            if at <= cursor.start {
-                at
-            } else {
-                at + cursor.len() - name.len()
+            place = match next.kind() {
+                N::Attribute | N::Visibility => Place::Any,
+                _ if place == Place::Any || has(next, "use") => Place::Any,
+                N::Path => place,
+                N::Type => Place::Type,
+                N::Generics | N::Where => Place::Bound,
+                N::Pattern | N::PatternField => Place::Pattern,
+                _ => Place::Value,
+            };
+            if next.kind() == N::Item {
+                // Only a member of an impl or a trait has the parameters of the item around it.
+                if !(node.kind() == N::Item && (has(node, "impl") || has(node, "trait"))) {
+                    generics.clear();
+                }
+                let list = child(next, N::Generics).into_iter().flat_map(SyntaxNode::descendants);
+                let names = list.filter(|n| n.kind() == N::TypeParameter);
+                generics.extend(names.filter_map(|n| Some(n.slice(n.range())?.to_owned())));
+                let own = ["impl", "trait", "struct", "enum", "union"]
+                    .iter()
+                    .any(|word| has(next, word));
+                generics.extend(own.then(|| "Self".to_owned()));
+                let name = words(next).map(|word| word.1).skip_while(|word| *word != "mod").nth(1);
+                inside.extend(name.map(str::to_owned));
+                item = Some(next);
             }
-        };
-        let code: Vec<_> = code(&tree)
-            .iter()
-            .map(|part| place(part.start)..place(part.end))
-            .collect();
+            node = next;
+        }
+        let around = item.map_or(cursor.start..cursor.start, SyntaxNode::range);
+        let Range { start, end } = around;
+        let code = code(&tree);
         let kept = |at: usize| {
-            at - code
-                .iter()
-                .take_while(|part| part.end <= at)
-                .map(ExactSizeIterator::len)
-                .sum::<usize>()
+            let hidden = code.iter().take_while(|part| part.start < at);
+            at - hidden.map(|part| part.end.min(at) - part.start).sum::<usize>()
         };
         let head = |n: SyntaxNode<'_>| {
             let Range { start, end } = n.range();
             let to = child(n, N::Block).map_or(end, |body| body.range().start);
-            (row(start - item.range().start), kept(place(start))..kept(place(to)))
+            (row(start - around.start), kept(start)..kept(to))
         };
-        Some(Self {
+        let open = match item {
+            Some(item) if inner(item).is_none_or(|at| cursor.start <= at) => around.clone(),
+            _ => cursor.start..cursor.start,
+        };
+        let draft = Self {
             path: path.to_owned(),
             start,
             name: (cursor.len(), name.len()),
             cursor: row(cursor.start - start),
-            places: item.descendants().filter(|n| n.kind() == N::Item).map(head).collect(),
-            outline: outline(source.as_bytes(), &code),
+            places: (item.into_iter().flat_map(SyntaxNode::descendants))
+                .filter(|n| n.kind() == N::Item)
+                .map(head)
+                .collect(),
+            outline: outline(text.as_bytes(), &code),
             whole: whole(&tree),
             text: text.get(start..end)?.to_owned(),
-        })
+            open: kept(open.start)..kept(open.end),
+            inside,
+            generics,
+            before: self::path(item.unwrap_or_else(|| tree.root()), cursor.start),
+            next: after.trim_start_matches(word).strip_prefix("::").map(|rest| {
+                let rest = rest.trim_start_matches("r#");
+                rest.chars().take_while(|c| word(*c)).collect()
+            }),
+            place: Place::of(after, place),
+        };
+        Some(take(&draft, &tree))
     }
 
     /// The place in the file of a byte of the text.
@@ -153,11 +317,20 @@ impl Draft {
         self.start + at as usize + moved.0 - moved.1
     }
 
-    /// The file without the code in its functions, when it is [`whole`]. The answers are complete when [`Drafts`] has the
-    /// same one.
+    /// The file without the code in its functions, when it is [`whole`]. One name stands for each name at the cursor, so
+    /// the next letter of it changes nothing. The answers are complete when [`Drafts`] has the same outline.
     #[must_use]
     pub fn outline(&self) -> Option<&[u8]> {
         self.whole.then_some(&self.outline)
+    }
+
+    /// Whether definitions from the outline `held` of the file can have an answer: the file differs from it only in the item
+    /// that the user writes now, or the file is not [`whole`].
+    #[must_use]
+    pub fn continues(&self, held: &[u8]) -> bool {
+        let (before, after) = (&self.outline[..self.open.start], &self.outline[self.open.end..]);
+        let rest = held.len() >= before.len() + after.len();
+        !self.whole || rest && held.starts_with(before) && held.ends_with(after)
     }
 }
 
@@ -222,8 +395,12 @@ impl<'a> Drafts<'a> {
         }
     }
 
-    /// Give the item of a draft its types and ask about them.
-    fn read<R>(&mut self, draft: &Draft, ask: impl FnOnce(&mut World<'_>, &Answers, At) -> R) -> Option<R> {
+    /// Give the item of a draft its types and ask about them. An item without a place in the crate has no types.
+    fn read<R>(
+        &mut self,
+        draft: &Draft,
+        ask: impl FnOnce(&mut World<'_>, &Answers, At, &SyntaxTree<'_>) -> R,
+    ) -> Option<R> {
         let file = self.source.number(&draft.path)?;
         let (own, new) = (self.source.krate.expansion()?.source(&draft.path)?, &draft.outline[..]);
         // An edit of the outline moves the items behind it. An item with another head has no place.
@@ -242,75 +419,102 @@ impl<'a> Drafts<'a> {
             !self.macros.iter().any(|own| own.as_bytes() == name)
         });
         let ast = Ast::new(&tree)?;
-        let (start, (from, lo)) = *places.first()?;
+        let start = draft.places.first().map_or(0, |place| place.0);
         let item = |id: &Id| ast.get(*id).kind == A::StItem && ast.lo(*id) == start;
-        let id = (0..pos(ast.nodes.len())).find(item)?;
+        let id = (0..pos(ast.nodes.len())).find(item);
         let world = self.world.take()?;
-        let d = world.local(from, lo);
+        let known = places.first().filter(|place| place.0 == start && id.is_some());
+        let d = known.map_or(NO, |(_, (from, lo))| world.local(*from, *lo));
         let nodes = ast.nodes.len();
+        let krate = self.source.krate;
+        let module = krate.files().position(|(path, _)| path == draft.path);
+        let inside: Vec<&str> = draft.inside.iter().map(String::as_str).collect();
         let mut source: Source<'_> = self.source.clone();
         source.draft = Slot {
             ast: ast.into(),
             conditions: rsc_resolve::conditions(&tree, self.cfg).into(),
             places: places.into(),
+            scope: module.and_then(|file| krate.module_in(file, &inside)),
         };
         let mut world = world.over(&source);
         let file = row(source.files.len());
         let mut answers = Answers::default();
         answers.ty.resize(source.files.len(), Vec::new());
         answers.ty.push(vec![NO; nodes]);
-        let at = At { file, start, d };
-        let answer = (d != NO).then(|| {
+        if let Some(id) = id.filter(|_| d != NO) {
             infer_one(&mut world, Site { d, file, id, start }, &self.macros, &mut answers);
             world.cx.clear();
-            ask(&mut world, &answers, at)
-        });
+        }
+        let answer = ask(&mut world, &answers, At { file, start, d }, &tree);
         world.cx.clear();
         world.types.clear();
         self.world = Some(world.over(self.source));
-        answer
+        Some(answer)
     }
 
-    /// The names after the `.` or the `::` before the cursor. `wanted` selects them by the typed letters. With `far`, a
-    /// method can need the import of its trait. No answer when the type before the cursor is not known.
-    pub fn members(&mut self, draft: &Draft, wanted: &dyn Fn(&str) -> bool, far: bool) -> Option<Vec<Offer>> {
+    /// The names that can complete the one at the cursor. `wanted` selects the names that the code can use now. `far` gives
+    /// the order of a name that needs an import, or none for a name that the list leaves out. The list has the first
+    /// [`IMPORTS`] of these. No answer when nothing tells what stands before the cursor.
+    pub fn offers(
+        &mut self,
+        draft: &Draft,
+        wanted: &dyn Fn(&str) -> bool,
+        far: &dyn Fn(&str) -> Option<usize>,
+    ) -> Option<Vec<Offer>> {
         let names = std::mem::take(&mut self.names);
-        let offers = self.read(draft, |w, answers, at| {
+        let offers = self.read(draft, |w, answers, at, tree| {
             let ast = w.src.ast(at.file);
-            let named = |id: &Id| matches!(ast.get(*id).kind, A::Field | A::Seg) && ast.get(*id).a == draft.cursor;
-            let id = (0..pos(ast.nodes.len())).find(named)?;
-            let up = if ast.get(id).kind == A::Seg {
-                parent(ast, id)?
-            } else {
-                id
+            let at = w.within(at, draft.cursor);
+            let named = |id: &Id| {
+                let n = ast.get(*id);
+                matches!(n.kind, A::Field | A::Seg | A::FieldInit | A::PatField) && n.a == draft.cursor
             };
-            let at = w.within(at, up);
-            let list = |id| Listing {
+            let id = (0..pos(ast.nodes.len())).find(named);
+            let up = id.and_then(|id| {
+                if ast.get(id).kind == A::Seg {
+                    parent(ast, id)
+                } else {
+                    Some(id)
+                }
+            });
+            // A call takes the value that the function returns.
+            let called = |up| parent(ast, up).filter(|call| ast.get(*call).kind == A::Call && ast.kid(*call, 0) == up);
+            let whole = up.map(|up| called(up).unwrap_or(up));
+            let list = Listing {
                 wanted,
                 far,
-                want: w.wanted(at.file, id, answers),
-                name: w.place_name(at.file, id, answers),
+                want: whole.map_or(Terms::ERROR, |id| w.wanted(at.file, id, answers)),
+                name: whole.and_then(|id| w.place_name(at.file, id, answers)),
+                next: draft.next.as_deref().filter(|next| !next.is_empty()),
+                place: draft.place,
                 names: &names,
             };
-            match ast.get(up).kind {
+            let Some(before) = &draft.before else {
+                let field = up.filter(|up| matches!(ast.get(*up).kind, A::FieldInit | A::PatField));
+                let fields = field.and_then(|field| w.other_fields(at, (parent(ast, field)?, field), answers, &list));
+                if fields.is_some() {
+                    return fields;
+                }
+                let locals = w.bound(at, draft, answers, tree);
+                return Some(w.without_path(at, locals, &list));
+            };
+            let found = up.and_then(|up| match ast.get(up).kind {
                 A::Field | A::MethodCall => {
                     let recv = answers.ty[at.file as usize][ast.kid(up, 0) as usize];
-                    let list = list(up);
                     w.after_dot(at, recv, &list)
                 }
                 A::Path => {
-                    // A call takes the value that the function returns.
-                    let call = parent(ast, up).filter(|call| ast.get(*call).kind == A::Call && ast.kid(*call, 0) == up);
-                    let before = ast.kids(up).iter().position(|seg| *seg == id)?;
-                    let list = list(call.unwrap_or(up));
-                    if let Some(of) = w.prefix_trait(at, up, before) {
+                    let count = ast.kids(up).iter().position(|seg| Some(*seg) == id)?;
+                    if let Some(of) = w.prefix_trait(at, up, count) {
                         return Some(w.after_trait(of, &list));
                     }
-                    let ty = w.prefix_ty(at, up, before);
+                    let ty = w.prefix_ty(at, up, count);
                     w.after_type(at, ty, &list)
                 }
                 _ => None,
-            }
+            });
+            let before: Vec<&str> = before.iter().map(String::as_str).collect();
+            found.or_else(|| w.after_path(at, &before, &list))
         });
         self.names = names;
         offers.flatten()
@@ -319,7 +523,10 @@ impl<'a> Drafts<'a> {
     /// The innermost call whose parentheses hold the cursor. An argument of several lines hides its call. No answer for a
     /// callee without a name.
     pub fn call(&mut self, draft: &Draft) -> Option<Called> {
-        let called = self.read(draft, |w, answers, at| {
+        let called = self.read(draft, |w, answers, at, _| {
+            if at.d == NO {
+                return None;
+            }
             let (ast, cursor) = (w.src.ast(at.file), draft.cursor);
             let holds = |id: &Id| {
                 let n = ast.get(*id);
@@ -351,20 +558,21 @@ impl<'a> Drafts<'a> {
 
     /// The type of each local of the item with the bytes of its name in the file. A local without a known type has none.
     pub fn locals(&mut self, draft: &Draft) -> Option<Vec<(Range<usize>, String)>> {
-        self.read(draft, |w, answers, at| {
+        let locals = self.read(draft, |w, answers, at, _| {
             let named = |n: &&Node| matches!(n.kind, A::PatIdent | A::PatField);
             let typed = w.src.ast(at.file).nodes.iter().filter(named).filter_map(|n| {
                 let t = *answers.names.get(&(at.file, n.a))?;
                 Some((draft.place(n.a)..draft.place(n.b), text(w, t, Print::Editor)?))
             });
-            typed.collect()
-        })
+            (at.d != NO).then(|| typed.collect())
+        });
+        locals.flatten()
     }
 
     /// Each definition in the type of the name before the cursor, the outer one first. A function has the type that it
     /// returns, and a struct has its own. No answer when the type is not known.
     pub fn types(&mut self, draft: &Draft) -> Option<Vec<Defined>> {
-        let types = self.read(draft, |w, answers, at| {
+        let types = self.read(draft, |w, answers, at, _| {
             let t = w.type_before(at, draft.cursor, answers)?;
             let t = w.cx.normal(t);
             let t = w.cx.settle(t);
@@ -393,16 +601,49 @@ impl<'a> World<'a> {
         }
     }
 
-    /// The scope of a node: that of the innermost block with items around it.
-    fn within(&self, at: At, id: Id) -> At {
+    /// The scope of a byte: that of the innermost block with items around it.
+    fn within(&self, at: At, byte: u32) -> At {
         let ast = self.src.ast(at.file);
-        let around = std::iter::successors(Some(id), |id| parent(ast, *id));
-        let mut blocks = around.filter(|id| ast.get(*id).kind == A::Block);
+        // The node that holds a node comes later in the tree.
+        let holds = |n: Node| n.kind == A::Block && n.lo < byte && byte <= n.hi;
+        let mut blocks = (0..pos(ast.nodes.len())).filter(|id| holds(ast.get(*id)));
         let start = blocks.find_map(|block| self.src.scope(at, ast.kids(block)));
         At {
             start: start.unwrap_or(at.start),
             ..at
         }
+    }
+
+    /// The local names in scope at the cursor, the nearest one first, each with its type, and then the type parameters.
+    fn bound(&mut self, at: At, draft: &Draft, answers: &Answers, tree: &SyntaxTree<'_>) -> Vec<(String, What, T)> {
+        let functions = tree
+            .root()
+            .descendants()
+            .filter(|n| n.kind() == N::Item && has(*n, "fn"));
+        let cursor = draft.cursor as usize;
+        let mut out = Vec::new();
+        if let Some(function) = functions.filter(|n| n.range().contains(&cursor)).last() {
+            let locals = Locals::scope(function, cursor);
+            for local in locals.visible().iter().filter_map(|index| locals.get(*index)) {
+                let what = match local.kind {
+                    LocalKind::Generic => What::Generic,
+                    LocalKind::Parameter | LocalKind::Binding | LocalKind::Label => What::Local,
+                };
+                let name = tree.root().slice(local.name.clone()).unwrap_or_default();
+                let t = answers.names.get(&(at.file, row(local.name.start)));
+                out.push((
+                    name.trim_start_matches("r#").to_owned(),
+                    what,
+                    t.copied().unwrap_or(Terms::ERROR),
+                ));
+            }
+        }
+        out.extend(draft.generics.iter().map(|name| {
+            let own = name == "Self";
+            let what = if own { What::Keyword } else { What::Generic };
+            (name.clone(), what, Terms::ERROR)
+        }));
+        out
     }
 
     /// The type of the name that ends at `end`.
@@ -415,13 +656,14 @@ impl<'a> World<'a> {
             A::StItem => ast.item_of(*id).name.1 == end,
             _ => false,
         })?;
-        let (n, at) = (ast.get(id), self.within(at, id));
+        let (n, at) = (ast.get(id), self.within(at, ast.get(id).a));
         let t = match n.kind {
             A::PatIdent | A::PatField => *answers.names.get(&(at.file, n.a))?,
             A::Field => ty[id as usize],
             // `S { x }` has no other expression.
             A::FieldInit => ty[if ast.kid(id, 0) == NONE { id } else { ast.kid(id, 0) } as usize],
             A::FieldDef => self.ty(at, ast.kid(id, 1)),
+            A::StItem if at.d == NO => return None,
             A::StItem if matches!(self.cx.s.kind(at.d), Kind::Struct | Kind::Union | Kind::Enum) => {
                 self.cx.adt_of(at.d)
             }

@@ -151,7 +151,7 @@ impl Uses<'_, '_> {
             path.into_iter().collect::<Vec<_>>()
         };
         let macros = |name: &str| match self.macros {
-            _ if krate.types.defines_macro(name) => Vec::new(),
+            _ if krate.types.defines_macro(name) || krate.facts.imports_macro(file, scope, name) => Vec::new(),
             [] => vec![format!("std::{name}")],
             crates => crates.iter().map(|c| format!("{c}::{name}")).collect(),
         };

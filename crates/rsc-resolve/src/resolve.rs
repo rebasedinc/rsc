@@ -1,6 +1,6 @@
 //! Paths, imports and the fixed point of the import tables.
 
-use crate::collect::{DEPTH, Decl, DefKind, Key, Model, Ns, Space, Target};
+use crate::collect::{DEPTH, Decl, DefKind, Key, Model, Ns, Space, Target, direct, header};
 use crate::expand::{Address, Error};
 use crate::{Named, Names, Scopes, Visibility};
 use std::collections::BTreeMap;
@@ -212,7 +212,7 @@ impl<'t> Model<'t> {
 
     /// The crate that an `extern crate` item names.
     fn original(&self, d: usize) -> Option<&'t str> {
-        let words = (self.defs[d].kind == DefKind::ExternCrate).then(|| crate::collect::direct(self.defs[d].node))?;
+        let words = (self.defs[d].kind == DefKind::ExternCrate).then(|| direct(self.defs[d].node))?;
         words.get(2).map(|w| w.0)
     }
 
@@ -696,7 +696,6 @@ impl<'t> Model<'t> {
     /// that each module, enum and trait opens.
     pub(crate) fn tables(&self) -> (Vec<Names>, Scopes, Scopes) {
         let key = |d: usize| (self.defs[d].file, self.defs[d].node.range().start);
-        let public = |decl| self.decl_vis(decl) == Visibility::Public;
         let mut names: Vec<_> = self
             .scopes
             .iter()
@@ -704,7 +703,7 @@ impl<'t> Model<'t> {
                 // The key of a glob import of another crate holds the index of the import after its own.
                 let globs = scope.names.iter().filter(|(k, _)| k.name == "*").map(|(k, decl)| {
                     let path = k.anon.checked_sub(1).and_then(|i| self.foreign_module(i, DEPTH));
-                    (path.unwrap_or_default().into(), public(*decl))
+                    (path.unwrap_or_default().into(), self.decl_vis(*decl))
                 });
                 let mut names = Names {
                     parent: scope.parent,
@@ -728,9 +727,9 @@ impl<'t> Model<'t> {
                     let table = match k.ns {
                         Ns::Type => &mut names.types,
                         Ns::Value => &mut names.values,
-                        Ns::Macro => continue,
+                        Ns::Macro => &mut names.macros,
                     };
-                    table.insert(k.name.into(), (named, public(*decl)));
+                    table.insert(k.name.into(), (named, self.decl_vis(*decl)));
                 }
                 names
             })
@@ -743,17 +742,27 @@ impl<'t> Model<'t> {
         {
             let names = &mut names[import.scope];
             for table in [&mut names.types, &mut names.values] {
-                table.entry(import.binding.into()).or_insert((None, false));
+                table.entry(import.binding.into()).or_insert((None, import.nominal));
             }
         }
         for (scope, name) in &self.undecided {
-            let names = &mut names[*scope];
+            let (names, own) = (&mut names[*scope], Visibility::Restricted(self.normal(*scope)));
             if name.is_empty() {
-                names.open.push(("".into(), false));
+                names.open.push(("".into(), own));
                 continue;
             }
             for table in [&mut names.types, &mut names.values] {
-                table.insert((*name).into(), (None, false));
+                table.insert((*name).into(), (None, own));
+            }
+        }
+        let rules = |d: &usize| matches!(self.defs[*d].kind, DefKind::Macro(kind) if kind.legacy);
+        for d in (1..self.defs.len()).filter(rules) {
+            let (name, mut scope) = (header(&direct(self.defs[d].node)).1, self.defs[d].at);
+            names[scope].rules.push((name.into(), Named::Local(key(d).0, key(d).1)));
+            // `#[macro_use]` gives the macros of a module to the scope around it.
+            while let Some(up) = self.scopes[scope].parent.filter(|_| self.scopes[scope].macro_use) {
+                names[up].rules.push((name.into(), Named::Local(key(d).0, key(d).1)));
+                scope = up;
             }
         }
         let resolving = (1..self.defs.len()).map(|d| (key(d), self.defs[d].at)).collect();

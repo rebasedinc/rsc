@@ -2025,8 +2025,10 @@ impl<'a> Body<'_, 'a> {
         let name = self.name(id);
         let (Res::Def(d), 1) = self.w.resolve(self.at, &[name], true) else {
             // A glob import can give a constant or a variant that is not known. Its case tells it from a variable.
-            let (file, start) = self.w.src.definition(self.at);
-            let named = self.w.src.krate.named(file, start, &[name], true);
+            let (src, value) = (self.w.src, true);
+            let named = src
+                .names(self.at)
+                .and_then(|scope| src.krate.named_in(scope, &[name], value));
             return named != Some(Named::Free) && name.starts_with(char::is_uppercase);
         };
         let def = *self.w.cx.s.def(d);

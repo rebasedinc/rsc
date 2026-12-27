@@ -621,9 +621,24 @@ fn attributed(node: SyntaxNode<'_>) -> bool {
     node.child_nodes().any(|c| c.kind() == N::Attribute)
 }
 
-/// The inactive parts of a node. Attributes at its start decide the whole node. Each other one decides the argument, the
-/// field value or the match arm that it precedes.
-fn inactive(node: SyntaxNode<'_>, cfg: Cfg<'_>) -> Vec<Condition> {
+/// The attributes before byte `at` of `tree` that keep the code there out of the crate.
+pub fn hiding(tree: &SyntaxTree<'_>, at: usize, cfg: Cfg<'_>) -> Vec<std::ops::Range<usize>> {
+    let around = tree
+        .root()
+        .descendants()
+        .filter(|n| n.range().contains(&at) && attributed(*n));
+    let parts = around.flat_map(parts).filter(|(part, _)| part.contains(&at));
+    let hides = |x: &SyntaxNode<'_>| x.range().end <= at && Attrs::of([*x], cfg, false).active != Some(true);
+    parts
+        .flat_map(|(_, attributes)| attributes)
+        .filter(hides)
+        .map(|x| x.range())
+        .collect()
+}
+
+/// The parts of a node with their attributes. Attributes at its start decide the whole node. Each other one decides the
+/// argument, the field value or the match arm that it precedes.
+fn parts(node: SyntaxNode<'_>) -> Vec<(std::ops::Range<usize>, Vec<SyntaxNode<'_>>)> {
     let mut parts = vec![(node.range(), Vec::new())];
     let mut children = node.children().peekable();
     let mut leading = true;
@@ -643,7 +658,12 @@ fn inactive(node: SyntaxNode<'_>, cfg: Cfg<'_>) -> Vec<Condition> {
             _ => leading = false,
         }
     }
-    let decided = parts
+    parts
+}
+
+/// The inactive parts of a node.
+fn inactive(node: SyntaxNode<'_>, cfg: Cfg<'_>) -> Vec<Condition> {
+    let decided = parts(node)
         .into_iter()
         .map(|(part, attributes)| (part, Attrs::of(attributes, cfg, false).active));
     decided.filter(|(_, active)| *active != Some(true)).collect()
@@ -1566,48 +1586,46 @@ impl<'t> Collector<'t, '_> {
                 {
                     self.bodies.entry(name).or_default().push(tokens);
                 }
-                if export || self.expanding {
-                    let rules = Macro {
-                        legacy,
-                        features: Features {
-                            decl_macro: self.model.features.contains("decl_macro"),
-                            macro_metavar_expr: self.model.features.contains("macro_metavar_expr"),
-                            macro_metavar_expr_concat: self.model.features.contains("macro_metavar_expr_concat"),
-                        },
-                        transparency: attrs.transparency.unwrap_or(if legacy {
-                            Transparency::SemiOpaque
+                let rules = Macro {
+                    legacy,
+                    features: Features {
+                        decl_macro: self.model.features.contains("decl_macro"),
+                        macro_metavar_expr: self.model.features.contains("macro_metavar_expr"),
+                        macro_metavar_expr_concat: self.model.features.contains("macro_metavar_expr_concat"),
+                    },
+                    transparency: attrs.transparency.unwrap_or(if legacy {
+                        Transparency::SemiOpaque
+                    } else {
+                        Transparency::Opaque
+                    }),
+                    edition_panic: attrs.edition_panic,
+                };
+                let d = self.add(
+                    Def {
+                        kind: DefKind::Macro(rules),
+                        scope: if export { 0 } else { scope },
+                        nominal: if export {
+                            Visibility::Public
+                        } else if !legacy {
+                            nominal
                         } else {
-                            Transparency::Opaque
-                        }),
-                        edition_panic: attrs.edition_panic,
-                    };
-                    let d = self.add(
-                        Def {
-                            kind: DefKind::Macro(rules),
-                            scope: if export { 0 } else { scope },
-                            nominal: if export {
-                                Visibility::Public
-                            } else if !legacy {
-                                nominal
-                            } else {
-                                Visibility::Restricted(0)
-                            },
-                            ..def
+                            Visibility::Restricted(0)
                         },
-                        (export || !legacy).then_some((name, Ns::Macro)),
-                    );
-                    if let Some(registration) = attrs.builtin {
-                        let operation = match registration {
-                            Registration::ByName => name,
-                            Registration::Named(op) => op,
-                        };
-                        self.model.builtins.insert(d, operation);
-                    }
-                    if self.expanding && legacy {
-                        let previous = self.textual.replace(self.model.textual.len());
-                        let rules = Some((name, d, self.name_mark(file, node, name)));
-                        self.model.textual.push(Textual { rules, previous });
-                    }
+                        ..def
+                    },
+                    (export || !legacy).then_some((name, Ns::Macro)),
+                );
+                if let Some(registration) = attrs.builtin {
+                    let operation = match registration {
+                        Registration::ByName => name,
+                        Registration::Named(op) => op,
+                    };
+                    self.model.builtins.insert(d, operation);
+                }
+                if legacy {
+                    let previous = self.textual.replace(self.model.textual.len());
+                    let rules = Some((name, d, self.name_mark(file, node, name)));
+                    self.model.textual.push(Textual { rules, previous });
                 }
                 return;
             }
@@ -1655,9 +1673,9 @@ impl<'t> Collector<'t, '_> {
         }
         if self.expanding {
             self.owners.truncate(self.owners.len() - 2);
-            if attrs.macro_use.is_none() {
-                self.textual = mark;
-            }
+        }
+        if attrs.macro_use.is_none() {
+            self.textual = mark;
         }
     }
 
@@ -1900,74 +1918,6 @@ impl<'t> Collector<'t, '_> {
             });
         }
     }
-}
-
-/// A name that an item or a `use` item of one file binds in a scope, as the file writes it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Written<'t> {
-    /// The name in the scope. A glob import has `*`.
-    pub name: &'t str,
-    /// The keyword of the item, such as `fn` or `use`.
-    pub keyword: &'t str,
-    /// The path that an import names, with its last name. A glob import has the path of its module. An item has none.
-    pub path: Vec<&'t str>,
-    /// The path of an import starts with `::`.
-    pub global: bool,
-    /// A block binds the name, and not the module.
-    pub block: bool,
-}
-
-/// Each name that the items and the `use` items bind where byte `at` of the file `root` stands: those of each block
-/// around `at`, the innermost block first, then those of the module that holds it. No `cfg` attribute removes a name,
-/// and no macro adds one. An `extern crate` item and an import with `as _` give no name.
-#[must_use]
-pub fn written(root: SyntaxNode<'_>, at: usize) -> Vec<Written<'_>> {
-    let mut scopes = vec![root];
-    for node in root
-        .descendants()
-        .filter(|n| n.range().start < at && at < n.range().end)
-    {
-        match node.kind() {
-            // The names around a module do not reach its body.
-            N::Item if header(&direct(node)).0 == "mod" => scopes = vec![node],
-            N::Block => scopes.push(node),
-            _ => {}
-        }
-    }
-    let mut found = Vec::new();
-    for scope in scopes.iter().rev() {
-        let block = scope.kind() == N::Block;
-        for item in scope.child_nodes().filter(|c| c.kind() == N::Item) {
-            let (keyword, name) = header(&direct(item));
-            match keyword {
-                "use" => found.extend(leaves(item).into_iter().filter(|leaf| !leaf.anonymous).map(|leaf| {
-                    let mut path = leaf.path;
-                    path.extend(leaf.name.map(|(name, _)| name));
-                    Written {
-                        name: leaf.name.map_or("*", |_| leaf.binding),
-                        keyword,
-                        path,
-                        global: leaf.global,
-                        block,
-                    }
-                })),
-                "fn" | "struct" | "enum" | "union" | "trait" | "type" | "const" | "static" | "mod" | "macro_rules"
-                | "macro"
-                    if name != "_" =>
-                {
-                    found.push(Written {
-                        name,
-                        keyword,
-                        path: Vec::new(),
-                        global: false,
-                        block,
-                    });
-                }
-                _ => {}
-            }
-        }
-    }
-    found
 }
 
 /// One import of a `use` item, as its tree writes it.

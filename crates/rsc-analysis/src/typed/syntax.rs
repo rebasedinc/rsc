@@ -10,7 +10,7 @@ pub(super) fn text(node: SyntaxNode<'_>) -> &str {
 }
 
 /// The direct tokens of a node without white space and comments.
-pub(super) fn words(node: SyntaxNode<'_>) -> impl Iterator<Item = (Token, &str)> {
+pub(crate) fn words(node: SyntaxNode<'_>) -> impl Iterator<Item = (Token, &str)> {
     node.children().filter_map(move |c| match c {
         Element::Token(Token::Whitespace | Token::LineComment(_) | Token::BlockComment(_), _) | Element::Node(_) => {
             None
