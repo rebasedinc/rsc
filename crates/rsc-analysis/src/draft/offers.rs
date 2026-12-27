@@ -83,7 +83,8 @@ pub(super) struct Holders {
     /// The inherent impls by the key of the self type.
     inherent: Map<u32, Vec<D>>,
     traits: Vec<D>,
-    /// Each public item of another crate, with the module and the name there that give the shortest path.
+    /// Each name of a public item of another crate, with the module that gives it the shortest path. The shortest path of
+    /// an item comes first.
     paths: Vec<(D, D, S)>,
 }
 
@@ -119,24 +120,28 @@ impl World<'_> {
             crates.retain(|name| *name != "core");
         }
         let roots = crates.iter().map(|name| s.path(name, false)).filter(|d| *d != NO);
-        let (mut queues, mut seen) = ([roots.collect::<Vec<D>>(), Vec::new()], vec![false; s.count() as usize]);
+        let roots: Vec<D> = roots.collect();
+        let (mut queues, mut last_name) = ([roots.clone(), Vec::new()], vec![NO; s.count() as usize]);
         for last in 0..queues.len() {
             let mut next = 0;
             while let Some(&module) = queues[last].get(next) {
                 next += 1;
                 for [name, d] in s.items(module).as_chunks().0 {
-                    if s.flag(*d, HIDDEN | UNSTABLE) || std::mem::replace(&mut seen[*d as usize], true) {
+                    // The code can name each of these crates, so it needs no path through another one.
+                    let root = s.def(*d).parent == NO && roots.contains(d);
+                    if root || s.flag(*d, HIDDEN | UNSTABLE) || last_name[*d as usize] == *name {
                         continue;
                     }
+                    let new = std::mem::replace(&mut last_name[*d as usize], *name) == NO;
                     let prelude = last > 0 || s.names.text(*name) == "prelude";
                     out.paths.push((*d, module, *name));
-                    if s.kind(*d) == Kind::Mod {
+                    if new && s.kind(*d) == Kind::Mod {
                         queues[usize::from(prelude)].push(*d);
                     }
                 }
             }
         }
-        out.paths.sort_unstable();
+        out.paths.sort_by_key(|path| path.0);
         out
     }
 

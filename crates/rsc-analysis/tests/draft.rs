@@ -38,15 +38,17 @@ const ITEMS: &str = "
     macro_rules! own { ($($t:tt)*) => {} }
 ";
 
-/// A crate that the cases can name.
+/// The crate `other`, which the cases can name.
 const OTHER: &str = "
-    pub mod deep { pub struct Buried; }
-    pub use deep::Buried;
+    pub mod deep { pub struct Buried; pub struct Cave; }
+    pub use deep::{Buried, Cave as Grotto};
     pub mod prelude { pub use crate::Buried; pub struct Early; }
     #[doc(hidden)] pub struct Internal;
     struct Private;
     #[macro_export] macro_rules! other_call { () => {} }
 ";
+/// The crate `again`, which the cases can name too.
+const AGAIN: &str = "pub use other;";
 
 fn cfg(key: &str, value: Option<&str>) -> Option<bool> {
     Some(key == "target_pointer_width" && value == Some("64"))
@@ -85,12 +87,15 @@ fn read<T>(name: &str, text: &[u8], crates: &[&str], ask: impl FnOnce(&Source<'_
 /// Ask about a marked draft of a file. The definitions come from its saved text.
 fn ask<T>(saved: &str, marked: &str, question: impl FnOnce(&mut Drafts<'_>, &Draft) -> T) -> T {
     let mut store = Store::standard();
-    let other = |source: &Source<'_>| typed::record("other", source, store.clone()).expect("a record");
-    let record = read("other", OTHER.as_bytes(), &[], other);
-    let root = store.load("other", &mut |_| Some(record.clone())).expect("a crate");
-    store.know("crate other", root);
+    for (name, text, crates) in [("other", OTHER, &[][..]), ("again", AGAIN, &["other"])] {
+        let record = |source: &Source<'_>| typed::record(name, source, store.clone()).expect("a record");
+        let record = read(name, text.as_bytes(), crates, record);
+        let load = &mut |of: &str| (of == name).then(|| record.clone());
+        let root = store.load(name, load).expect("a crate");
+        store.know(&format!("crate {name}"), root);
+    }
     let saved = outline(saved.as_bytes(), &code(&parse(saved.as_bytes(), EDITION)));
-    read("case", &saved, &["other"], |source| {
+    read("case", &saved, &["again", "other"], |source| {
         question(&mut Drafts::new(source, store, &cfg), &draft(marked))
     })
 }
@@ -233,7 +238,7 @@ fn names() {
         ("use crate::{E::«», m};", Some("One Two")),
         ("use std::{mem, collections::{HashMap, «BTreeS»}};", Some("BTreeSet")),
         ("use ::std::collections::«BTreeS»;", Some("BTreeSet")),
-        ("let a = ::«»;", Some("core other std")),
+        ("let a = ::«»;", Some("again core other std")),
         // The fields that a struct expression or a pattern does not have yet.
         ("S { ok: true, «» };", Some("a")),
         ("S { «» };", Some("a ok")),
@@ -413,10 +418,19 @@ fn paths() {
             "fn f() { «Duratio»; }",
             "Duration Struct core::time::Duration (std::time::Duration)",
         ),
-        // An item of another crate that its documentation hides has none.
+        // The crate `again` has a longer path to each item of `other`. An item that the documentation hides has no path.
         (
             "fn f() { «Buried»; }",
             "Buried Struct other::deep::Buried (other::Buried)",
+        ),
+        // Each name of an item has its own path.
+        (
+            "fn f() { «Grotto»; }",
+            "Grotto Struct other::deep::Cave (other::Grotto)",
+        ),
+        (
+            "fn f() { «Cave»; }",
+            "Cave Struct other::deep::Cave (other::deep::Cave)",
         ),
         (
             "fn f() { «Early»; }",
