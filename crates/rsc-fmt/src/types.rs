@@ -18,7 +18,7 @@ impl<'a> Engine<'a> {
         let n = self.ast.get(id);
         if n.kids.len == 1 && n.a == NONE && n.flags & GLOBAL == 0 {
             let seg = self.ast.get(self.ast.kid(id, 0));
-            if seg.flags & (ANGLE | PAREN) == 0 {
+            if seg.flags & (ANGLE | PAREN) == 0 && !self.adopted.contains_key(&id) {
                 let name = Text::source(seg.a, seg.b);
                 if self.flat_mode {
                     self.slack = self.slack.max(self.buf.extra_bytes(name));
@@ -39,8 +39,8 @@ impl<'a> Engine<'a> {
             let t = self.one_row(|e, at| rule(e, id, at))?;
             return self.clip(t, shape);
         }
-        if self.ast.has_outer_attr(id) {
-            // The expression with its attributes has the same key in the tables.
+        if self.ast.has_outer_attr(id) || self.outside.last().is_some_and(|(node, _)| *node == id) {
+            // The expression with its attributes or its comment has the same key in the tables.
             return self.run(id, shape, rule);
         }
         self.layout(id, shape, rule)

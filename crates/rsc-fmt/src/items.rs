@@ -1468,8 +1468,9 @@ impl<'a> Engine<'a> {
         }
         let lhs = self.buf.cat(&[P::T(t), P::S(" =")]);
         let at = Shape::legacy(self.budget(indent.block + 1), block);
-        let t = self.assign_commented(lhs, it.value, at, it.open + 1)?;
-        Some(self.buf.cat(&[P::T(t), P::S(";")]))
+        let t = self.assign_commented(lhs, it.value, at, it.open + 1, false)?;
+        let (lo, hi) = (self.ast.get(it.value).hi, self.ast.get(id).hi);
+        Some(self.semicolon(t, lo, hi - 1, at))
     }
 
     /// An item in `extern { .. }`, with its attributes.

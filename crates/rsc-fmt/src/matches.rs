@@ -26,19 +26,30 @@ impl<'a> Engine<'a> {
         let extendable = last_line_extendable(self.buf.get(cond));
         let own_row = self.cfg.options.control_brace_style == ControlBrace::AlwaysNextLine
             || !extendable && (self.buf.is_multi(cond) || cond.len() + 2 > at.width);
-        let sep = if own_row { P::N(shape.indent) } else { P::S(" ") };
+        let comment = self.around_comment(ast.get(subject).hi, n.a, shape);
+        let comment = self.buf.bytes(&comment);
+        let sep = match own_row {
+            _ if !comment.is_empty() => P::T(comment),
+            true => P::N(shape.indent),
+            false => P::S(" "),
+        };
         let head = if n.flags & POSTFIX != 0 {
             [P::T(cond), P::S(".match")]
         } else {
             [P::S("match "), P::T(cond)]
         };
         if arms.is_empty() {
-            let inside = self.ast.text(n.a + 1, n.hi - 1);
-            if inside.trim_ascii().is_empty() {
-                let head = self.buf.cat(&head);
-                return Some(self.buf.cat(&[P::T(head), P::S(" {}")]));
+            if ast.has_inner_attr(id) {
+                return Some(self.source(id));
             }
-            return Some(self.source(id));
+            let sep = if comment.is_empty() { P::S(" ") } else { sep };
+            let head = self.buf.cat(&head);
+            let head = self.buf.cat(&[P::T(head), sep, P::S("{")]);
+            return Some(if ast.has_comment(n.a, n.hi) {
+                self.only_comments(head, (n.a + 1, n.hi - 1), " ", "}", shape)
+            } else {
+                self.buf.cat(&[P::T(head), P::S("}")])
+            });
         }
         let inside = if self.cfg.options.match_arm_indent {
             shape.block_indent(self.cfg.tab)

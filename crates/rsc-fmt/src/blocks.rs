@@ -1,11 +1,10 @@
 //! Blocks: their statements, the gaps between them, and the comments in the gaps.
 
 use crate::comments::{block_end, rows, string_rows, trim_rows};
-use crate::expr::{Assign, Rhs};
 use crate::lists::ends_in_line_comment;
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, pos};
-use crate::wide::Wide;
+use crate::wide::{Wide, blanks};
 use crate::{Cfg, Engine, Options, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::ast::{ASYNC, CONST, GEN, Id, K, NONE, SEMI, TRY};
@@ -569,22 +568,44 @@ impl<'a> Engine<'a> {
     }
 
     /// The layout `t` of a statement whose value ends at `end`, or the source when the layout has no place for a
-    /// comment. A comment in front of the semicolon gets a place only when the source has a row past the limit.
+    /// comment.
     fn stmt_kept(&mut self, id: Id, mut t: Text, end: u32, shape: Shape) -> R {
         let (lo, hi) = (self.stmt_lo(id), self.ast.get(id).hi);
         if self.ast.has_comment(end, hi) {
-            if self.relaxed {
-                let (front, own_row) = self.note(t.cut(1), end, hi - 1, shape);
-                let sep = if own_row { P::N(shape.indent) } else { P::S("") };
-                t = self.buf.cat(&[P::T(front), sep, P::S(";")]);
-            } else if self.has_wide_row(lo, hi, shape.start()) {
-                return None;
-            }
+            t = self.semicolon(t.cut(1), end, hi - 1, shape);
         }
-        Some(
-            self.kept(lo, hi, t)
-                .unwrap_or_else(|| self.unchanged(lo, hi, shape.start())),
-        )
+        let t = self.kept(lo, hi, t);
+        let adopts = self.adopted.values().any(|space| lo <= space.0 && space.1 <= hi);
+        if t.is_some() && !adopts {
+            return t;
+        }
+        let source = self.unchanged(lo, hi, shape.start());
+        // rustfmt keeps the source of a statement with such a comment, so a wider row has no reason.
+        let first = self.cfg.max.saturating_sub(shape.used_width());
+        let widest = |t| self.wide_rows(t, first, self.cfg.max).1;
+        Some(t.filter(|t| widest(*t) <= widest(source)).unwrap_or(source))
+    }
+
+    /// Put the semicolon at `hi` behind a value that ends at `lo`. A line comment on the row of the value goes behind the
+    /// semicolon. A comment on its own row stays in front of it, below the last row of the value.
+    pub(crate) fn semicolon(&mut self, t: Text, lo: u32, hi: u32, shape: Shape) -> Text {
+        if !self.ast.has_comment(lo, hi) {
+            return self.buf.cat(&[P::T(t), P::S(";")]);
+        }
+        let indent = if self.buf.is_multi(t) {
+            let last = last_line(self.buf.get(t));
+            Indent::of(blanks(last, self.cfg.tab), self.cfg.hard)
+        } else {
+            shape.indent
+        };
+        let (front, ends_row) = self.note(t, lo, hi, Shape { indent, ..shape });
+        let comment = front.skip(t.len());
+        let next = first_line(self.ast.text(hi + 1, pos(self.ast.src.len())));
+        if ends_row && !self.buf.is_multi(comment) && !next.contains(&b'/') {
+            return self.buf.cat(&[P::T(t), P::S(";"), P::T(comment)]);
+        }
+        let sep = if ends_row { P::N(indent) } else { P::S("") };
+        self.buf.cat(&[P::T(front), sep, P::S(";")])
     }
 
     /// Put the comments of `lo..hi` behind a text. Must the next token start a row?
@@ -658,8 +679,8 @@ impl<'a> Engine<'a> {
         }
         t = self.buf.cat(&[P::T(t), P::S(" =")]);
         let nested = shape.sub_width(1)?;
-        let rhs = self.assign_rhs(t, Rhs::Expr(init), nested, Assign::Default)?;
-        t = self.buf.cat(&[P::T(t), P::T(rhs)]);
+        let lo = self.after_byte(self.ast.get(if ty == NONE { pat } else { ty }).hi, b'=');
+        t = self.assign_commented(t, init, nested, lo, true)?;
         if other == NONE {
             return Some(self.buf.cat(&[P::T(t), P::S(";")]));
         }

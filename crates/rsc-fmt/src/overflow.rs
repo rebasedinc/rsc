@@ -133,6 +133,11 @@ impl<'a> Engine<'a> {
             return Some(self.buf.since(start));
         }
 
+        if count == 0 && comments {
+            let front = self.buf.cat(&[P::T(d.ident), P::S(d.open)]);
+            return Some(self.only_comments(front, (d.lo, d.hi - 1), "", d.close, shape));
+        }
+
         let used = self.extra_offset(d.ident, shape);
         let one_line_width = shape.width.saturating_sub(used + 2);
         let ident_last = self.buf.last_width(d.ident);
@@ -204,6 +209,28 @@ impl<'a> Engine<'a> {
             P::N(indent),
             P::S(d.close),
         ]))
+    }
+
+    /// The comments of `lo..hi` between delimiters without another part. A block comment can stay on the row.
+    pub(crate) fn only_comments(
+        &mut self,
+        front: Text,
+        (lo, hi): (u32, u32),
+        pad: &'static str,
+        close: &'static str,
+        shape: Shape,
+    ) -> Text {
+        let indent = shape.indent.block_only();
+        let nested = indent.deeper(self.cfg.tab);
+        let comment = self.missing_comment(lo, hi, Shape::indented(self.cfg.max, nested));
+        let own_row = first_line(self.ast.text(lo, hi)).trim_ascii().is_empty() || ends_in_line_comment(&comment);
+        let comment = self.buf.bytes(&comment);
+        let (open, end) = if own_row {
+            (P::N(nested), P::N(indent))
+        } else {
+            (P::S(pad), P::S(pad))
+        };
+        self.buf.cat(&[P::T(front), open, P::T(comment), end, P::S(close)])
     }
 
     fn overflow_last(

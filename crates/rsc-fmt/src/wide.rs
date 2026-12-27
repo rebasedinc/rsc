@@ -217,7 +217,7 @@ impl<'a> Engine<'a> {
 
     /// The rows past their limits: the start, the bytes and the limit of each. With them comes the largest number of
     /// columns past a limit.
-    fn wide_rows(&self, t: Text, first: usize, last: usize) -> (Vec<(usize, usize, usize)>, usize) {
+    pub(crate) fn wide_rows(&self, t: Text, first: usize, last: usize) -> (Vec<(usize, usize, usize)>, usize) {
         let s = self.buf.get(t);
         let rows: Vec<_> = code_rows(s, self.ast.quoted_marks).collect();
         let (mut wide, mut most) = (Vec::new(), 0);
@@ -408,12 +408,6 @@ impl<'a> Engine<'a> {
             at += row.len() + 1;
         }
         self.buf.bytes(&if has_loose_end(&out) { trim_rows(&out) } else { out })
-    }
-
-    /// Has the source of a statement that keeps it a row past the limit?
-    pub(crate) fn has_wide_row(&mut self, lo: u32, hi: u32, indent: Indent) -> bool {
-        let t = self.unchanged(lo, hi, indent);
-        self.past_limit(t, indent.width(), true) > 0
     }
 
     /// The layout of a statement without one, unless the source `lo..hi` has fewer columns past the limit. The rule

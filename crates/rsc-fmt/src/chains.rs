@@ -157,10 +157,10 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Put the comments between the parts into the list.
-    fn link_comments(&mut self, parent: &Link, links: Vec<Link>) -> Vec<Link> {
-        let end = links.last().map_or(parent.hi, |l| l.lo);
-        if !self.ast.has_comment(parent.hi, end) {
+    /// Put the comments between the parts into the list. A line comment in front of the last `?` goes above its part.
+    fn link_comments(&mut self, parent: &Link, links: Vec<Link>, hi: u32) -> Vec<Link> {
+        let (end, last) = links.last().map_or((parent.hi, hi), |l| (l.lo, l.hi));
+        if !self.ast.has_comment(parent.hi, end) && !self.ast.has_comment(last, hi) {
             return links;
         }
         let comment = |t: Text, same: bool, lo: u32, hi: u32| Link {
@@ -199,6 +199,12 @@ impl<'a> Engine<'a> {
             }
             prev = l.hi;
             out.push(l);
+        }
+        let t = without_tries(self.ast.text(last, hi));
+        let t = t.trim_ascii();
+        if t.starts_with(b"//") {
+            let t = self.buf.bytes(t);
+            out.insert(out.len() - 1, comment(t, false, last, hi));
         }
         out
     }
@@ -300,8 +306,12 @@ impl<'a> Engine<'a> {
             self.slack = self.slack.max((self.cfg.tab + last_tries).saturating_sub(total));
             return Some(t);
         }
-        let links = self.link_comments(&parent, links);
+        let links = self.link_comments(&parent, links, self.ast.get(id).hi);
         let child_count = links.len();
+        // rustfmt keeps the source of a chain with a call that has only comments between its parentheses.
+        let only_comments = links.iter().any(|l| {
+            matches!(l.part, Part::Method(id) if self.ast.get(id).kids.len == 2) && self.ast.has_comment(l.lo, l.hi)
+        });
         let mut links = &links[..];
         let max = self.cfg.max;
 
@@ -352,7 +362,7 @@ impl<'a> Engine<'a> {
             } else {
                 texts.iter().map(|t| self.buf.width(*t)).sum()
             };
-        let budget = if child_count == 1 {
+        let budget = if child_count == 1 || only_comments {
             shape.width
         } else {
             shape.width.min(self.cfg.row(Row::Chain))

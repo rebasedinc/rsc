@@ -83,6 +83,80 @@ fn is_separator(code: u32) -> bool {
 '''
 
 [[issue]]
+number = 4483
+defect = "A comment between `const` and the brace stops the layout of a constant block"
+source = '''
+fn slots() -> usize {
+    const // One page holds them.
+    { PAGE_SIZE/ENTRY_SIZE }
+}
+'''
+expected = '''
+fn slots() -> usize {
+    // One page holds them.
+    const { PAGE_SIZE / ENTRY_SIZE }
+}
+'''
+
+[[issue]]
+number = 4667
+defect = "A comment behind the `=` of a discriminant or of a type alias is lost"
+source = '''
+enum Status {
+    Idle = /* the default */ 0,
+    Busy=1,
+}
+type Meters=/* never negative */f64;
+'''
+expected = '''
+enum Status {
+    Idle = /* the default */ 0,
+    Busy = 1,
+}
+type Meters = /* never negative */ f64;
+'''
+
+[[issue]]
+number = 4855
+defect = "A comment in front of the value of a closure without braces stops the layout of the statement"
+source = '''
+fn total(prices: &[u32]) -> u32 {
+    prices.iter().map(|price|
+        // A price is in euros.
+        price*100).sum()
+}
+'''
+expected = '''
+fn total(prices: &[u32]) -> u32 {
+    prices
+        .iter()
+        .map(|price| {
+            // A price is in euros.
+            price * 100
+        })
+        .sum()
+}
+'''
+
+[[issue]]
+number = 5563
+defect = "A comment behind the `.` of a chain stops the layout of the statement"
+source = '''
+fn area(square: &Square) -> f64 {
+    let side=square. // in meters
+      side.max( 0.0 );
+    side*side
+}
+'''
+expected = '''
+fn area(square: &Square) -> f64 {
+    let side = // in meters
+        square.side.max(0.0);
+    side * side
+}
+'''
+
+[[issue]]
 number = 6040
 defect = "A comment behind the `..` of a pattern stops the layout of the whole match"
 source = '''
@@ -145,5 +219,62 @@ fn is_blank(byte: u8) -> bool {
         b'\n' | b'\r' => true,
         _ => false,
     }
+}
+'''
+
+[[issue]]
+number = 6551
+defect = "A comment between the `:` and the type of a field is lost"
+source = '''
+struct Job {
+    deadline: /* in seconds */ u64,
+    retries:
+    // Zero turns them off.
+        Option<u32>,
+}
+'''
+expected = '''
+struct Job {
+    deadline: /* in seconds */ u64,
+    retries: // Zero turns them off.
+        Option<u32>,
+}
+'''
+
+[[issue]]
+number = 6663
+defect = "A block comment behind the subject of a `match` stops the layout with an error"
+source = '''
+fn sign(value: i32) -> i32 {
+    match value.cmp(&0) /* a total order */ {
+        Ordering::Less=>-1,
+        _=>value.min(1),
+    }
+}
+'''
+expected = '''
+fn sign(value: i32) -> i32 {
+    match value.cmp(&0)
+    /* a total order */
+    {
+        Ordering::Less => -1,
+        _ => value.min(1),
+    }
+}
+'''
+
+[[issue]]
+number = 6815
+defect = "A comment behind the bound of an associated type is lost"
+source = '''
+trait Store {
+    type Key: Ord // The tree sorts them.
+    ;
+}
+'''
+expected = '''
+trait Store {
+    type Key: // The tree sorts them.
+        Ord;
 }
 '''

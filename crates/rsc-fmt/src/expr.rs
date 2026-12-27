@@ -3,7 +3,7 @@
 use crate::blocks::row;
 use crate::comments::code_rows;
 use crate::items::{column, mark_groups};
-use crate::lists::{Format, Item, Tactic, Trailing, Wish};
+use crate::lists::{Format, Item, Tactic, Trailing, Wish, ends_in_line_comment};
 use crate::overflow::{Delimited, What};
 use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, last_line_extendable, pos};
@@ -122,7 +122,7 @@ impl<'a> Engine<'a> {
                 self.slack = slack.max(self.slack + if valued { semi } else { 0 });
                 t
             }
-            K::If | K::Block => self.expr_full(id, shape, true),
+            K::If | K::Block => self.with_adopted(id, shape, |e, id, shape| e.expr_full(id, shape, true)),
             _ => self.expr(id, shape),
         }
     }
@@ -197,8 +197,7 @@ impl<'a> Engine<'a> {
                 let op_len = (n.b - n.a) as usize;
                 let lhs = self.expr(self.ast.kid(id, 0), shape.sub_width(op_len + 1)?)?;
                 let lhs = self.buf.cat(&[P::T(lhs), P::S(" "), op]);
-                let rhs = self.assign_rhs(lhs, Rhs::Expr(self.ast.kid(id, 1)), shape, Assign::Default)?;
-                Some(self.buf.cat(&[P::T(lhs), P::T(rhs)]))
+                self.assign_commented(lhs, self.ast.kid(id, 1), shape, n.b, true)
             }
             K::Cast => self.pair(id, "", " as ", "", true, shape),
             K::Repeat => self.pair(id, "[", "; ", "]", false, shape),
@@ -208,7 +207,7 @@ impl<'a> Engine<'a> {
                 let p = self.pat(pat, shape.offset_left(4)?)?;
                 let lhs = self.buf.cat(&[P::S("let "), P::T(p), P::S(" =")]);
                 let lo = self.after_byte(self.ast.get(pat).hi, b'=');
-                self.assign_commented(lhs, x, shape, lo)
+                self.assign_commented(lhs, x, shape, lo, false)
             }
             K::Field | K::TupleField | K::Await | K::Try | K::MethodCall => self.chain(id, shape),
             K::Paren => self.paren(id, shape),
@@ -780,7 +779,10 @@ impl<'a> Engine<'a> {
         let x = self.ast.kid(id, 0);
         let name = Text::source(n.a, n.b);
         let mut t = name;
-        if self.has_value(id) {
+        if self.has_value(id) && self.ast.has_comment(n.b, self.ast.lo(x)) {
+            let lhs = self.buf.cat(&[P::T(name), P::S(":")]);
+            t = self.assign_commented(lhs, x, shape, self.after_byte(n.b, b':'), true)?;
+        } else if self.has_value(id) {
             let gap = column.saturating_sub(self.buf.width(name));
             t = match self.expr(x, shape.offset_left(name.len() + self.cfg.colon.len() + gap)?) {
                 Some(x) => self.buf.cat(&[P::T(name), P::S(self.colon(x)), P::Gap(gap), P::T(x)]),
@@ -895,16 +897,26 @@ impl<'a> Engine<'a> {
         [b"(", b"{", b"["].iter().any(|c| o.ends_with(*c) && !n.ends_with(*c))
     }
 
-    /// `rewrite_assign_rhs_with_comments` for an expression. `lo` is the end of the operator.
-    pub(crate) fn assign_commented(&mut self, lhs: Text, x: Id, shape: Shape, lo: u32) -> R {
+    /// `rewrite_assign_rhs_with_comments` for an expression. `lo` is the end of the operator. rustfmt measures a value on
+    /// its own row from the row of the operator. It keeps the source of a `lost` comment, so that value has its real room.
+    pub(crate) fn assign_commented(&mut self, lhs: Text, x: Id, shape: Shape, lo: u32, lost: bool) -> R {
         let hi = self.ast.lo(x);
         if lo < hi && self.ast.has_comment(lo, hi) {
             if self.flat_mode {
                 return None;
             }
             let shape = shape.block_left(self.cfg.tab)?;
-            let t = self.assign_rhs(lhs, Rhs::Expr(x), shape, Assign::Default)?;
-            let t = t.skip(self.buf.get(t).len() - self.buf.get(t).trim_ascii_start().len());
+            let beside = if lost && self.ast.text(lo, hi).contains(&b'\n') {
+                None
+            } else {
+                let t = self.assign_rhs(lhs, Rhs::Expr(x), shape, Assign::Default)?;
+                Some(t).filter(|t| !self.buf.get(*t).starts_with(b"\n"))
+            };
+            // Rustfmt writes the other rows of a value on its own row one level too deep.
+            let t = match beside {
+                Some(t) => t.skip(1),
+                None => self.expr(x, shape)?,
+            };
             return self.combine(lhs, t, lo, hi, shape, true);
         }
         let t = self.assign_rhs(lhs, Rhs::Expr(x), shape, Assign::Default)?;
@@ -1002,7 +1014,7 @@ impl<'a> Engine<'a> {
             } else {
                 self.after_byte(end, b'=')
             };
-            return self.assign_commented(lhs, f.cond, at, lo);
+            return self.assign_commented(lhs, f.cond, at, lo, false);
         }
         let same = self.least(|e| e.expr(f.cond, at));
         if f.keyword == "if" || self.flat_mode || matches!(same, Some((0, _))) {
@@ -1019,7 +1031,8 @@ impl<'a> Engine<'a> {
         if f.other == NONE || self.kind(f.other) != K::Block || self.buf.is_multi(cond) {
             return None;
         }
-        if self.ast.get(f.other).flags != 0 {
+        let other = self.ast.get(f.other);
+        if other.flags != 0 || self.ast.has_comment(f.lo, other.lo) {
             return None;
         }
         let then = self.simple_block(f.block)?;
@@ -1130,7 +1143,7 @@ impl<'a> Engine<'a> {
     }
 
     /// `extract_comment`: a comment on its own rows, or empty.
-    fn around_comment(&self, lo: u32, hi: u32, shape: Shape) -> Vec<u8> {
+    pub(crate) fn around_comment(&self, lo: u32, hi: u32, shape: Shape) -> Vec<u8> {
         let text = self.missing_comment(lo, hi, shape);
         if text.is_empty() {
             return text;
@@ -1243,12 +1256,27 @@ impl<'a> Engine<'a> {
             let prefix = self.buf.cat(&[P::S("try ")]);
             return self.keyword_block(id, prefix, 9, shape);
         }
-        let prefix = if flags & UNSAFE != 0 { "unsafe " } else { "" };
-        self.block_any(id, shape, prefix, !statement || flags & UNSAFE != 0)
+        if flags & UNSAFE == 0 {
+            return self.block_any(id, shape, "", !statement);
+        }
+        if self.ast.has_comment(n.lo, n.a) {
+            let prefix = self.buf.cat(&[P::S("unsafe ")]);
+            return self.keyword_block(id, prefix, 9, shape);
+        }
+        self.block_any(id, shape, "unsafe ", true)
     }
 
     /// A block behind `prefix`. `less` is the width that rustfmt takes for the prefix.
-    fn keyword_block(&mut self, id: Id, prefix: Text, less: usize, shape: Shape) -> R {
+    fn keyword_block(&mut self, id: Id, mut prefix: Text, less: usize, shape: Shape) -> R {
+        let n = self.ast.get(id);
+        if self.ast.has_comment(n.lo, n.a) {
+            let end = self.words_in(n.lo, n.a).last().map_or(n.a, |word| word.1);
+            let comment = self.missing_comment(end, n.a, shape);
+            if !comment.is_empty() && !ends_in_line_comment(&comment) {
+                let comment = self.buf.bytes(&comment);
+                prefix = self.buf.cat(&[P::T(prefix), P::T(comment), P::S(" ")]);
+            }
+        }
         if let Some(at) = shape.offset_left(prefix.len())
             && let Some(t) = self.single_line_block(id, at, "")
         {

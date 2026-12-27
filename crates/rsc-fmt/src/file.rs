@@ -272,7 +272,6 @@ impl<'a> Engine<'a> {
         let (outer, front) = (self.steps, (out.len(), *last));
         let most = self.steps_of(id).min(outer);
         self.steps = most;
-        let mark = self.mark(id);
         let names = (self.skip_macros.len(), self.skip_attrs.len());
         if !member {
             self.add_skips(id);
@@ -281,10 +280,22 @@ impl<'a> Engine<'a> {
                 self.add_skips(body);
             }
         }
-        self.visit_item_here(out, last, id, indent, member);
+        let (loose, lost) = (core::mem::take(&mut self.loose), self.lost);
+        loop {
+            let mark = self.mark(id);
+            self.visit_item_here(out, last, id, indent, member);
+            let again = self.adopt(id);
+            self.release(mark);
+            if !again {
+                break;
+            }
+            // Each comment that had no place has one in the next run.
+            out.truncate(front.0);
+            (*last, self.lost) = (front.1, lost);
+        }
+        self.loose = loose;
         self.skip_macros.truncate(names.0);
         self.skip_attrs.truncate(names.1);
-        self.release(mark);
         let is_over = self.steps == 0;
         self.steps = outer - (most - self.steps);
         if is_over && self.steps > 0 {

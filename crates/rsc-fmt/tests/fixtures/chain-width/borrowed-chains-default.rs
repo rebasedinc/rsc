@@ -12,8 +12,9 @@ fn f() {
     f(&mut receiver
         .xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
         .field);
-    values.map(|v|
+    values.map(|v| {
         // The caller checked the index.
-        unsafe { get(v) });
+        unsafe { get(v) }
+    });
     let x = 2;
 }

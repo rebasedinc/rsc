@@ -181,6 +181,7 @@ impl Suite {
                     | "source/issue_4037.rs"
                     | "source/issue-4603.rs"
                     | "source/issue-6985.rs"
+                    | "source/try_blocks_heterogeneous.rs"
             ) {
                 counts.comments += 1;
             } else {

@@ -249,8 +249,7 @@ A comma at the end of a row does not count.
 - A [raw string argument](../../crates/rsc-fmt/tests/fixtures/macro-wrap/raw-retained-default.rs) gets its own row of 121 columns instead of a row of 138.
 - A long row inside a string does not decide the layout around the string, because no layout can change that row. `write_str(&formatdoc! {r#"` stays on one row, as rustfmt writes it when each row of the string is short.
 - A [block receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/wide-block-receiver-default.rs) such as `async { .. }.fuse()` is formatted even when one long line inside it stops rustfmt.
-- A [comment before the semicolon](../../crates/rsc-fmt/tests/fixtures/statement-layout/semicolon-comments-default.rs) stays. Rustfmt deletes it from a type alias, a module declaration and a tuple struct.
-- A comment between two operands or two alternatives of a pattern, or behind the `..` of a pattern, stays at its part. The code around it gets its layout ([examples](../../crates/rsc-fmt/tests/fixtures/issues.toml)). Rustfmt keeps the source of the complete expression or `match`.
+- A comment [between two parts](#a-comment-between-two-parts-of-the-code) of a statement does not stop its layout.
 - No row ends with a space. Rustfmt leaves one between `pub(in crate::m)` and a type that moves to the next row, and reports `left behind trailing whitespace`.
 - One space follows the visibility of a tuple field behind an [attribute](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/struct_field_doc_comment.rs). Rustfmt writes `pub  u64`.
 - The `{` of a function stays at its indent. Rustfmt writes it at column 0 behind a where clause with a long row, and moves an empty `where` from its own row to column 0.
@@ -273,6 +272,9 @@ It breaks `[256 * (x as usize) + y]` after `256`, although the product fits. The
 
 In `matches!`, rustfmt reads the range of `a | b..=c // why` and the next alternative as one expression, and splits the range.
 The formatter keeps the range on one row.
+
+Behind a comment, the value of a `const` or a `static` starts its own row. Rustfmt writes the other rows of such an `if` one level too deep.
+The formatter gives them the indentation of the first one.
 
 Rustfmt edits the native row in each case, so the [comparison](#qualification) reports `rustfmt edits` for such a file. [Contract tests](../../crates/rsc-fmt/tests/contracts.rs)
 
@@ -361,6 +363,27 @@ Rustfmt sorts [module declarations](../../crates/rsc-fmt/tests/fixtures/rustfmt/
 
 Both tools join `} else\n    if b {`. Under `#[expect(clippy::suspicious_else_formatting)]` and `#![deny(unfulfilled_lint_expectations)]` the joined file fails. Shared edits with the linter must account for the expectation first. The formatter follows the parsed operation in `x =- y` (`x = -y`).
 
+### A comment between two parts of the code
+
+Rustfmt keeps the source of a complete statement, expression or `match` when it has no place for one comment inside.
+The formatter keeps the comment at its part and lays out the code around it ([examples](../../crates/rsc-fmt/tests/fixtures/issues.toml)).
+
+| Comment | Place |
+| --- | --- |
+| Between two operands or two alternatives of a pattern, or behind the `..` of a pattern | On the row of its part, or on its own row in front of the next part |
+| In front of a value or of the body of a closure | In front of it. Behind a line comment, a value starts its own row, and a body gets braces. |
+| [In front of the semicolon](../../crates/rsc-fmt/tests/fixtures/statement-layout/semicolon-comments-default.rs) of a statement or a constant | There. A line comment on the row of the value goes behind the semicolon. |
+| In front of the semicolon of an alias or an associated type | There. A line comment goes in front of the type. |
+| In front of the last `?` of a chain | Above the call |
+| Alone between two parentheses | There. `chain_width` does not apply to such a chain, because rustfmt keeps its rows. |
+| At another place, such as `<A as /* c */ B>::d` | In front of the expression, the type or the pattern that holds both parts |
+
+Rustfmt deletes a comment in front of the type of a field, an alias or a return value, and in front of the semicolon of an alias, a module or a tuple struct.
+The formatter keeps it.
+
+The source stays around a comment inside the header of an item, in front of the `:` of a field or in the name of a macro call. It also stays around a line comment behind the last parameter of a closure.
+A statement with a comment of the last row in the table keeps its source when the layout has a longer row.
+
 ### Comment preservation
 
 - A comment on its own row after the last match arm stays there ([issues 3532 and 4037](../../crates/rsc-fmt/tests/fixtures/rustfmt/README.md#comment-preservation)). A comment between `macro_rules` and `!` stays (issue 6985).
@@ -371,7 +394,7 @@ Both tools join `} else\n    if b {`. Under `#[expect(clippy::suspicious_else_fo
 - Two trailing spaces in a `///` comment can mark a Markdown line break. The formatter keeps them.
 - A block documentation comment moves with its item. It keeps its rows when rustdoc would show another text, such as a paragraph instead of an example. Rustfmt moves the rows in each case.
 - A row of script frontmatter keeps the spaces at its end, because a TOML string can hold them. Rustfmt removes them.
-- `unsafe // before\n{ /* after */ \n}` keeps both comments. Pinned rustfmt fails with `left behind trailing whitespace`.
+- `unsafe // before\n{ /* after */ \n}` keeps both comments, and the first one goes above the block. Pinned rustfmt fails with `left behind trailing whitespace`.
 - Style 2024 keeps multiline strings in blocks of commented-out code ([examples](../../crates/rsc-fmt/tests/fixtures/block-indentation)).
 
 ### When rustfmt produces invalid Rust

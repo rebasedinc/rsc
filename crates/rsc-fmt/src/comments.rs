@@ -1,19 +1,32 @@
 //! Comments: their rows at a new indentation, and the check that no rule loses one.
 
 use crate::blocks::{newlines, row};
+use crate::engine::Rule;
 use crate::fill::fill;
 use crate::guard::words;
 use crate::lists::ends_in_line_comment;
 use crate::shape::{Indent, Shape};
-use crate::text::{LEXED_AS, P, Text, first_line, last_line, width};
+use crate::text::{LEXED_AS, P, Text, first_line, last_line, pos, width};
 use crate::wide::blanks;
 use crate::{Cfg, Engine, R};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::iter::from_fn;
 use core::ops::Range;
-use rsc_syntax::ast::{Id, is_doc};
+use rsc_syntax::ast::{Id, K, NONE, is_doc};
 use rsc_syntax::{Doc, Kind, Token, lex};
+
+/// The nodes that can try to take a comment.
+const MOST_TRIES: usize = 6;
+
+/// Has the node a row of its own? A comment does not leave it.
+fn is_row(kind: K) -> bool {
+    use K::{Arm, FieldBase, FieldDef, FieldInit, FnParam, GenParam, Param, PatField, Pred, SelectArm, Variant};
+    matches!(
+        kind,
+        K::StLet | K::StExpr | K::StItem | K::StMac | Arm | FieldInit | FieldBase | PatField | SelectArm
+    ) || matches!(kind, Param | FnParam | GenParam | Pred | FieldDef | Variant)
+}
 
 /// `rewrite_comment` of rustfmt: trim each row and place it at the indentation, or give the text new rows.
 ///
@@ -450,23 +463,147 @@ impl<'a> Engine<'a> {
         Some(self.buf.cat(&[P::T(prev), sep1, P::T(missing), sep2, P::T(next)]))
     }
 
-    /// Does `t` hold all comments of `lo..hi`?
+    /// Does `t` hold all comments of `lo..hi`? A node can take the others in the next run of the item.
     pub(crate) fn keeps_comments(&mut self, lo: u32, hi: u32, t: Text) -> bool {
         let kept = !self.ast.has_comment(lo, hi) || self.has_comments(lo, hi, &self.real(t));
-        self.lost |= !self.flat_mode && !kept;
+        if !kept && !self.flat_mode {
+            self.lost = true;
+            let mut loose = self.loose_in(lo, hi, &self.real(t));
+            if loose.is_empty() {
+                // A rule wrote a comment that a node took, so it is there two times.
+                loose.extend(self.adopted.values().filter(|space| lo <= space.0 && space.1 <= hi));
+            }
+            self.loose.extend(loose);
+        }
         kept
     }
 
-    fn has_comments(&self, lo: u32, hi: u32, text: &[u8]) -> bool {
+    /// The comments of `lo..hi` that no rule outside of the current node writes.
+    fn comments_of(&self, lo: u32, hi: u32) -> impl Iterator<Item = &(u32, u32, bool)> {
         let first = self.ast.comments.partition_point(|c| c.0 < lo);
-        let comments = self.ast.comments[first..].iter().take_while(|c| c.0 < hi);
-        let mut source = comments.map(|c| self.ast.text(c.0, c.1));
+        let comments = self.ast.comments[first..].iter().take_while(move |c| c.0 < hi);
+        comments.filter(|c| !self.outside.iter().any(|(_, (lo, hi))| (*lo..*hi).contains(&c.0)))
+    }
+
+    /// The spaces between two tokens of `lo..hi` whose comments are not in `text`.
+    fn loose_in(&self, lo: u32, hi: u32, text: &[u8]) -> Vec<(u32, u32)> {
+        let ast = self.ast;
+        let mut found = comments_in(text, ast.quoted_marks).map(|new| &text[new]).peekable();
+        let comments: Vec<_> = self.comments_of(lo, hi).collect();
+        let spaces = comments.chunk_by(|a, b| ast.text(a.1, b.0).trim_ascii().is_empty());
+        let is_loose = |space: &&[&(u32, u32, bool)]| {
+            let placed = |c: &&&(u32, u32, bool)| found.next_if(|new| is_same(ast.text(c.0, c.1), new)).is_some();
+            space.iter().filter(placed).count() == 0
+        };
+        let ends = |space: &[&(u32, u32, bool)]| {
+            let front = ast.text(lo, space[0].0).trim_ascii_end();
+            let behind = ast.text(space[space.len() - 1].1, hi).trim_ascii_start();
+            (lo + pos(front.len()), hi - pos(behind.len()))
+        };
+        spaces.filter(is_loose).map(ends).collect()
+    }
+
+    /// The nodes that can take the comments of each space, the best one first: the nodes behind it, in front of it and
+    /// around it.
+    fn takers(&self, item: Id, spaces: &[(u32, u32)]) -> Vec<Vec<Id>> {
+        let mut behind = vec![Vec::new(); spaces.len()];
+        let (mut front, mut around) = (behind.clone(), behind.clone());
+        for id in self.ast.item_of(item).first..item {
+            let (lo, hi, kind) = (self.ast.lo(id), self.ast.get(id).hi, self.kind(id));
+            // The rules of these three can do without the tables.
+            let is_written = self.tables.has(id) || matches!(kind, K::Path | K::If | K::Block);
+            if is_written && let Ok(at) = spaces.binary_search_by_key(&lo, |space| space.1) {
+                behind[at].insert(0, id);
+            }
+            if is_written && let Ok(at) = spaces.binary_search_by_key(&hi, |space| space.0) {
+                front[at].insert(0, id);
+            }
+            let inside = spaces.partition_point(|space| space.0 <= lo)..spaces.partition_point(|space| space.1 < hi);
+            for around in around.get_mut(inside).into_iter().flatten() {
+                // The search ends at a row.
+                if around.last() != Some(&NONE) && (is_written || is_row(kind)) {
+                    around.push(if is_row(kind) { NONE } else { id });
+                }
+            }
+        }
+        for (all, (front, around)) in behind.iter_mut().zip(front.into_iter().zip(around)) {
+            all.extend(front.into_iter().chain(around).filter(|id| *id != NONE));
+            all.truncate(MOST_TRIES);
+        }
+        behind
+    }
+
+    /// Give each space with loose comments to a node. The next run tries another node when the rules do not write the
+    /// comments. Is there a change?
+    pub(crate) fn adopt(&mut self, item: Id) -> bool {
+        let spaces: Vec<_> = core::mem::take(&mut self.loose).into_iter().collect();
+        if spaces.is_empty() {
+            return false;
+        }
+        let mut again = false;
+        for (space, takers) in spaces.iter().zip(self.takers(item, &spaces)) {
+            let (tries, old) = self.tried.get(&space.0).copied().unwrap_or((0, NONE));
+            let next = takers.get(tries).copied();
+            again |= self.adopted.remove(&old).is_some() || next.is_some();
+            if let Some(id) = next {
+                self.adopted.entry(id).or_insert(*space);
+            }
+            self.tried.insert(space.0, (tries + 1, next.unwrap_or(NONE)));
+        }
+        again
+    }
+
+    /// Run the rule of a node that can have a loose comment. A line comment goes in front of the node.
+    pub(crate) fn with_adopted(&mut self, id: Id, shape: Shape, rule: Rule<'a>) -> R {
+        // The rule can ask for its own node again.
+        let Some(space) = self.adopted.remove(&id) else {
+            return rule(self, id, shape);
+        };
+        self.outside.push((id, space));
+        let t = self.with_space(id, shape, rule, space);
+        self.outside.pop();
+        self.adopted.insert(id, space);
+        t
+    }
+
+    fn with_space(&mut self, id: Id, shape: Shape, rule: Rule<'a>, (lo, hi): (u32, u32)) -> R {
+        // The node goes one level deeper when a text stands in front of it on the row.
+        let row = if shape.offset > shape.indent.align {
+            shape.indent.deeper(self.cfg.tab)
+        } else {
+            shape.indent
+        };
+        let comment = self.missing_comment(lo, hi, Shape::indented(self.cfg.max, row));
+        let behind = self.ast.get(id).hi <= lo;
+        let gap = last_line(self.ast.text(lo, hi));
+        let ends_row = ends_in_line_comment(&comment) || !behind && gap.trim_ascii().is_empty();
+        let comment = self.buf.bytes(&comment);
+        if ends_row {
+            let end = shape.used_width() + shape.width;
+            let t = if self.flat_mode {
+                None
+            } else {
+                rule(self, id, Shape::indented(end, row))
+            };
+            return Some(self.buf.cat(&[P::T(comment), P::N(row), P::T(t?)]));
+        }
+        let used = self.buf.last_width(comment) + 1;
+        if behind {
+            let t = rule(self, id, shape.sub_width(used)?)?;
+            Some(self.buf.cat(&[P::T(t), P::S(" "), P::T(comment)]))
+        } else {
+            let t = rule(self, id, shape.offset_left(used)?)?;
+            Some(self.buf.cat(&[P::T(comment), P::S(" "), P::T(t)]))
+        }
+    }
+
+    fn has_comments(&self, lo: u32, hi: u32, text: &[u8]) -> bool {
+        let mut source = self.comments_of(lo, hi).map(|c| self.ast.text(c.0, c.1));
         let mut found = comments_in(text, self.ast.quoted_marks).map(|new| &text[new]);
         // A comment with new rows can be more than one comment.
         if self.cfg.options.wrap_comments || self.cfg.options.normalize_comments {
             return source.flat_map(letters).eq(found.flat_map(letters));
         }
-        let is_same = |old: &[u8], new: &[u8]| old == new || letters(old).eq(letters(new));
         source.all(|old| found.next().is_some_and(|new| is_same(old, new))) && found.next().is_none()
     }
 }
@@ -519,6 +656,11 @@ pub(crate) fn code_rows(text: &[u8], quoted_marks: bool) -> impl Iterator<Item =
             .peek()
             .is_some_and(|c| c.start < end && (c.end > end || text[c.start..].starts_with(b"//") || end == text.len()))
     })
+}
+
+/// Is `new` the comment `old` with other rows?
+fn is_same(old: &[u8], new: &[u8]) -> bool {
+    old == new || letters(old).eq(letters(new))
 }
 
 /// The bytes of a comment that no rule changes. Each new row of a quote gets a `>`.

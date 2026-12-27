@@ -6,7 +6,7 @@ use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{Buf, Text, any_byte, pos};
 use crate::wide::{Wide, is_mark};
 use crate::{Heuristics, Options, ROWS, Row, SeparatorPlace, StyleEdition, TrailingComma};
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use rsc_syntax::Edition;
 use rsc_syntax::ast::{Ast, Id, K, NONE};
@@ -168,6 +168,12 @@ impl Tables {
         &mut self.slots[at]
     }
 
+    /// Did a rule write the node?
+    pub(crate) fn has(&self, id: Id) -> bool {
+        let slot = self.slots.get(self.place(id));
+        slot.is_some_and(|slot| slot.entry != NONE || slot.flat.iter().any(|t| !matches!(t, Flat::Unknown)))
+    }
+
     pub(crate) fn get(&self, id: Id, shape: Shape, flags: u8) -> Option<Wide> {
         let mut at = self.slots.get(self.place(id))?.entry;
         while let Some(e) = self.entries.get(at as usize) {
@@ -256,6 +262,14 @@ pub(crate) struct Engine<'a> {
     pub(crate) in_definition: bool,
     /// A macro call or a comment has no layout. A macro definition with such a body keeps its source.
     pub(crate) lost: bool,
+    /// The spaces between two tokens with a comment that no rule of the item placed.
+    pub(crate) loose: BTreeSet<(u32, u32)>,
+    /// The nodes that take the comments of such a space next to them.
+    pub(crate) adopted: BTreeMap<Id, (u32, u32)>,
+    /// The nodes that tried to take the comments behind a position: their number and the last one.
+    pub(crate) tried: BTreeMap<u32, (usize, Id)>,
+    /// The nodes around the current rule that take a comment, each with its space.
+    pub(crate) outside: Vec<(Id, (u32, u32))>,
     /// The macros and the attributes that keep their source here.
     pub(crate) skip_macros: Vec<&'a [u8]>,
     pub(crate) skip_attrs: Vec<&'a [u8]>,
@@ -298,6 +312,10 @@ impl<'a> Engine<'a> {
             definition: false,
             in_definition: false,
             lost: false,
+            loose: BTreeSet::new(),
+            adopted: BTreeMap::new(),
+            tried: BTreeMap::new(),
+            outside: Vec::new(),
             skip_macros: Vec::new(),
             skip_attrs: Vec::new(),
             nested: false,
@@ -377,7 +395,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         self.depth += 1;
-        let r = rule(self, id, shape);
+        let r = self.with_adopted(id, shape, rule);
         self.depth -= 1;
         r
     }

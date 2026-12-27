@@ -72,11 +72,11 @@ fn prepare_fields() {
 }
 fn apply() {
     let mark = 0;
-    result  =
-  // keep the source comment
-  unsafe { self.fold(left,right) };
-    slot /* left */ += rhs .value ( );
+    result =
+        // keep the source comment
+        unsafe { self.fold(left, right) };
+    slot /* left */ += rhs.value();
     let ordinary = call(one, /* argument */ two);
-    let binding = wrap(slot   = /* right */ rhs .value ( ), more);
+    let binding = wrap(slot = /* right */ rhs.value(), more);
     let after = 1;
 }

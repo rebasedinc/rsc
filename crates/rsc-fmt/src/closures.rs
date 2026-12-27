@@ -7,7 +7,7 @@ use crate::{Engine, R};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use rsc_syntax::ast::{ASYNC, CONST, GEN, GLOBAL, Id, K, MOVE, NONE, POSTFIX, SEMI, STATIC, USE};
+use rsc_syntax::ast::{ASYNC, CONST, GEN, GLOBAL, Id, K, MOVE, NONE, POSTFIX, SEMI, STATIC, UNSAFE, USE};
 
 impl<'a> Engine<'a> {
     fn closure_words(&self, id: Id) -> String {
@@ -175,7 +175,9 @@ impl<'a> Engine<'a> {
         };
         let n = self.ast.get(body);
         // `async {}`, `const {}` and `try {}` are other expressions in rustc.
-        let is_block = n.kind == K::Block && n.flags & !rsc_syntax::ast::UNSAFE == 0 && !self.ast.has_outer_attr(body);
+        let is_block = n.kind == K::Block && n.flags & !UNSAFE == 0 && !self.ast.has_outer_attr(body);
+        // An `unsafe` block with a comment in front of it goes into new braces.
+        let is_block = is_block && !(n.flags == UNSAFE && self.adopted.contains_key(&body));
         if !is_block {
             if self.flat_mode {
                 if self.is_forced(body) {
@@ -197,7 +199,7 @@ impl<'a> Engine<'a> {
             let t = self.expr(body, shape)?;
             return Some(self.buf.cat(&[P::T(decl), P::S(" "), P::T(t)]));
         }
-        if ret == NONE && !self.keeps_tokens() {
+        if ret == NONE && !self.keeps_tokens() && !self.adopted.contains_key(&body) {
             let inner = self.inner_expr(body, self.buf.is_multi(decl));
             let forced = self.is_forced(inner);
             if self.flat_mode && forced {
@@ -223,7 +225,9 @@ impl<'a> Engine<'a> {
     /// `rewrite_closure_expr`.
     fn closure_expr(&mut self, id: Id, decl: Text, shape: Shape) -> R {
         let t = self.expr(id, shape)?;
-        let may_use_rows = !self.cfg.options.force_multiline_blocks && self.may_use_rows(id);
+        // A comment in front of the body goes into the braces.
+        let bare = !self.adopted.contains_key(&id);
+        let may_use_rows = bare && !self.cfg.options.force_multiline_blocks && self.may_use_rows(id);
         if self.buf.is_multi(t) && !self.keeps_tokens() && !may_use_rows {
             return None;
         }

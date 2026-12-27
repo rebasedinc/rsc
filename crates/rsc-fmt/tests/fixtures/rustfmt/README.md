@@ -27,7 +27,7 @@ The target writes one. [Pinned target](expected/struct_field_doc_comment.rs) · 
 
 Both default styles use the following targets. Each target starts with the original reference.
 The [comment contract](../../../../../docs/content/formatter.md#comment-preservation) specifies the difference. Compare every other byte with the reference.
-Report these ten profiles separately from corrections with compiler evidence.
+Report these twelve profiles separately from corrections with compiler evidence.
 
 | Input | Reference behavior | Exact target |
 | --- | --- | --- |
@@ -36,6 +36,7 @@ Report these ten profiles separately from corrections with compiler evidence.
 | [Issue 4037](source/issue_4037.rs) | Two separate comment lines move beside the last arm. | [Keep one blank line before the group.](preserved/issue_4037.rs) |
 | [Issue 4603](source/issue-4603.rs) | A comment between two operands keeps the source of four macro bodies. | [Lay out each expression.](preserved/issue-4603.rs) |
 | [Issue 6985](source/issue-6985.rs) | Two macro definitions lose comments. | [Keep each comment between `macro_rules` and `!`.](preserved/issue-6985.rs) |
+| [Typed `try` block](source/try_blocks_heterogeneous.rs) | A comment between `try` and `bikeshed` keeps the source of its block. | [Write the comment in front of the block.](preserved/try_blocks_heterogeneous.rs) |
 
 ## Compiler evidence for preserved targets
 

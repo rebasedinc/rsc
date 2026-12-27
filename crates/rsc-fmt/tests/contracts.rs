@@ -91,14 +91,121 @@ fn claimed_issues_of_rustfmt_stay_closed() {
                 };
                 settings.set(key, value).expect("a supported option");
             }
-            check_layout(
-                text("source").as_bytes(),
-                text("expected").as_bytes(),
-                edition,
-                settings.options(edition),
-            );
+            // A part that keeps its source also keeps three more spaces in front of its rows.
+            let rows = text("source").split_inclusive('\n');
+            let moved: String = rows
+                .map(|row| if row == "\n" { row.into() } else { format!("   {row}") })
+                .collect();
+            for source in [text("source"), &moved] {
+                check_layout(
+                    source.as_bytes(),
+                    text("expected").as_bytes(),
+                    edition,
+                    settings.options(edition),
+                );
+            }
         }
     }
+}
+
+/// Rustfmt keeps the source of a statement when it has no place for a comment. The comment stays between its two parts,
+/// or it goes in front of the code that holds both. A comment in front of a value or a body leaves the rest its layout.
+/// The formatter kept the source of each of these statements.
+#[test]
+fn a_comment_between_two_parts_leaves_the_code_its_layout() {
+    let source = b"fn f() {
+    let a=!/* b */c;
+    let a=d[ // e
+        1 ];
+    let a:& /* f */ u8=g;
+    let & /* h */ i=j;
+    let a=< K as /* l */ M >::n( );
+    let a=[ /* o */ ];
+    p( // q
+    );
+    let a=r.s( ) // t
+        ?;
+    let a=|u| // v
+        w(u);
+    let a=X{ y:// z
+        b( ),c };
+    let a=async move /* d */ { e( ) };
+    match a // f
+    {
+    // g
+    }
+}
+";
+    let expected = b"fn f() {
+    let a = !/* b */ c;
+    let a = d[// e
+        1];
+    let a: & /* f */ u8 = g;
+    let &/* h */ i = j;
+    let a = /* l */ <K as M>::n();
+    let a = [/* o */];
+    p(
+        // q
+    );
+    let a = r
+        // t
+        .s()?;
+    let a = |u| {
+        // v
+        w(u)
+    };
+    let a = X {
+        y: // z
+            b(),
+        c,
+    };
+    let a = async move /* d */ { e() };
+    match a
+    // f
+    {
+        // g
+    }
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// Style 2021 never breaks a slice pattern. A comment in it made rustfmt keep the rows of the complete `match`. The layout
+/// around the comment put the pattern on one row of 159 columns (termwiz). The statement now keeps its rows.
+#[test]
+fn a_comment_does_not_make_a_row_longer() {
+    let source = b"fn f() {
+    match parameters {
+        [Parameter::Mark(b':'), Parameter::Integer(6), Parameter::Mark(b':'),
+            /* no color space */ Parameter::Mark(b':'), red, Parameter::Mark(b':'), green] => rgb(red,green),
+    }
+    let a=b;
+}
+";
+    let older = b"fn f() {
+    match parameters {
+        [Parameter::Mark(b':'), Parameter::Integer(6), Parameter::Mark(b':'),
+            /* no color space */ Parameter::Mark(b':'), red, Parameter::Mark(b':'), green] => rgb(red,green),
+    }
+    let a = b;
+}
+";
+    let newer = b"fn f() {
+    match parameters {
+        [
+            Parameter::Mark(b':'),
+            Parameter::Integer(6),
+            Parameter::Mark(b':'),
+            /* no color space */ Parameter::Mark(b':'),
+            red,
+            Parameter::Mark(b':'),
+            green,
+        ] => rgb(red, green),
+    }
+    let a = b;
+}
+";
+    check_launch_styles(source, older, newer);
 }
 
 /// A long one-row macro call wraps its arguments when each argument is an expression.
@@ -956,10 +1063,9 @@ fn long_field_comments_set_the_next_column() {
     check_default_styles!("chain-width/field-budget");
 }
 
-/// A comment beside a binding operator keeps the original statement. Moving the value can detach its comment.
-/// The next statement still uses normal spacing.
+/// A comment beside a binding operator stays in front of its value. Rustfmt keeps the source of the second binding.
 #[test]
-fn binding_comments_preserve_only_their_statement() {
+fn binding_comments_stay_in_front_of_their_value() {
     check_default_styles!("chain-width/let-contract");
 }
 
@@ -1150,11 +1256,10 @@ fn macro_receiver_ignores_its_source_rows() {
 }
 
 /// Rustfmt returns a binding, an expression statement or a constant with a value unchanged when a comment stands before its semicolon.
-/// The formatter joined the value and moved the comment to the indentation of the statement.
-/// The last two statements pass the line limit. Each layout has fewer columns past the limit, and rustfmt accepts it.
+/// The formatter lays out the statement. The comment keeps its place, but a line comment on the row of the value goes behind the semicolon.
 /// The constant with two registers reduces `pulley_shared/abi.rs` in Cranelift.
 #[test]
-fn a_comment_before_the_semicolon_keeps_its_statement() {
+fn a_comment_before_the_semicolon_stays_beside_it() {
     check_launch!("statement-layout/semicolon-comments");
 }
 
@@ -5965,7 +6070,7 @@ use std::{env, path::PathBuf, process::Command};
     }
 }
 
-/// An outer call must measure a borrowed chain before it wraps. Rewriting a commented closure can move its safety comment.
+/// An outer call must measure a borrowed chain before it wraps. A safety comment in front of the body of a closure stays inside its braces.
 #[test]
 fn borrowed_chains_and_commented_closures() {
     check_default_styles!("chain-width/borrowed-chains");
@@ -10288,7 +10393,7 @@ Iterator<Item = Entity>
 ";
     let expected = b"trait A {
     type First<'a>: // one
-Iterator<Item = Entity>
+        Iterator<Item = Entity>
     where
         Self: 'a;
     type Second<'a>: Iterator<Item = Entity>
@@ -11572,13 +11677,12 @@ fn a_macro_call_with_a_multiline_literal_takes_its_own_argument_row() {
 }
 
 /// Rustfmt drops a comment that stands alone between the parentheses of a method call in a chain. It detects the
-/// loss and returns the whole chain as written (`recover_comment_removed`). It formats the code around the chain,
-/// and it moves a one-row chain below its binding only when the chain fits there and not beside it (`choose_rhs`).
-/// A chain that keeps more than one row takes argument rows of its own, because rustfmt cannot put it on the row of
-/// the call. Before, the formatter split such a chain at the chain width (`hickory-proto`). The first target is the
-/// pinned rustfmt output of the source in both styles. The second input is a rustfmt fixed point.
+/// loss and returns the whole chain as written (`recover_comment_removed`). So `chain_width` never applies to such a
+/// chain, and rustfmt moves a one-row chain below its binding when it fits there and not beside it (`choose_rhs`).
+/// Before, the formatter split such a chain at the chain width (`hickory-proto`), and rustfmt edited the call around it.
+/// Rustfmt accepts both targets.
 #[test]
-fn a_chain_with_a_commented_empty_method_call_keeps_its_source() {
+fn a_chain_with_a_commented_empty_method_call_has_no_chain_width() {
     let source = b"fn f() {
     let a   =   b.c()   .d(/* x */)  .e();
     let a   =   g(b.c()  .d(/* x */));
@@ -11586,8 +11690,8 @@ fn a_chain_with_a_commented_empty_method_call_keeps_its_source() {
 }
 ";
     let target = b"fn f() {
-    let a = b.c()   .d(/* x */)  .e();
-    let a = g(b.c()  .d(/* x */));
+    let a = b.c().d(/* x */).e();
+    let a = g(b.c().d(/* x */));
     let a = d(/* x */);
 }
 ";
@@ -11596,9 +11700,7 @@ fn a_chain_with_a_commented_empty_method_call_keeps_its_source() {
     {
         let digest =
             decoder.read_vec(left)?.unverified(/* this is only compared with other digests */);
-        let sig = decoder
-        .read_vec(sig_len)?
-        .unverified(/*will fail in usage if invalid*/);
+        let sig = decoder.read_vec(sig_len)?.unverified(/*will fail in usage if invalid*/);
     }
     let protocol = Protocol::from(decoder.read_u8()?.unverified(/*Protocol is verified as safe*/));
     sig = Some(Box::new(
@@ -13934,25 +14036,21 @@ struct G<const A /* g */: u8 = 1, const B: u8 /* h */ = 2>;
 fn kept_rows_lose_their_trailing_spaces() {
     let source = b"mod a {
 fn f() {
-unsafe // a
-{ /* b */ \n}
+let A { b /* c */: \nd } = e;
     }
 fn g() {
-    unsafe // c
-    { /* d */ \n    }
+    let A { b /* c */: \n    d } = e;
 }
 }
 ";
     let expected = b"mod a {
     fn f() {
-        unsafe // a
-        { /* b */
-        }
+        let A { b /* c */:
+        d } = e;
     }
     fn g() {
-        unsafe // c
-        { /* d */
-        }
+        let A { b /* c */:
+        d } = e;
     }
 }
 ";
@@ -14396,7 +14494,7 @@ fn a_rare_form_does_not_stop_its_file() {
         ("type A=fn(mut a: u8,&b: u8);", "type A = fn(mut a: u8, &b: u8);\n"),
         (
             "impl a where b: c // one\n+, {}",
-            "impl a where\n    b: c // one\n+,\n{\n}\n",
+            "impl a where\n    b: // one\n        c,\n{\n}\n",
         ),
         ("fn f(){a{..  ..b}}", "fn f() {\n    a { .. ..b }\n}\n"),
         ("fn f(){a{b: c, #[d] ..}}", "fn f() {\n    a{b: c, #[d] ..}\n}\n"),
