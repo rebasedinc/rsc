@@ -93,7 +93,10 @@ fn declaration<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
             .child_nodes()
             .any(|c| c.kind() == N::Attribute && src(c) == "#[non_exhaustive]")
             // Each field must be public: `pub(crate)` keeps the struct closed (tinystr).
-            && (enumeration || fields.iter().all(|f| child(*f, N::Visibility).is_some_and(|v| src(v) == "pub")))
+            && (enumeration
+                || fields
+                    .iter()
+                    .all(|f| child(*f, N::Visibility).is_some_and(|v| src(v) == "pub")))
         {
             let span = start..i.range().end;
             let hit = if enumeration {

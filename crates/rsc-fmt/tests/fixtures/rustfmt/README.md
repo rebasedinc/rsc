@@ -27,12 +27,14 @@ The target writes one. [Pinned target](expected/struct_field_doc_comment.rs) · 
 
 Both default styles use the following targets. Each target starts with the original reference.
 The [comment contract](../../../../../docs/content/formatter.md#comment-preservation) specifies the difference. Compare every other byte with the reference.
-Report these six profiles separately from corrections with compiler evidence.
+Report these ten profiles separately from corrections with compiler evidence.
 
 | Input | Reference behavior | Exact target |
 | --- | --- | --- |
 | [Issue 3532](source/issue-3532.rs) | A disabled arm moves beside the previous arm. | [Keep the disabled arm on its own line.](preserved/issue-3532.rs) |
+| [Issue 3987](source/issue-3987/format_macro_bodies_true.rs) | A comment behind an operator keeps the rows of the expression. | [Write the comment behind its operand, and the operator in front of the next one.](preserved/issue-3987/format_macro_bodies_true.rs) |
 | [Issue 4037](source/issue_4037.rs) | Two separate comment lines move beside the last arm. | [Keep one blank line before the group.](preserved/issue_4037.rs) |
+| [Issue 4603](source/issue-4603.rs) | A comment between two operands keeps the source of four macro bodies. | [Lay out each expression.](preserved/issue-4603.rs) |
 | [Issue 6985](source/issue-6985.rs) | Two macro definitions lose comments. | [Keep each comment between `macro_rules` and `!`.](preserved/issue-6985.rs) |
 
 ## Compiler evidence for preserved targets

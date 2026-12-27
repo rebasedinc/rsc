@@ -1,0 +1,149 @@
+# Open issues of rustfmt that this formatter closes, with an example of our own for each one.
+# The pinned rustfmt loses a comment of the example, keeps a part of its source, changes its own result, or gives none in 10 seconds.
+# `edition` is "2024" and `options` is empty when a row has none. Two rows with one number are two examples of one issue.
+
+[[issue]]
+number = 3167
+defect = "A comment between two conditions stops the layout of the whole condition"
+source = '''
+fn is_reserved(name: &str) -> bool {
+    name=="self" ||
+    // A name that starts with an underscore is private.
+    name.starts_with( '_' ) ||
+            name.is_empty()
+}
+'''
+expected = '''
+fn is_reserved(name: &str) -> bool {
+    name == "self"
+        // A name that starts with an underscore is private.
+        || name.starts_with('_')
+        || name.is_empty()
+}
+'''
+
+[[issue]]
+number = 3167
+defect = "With the operator at the end of a row, a comment behind a condition stops the layout"
+options = '''
+binop_separator = "Back"
+'''
+source = '''
+fn is_free(seat: &Seat) -> bool {
+    seat.guest.is_none() // Nobody sits here.
+        && !seat.is_broken()&&
+    // A reserved seat has a name.
+    seat.name.is_empty()
+}
+'''
+expected = '''
+fn is_free(seat: &Seat) -> bool {
+    seat.guest.is_none() && // Nobody sits here.
+        !seat.is_broken() &&
+        // A reserved seat has a name.
+        seat.name.is_empty()
+}
+'''
+
+[[issue]]
+number = 3591
+defect = "A comment behind a condition stops the layout of the whole condition"
+source = '''
+fn is_visible(row: usize, column: usize, status_rows: usize) -> bool {
+    row<24-status_rows /* the rows of the status */
+    && column<80 /* the right border */
+            && row+column>0
+}
+'''
+expected = '''
+fn is_visible(row: usize, column: usize, status_rows: usize) -> bool {
+    row < 24 - status_rows /* the rows of the status */
+        && column < 80 /* the right border */
+        && row + column > 0
+}
+'''
+
+[[issue]]
+number = 4392
+defect = "A comment in front of `as` breaks the comparison around it"
+source = '''
+fn is_separator(code: u32) -> bool {
+    if code == ';'
+    /* one byte */ as u32 { return true }
+    false
+}
+'''
+expected = '''
+fn is_separator(code: u32) -> bool {
+    if code == ';' as /* one byte */ u32 {
+        return true;
+    }
+    false
+}
+'''
+
+[[issue]]
+number = 6040
+defect = "A comment behind the `..` of a pattern stops the layout of the whole match"
+source = '''
+fn width(shape: Shape) -> u32 {
+    match shape {
+        Shape::Rectangle { width, .. // The height has no effect.
+        }=>width,
+        Shape::Circle{radius}=>2*radius,
+    }
+}
+'''
+expected = '''
+fn width(shape: Shape) -> u32 {
+    match shape {
+        Shape::Rectangle {
+            width,
+            .. // The height has no effect.
+        } => width,
+        Shape::Circle { radius } => 2 * radius,
+    }
+}
+'''
+
+[[issue]]
+number = 6434
+defect = "A comment in front of the length of an array type is lost"
+source = '''
+struct Digest([u8;
+    // The length of SHA-256.
+    32]);
+'''
+expected = '''
+struct Digest(
+    [u8;
+        // The length of SHA-256.
+        32],
+);
+'''
+
+[[issue]]
+number = 6491
+defect = "A comment between two alternatives stops the layout of the whole match"
+source = '''
+fn is_blank(byte: u8) -> bool {
+    match byte {
+        b' ' |
+            // Rare, but valid.
+        b'\t'=>true,
+        b'\n'|b'\r' => true,
+        _=>false,
+    }
+}
+'''
+expected = '''
+fn is_blank(byte: u8) -> bool {
+    match byte {
+        b' '
+        // Rare, but valid.
+        | b'\t' => true,
+        b'\n' | b'\r' => true,
+        _ => false,
+    }
+}
+'''

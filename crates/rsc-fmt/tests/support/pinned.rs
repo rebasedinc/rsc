@@ -176,7 +176,11 @@ impl Suite {
                 )));
             } else if matches!(
                 input,
-                "source/issue-3532.rs" | "source/issue_4037.rs" | "source/issue-6985.rs"
+                "source/issue-3532.rs"
+                    | "source/issue-3987/format_macro_bodies_true.rs"
+                    | "source/issue_4037.rs"
+                    | "source/issue-4603.rs"
+                    | "source/issue-6985.rs"
             ) {
                 counts.comments += 1;
             } else {

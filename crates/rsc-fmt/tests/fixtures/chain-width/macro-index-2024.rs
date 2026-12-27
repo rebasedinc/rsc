@@ -10,10 +10,8 @@ fn check() {
             .is_empty()
     );
     assert!(
-        trace
-        .iter()
-        .any(|s| s.is_valid())
-        // Accept empty traces in tests.
-        || cfg!(test)
+        trace.iter().any(|s| s.is_valid())
+            // Accept empty traces in tests.
+            || cfg!(test)
     );
 }

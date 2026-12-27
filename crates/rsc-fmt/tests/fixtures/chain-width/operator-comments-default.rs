@@ -9,20 +9,20 @@ fn build() {
     {
         next(v);
     }
-    let value = left( 1 ) + /* unchanged */ middle( 2 )+right( 3 );
-    let sum = left( 2 ) +
-// keep
- right( 1 );
+    let value = left(1) + /* unchanged */ middle(2) + right(3);
+    let sum = left(2)
+        // keep
+        + right(1);
     let result = left(1) + right(/* reason */ 2);
     consume(
-        left( 1 ) +
-// keep
- right( 2 ),
+        left(1)
+            // keep
+            + right(2),
     );
     match result {
         Some(v)
-            if ok(v) && // guard
- ready(v) =>
+            if ok(v) // guard
+                && ready(v) =>
         {
             true
         }

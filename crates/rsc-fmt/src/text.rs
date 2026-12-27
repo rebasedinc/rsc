@@ -15,8 +15,8 @@ pub(crate) const LEXED_AS: Edition = Edition::E2021;
 /// The bit that marks a slice of the source.
 const SOURCE: u32 = 1 << 31;
 
-/// A slice of the source or of the output buffer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A slice of the source or of the output buffer. The default one is empty.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Text {
     lo: u32,
     hi: u32,

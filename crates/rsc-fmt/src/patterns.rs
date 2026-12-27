@@ -1,7 +1,7 @@
 //! Patterns.
 
 use crate::expr::range_operator;
-use crate::lists::{Item, Tactic, Trailing, Wish};
+use crate::lists::{Item, Tactic, Trailing, Wish, ends_in_line_comment};
 use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
 use crate::text::{P, Text, pos};
@@ -72,19 +72,24 @@ impl<'a> Engine<'a> {
             }
             return Some(self.buf.since(start));
         }
+        let indent = shape.indent;
+        let notes = self.notes(kids, b'|', indent);
+        let note = |i: usize| notes.get(i).copied().unwrap_or_default();
         let mut items = Vec::with_capacity(kids.len());
         let mut short = true;
-        for k in kids {
+        for (i, k) in kids.iter().enumerate() {
             let t = self.pat(*k, shape)?;
             short &= t.len() <= 20 && !self.buf.is_multi(t) && self.is_short(*k);
-            items.push(Item::new(Some(t)));
+            items.push(Item::new(Some(self.buf.cat(&[P::T(note(i).after), P::T(t)]))));
         }
         let tactic = if short {
             Tactic::Mixed
+        } else if notes.iter().any(|n| n.breaks) {
+            Tactic::Vertical
         } else {
-            self.tactic(&items, Wish::HorizontalVertical, 3, shape.width)
+            let room = shape.width.saturating_sub(notes.iter().map(|n| n.before.len()).sum());
+            self.tactic(&items, Wish::HorizontalVertical, 3, room)
         };
-        let indent = shape.indent;
         let front = self.cfg.front;
         let start = self.buf.out.len();
         let mut line = 0;
@@ -93,13 +98,16 @@ impl<'a> Engine<'a> {
             let first = i == 0;
             // The item without a `|`.
             let alone = if front { first } else { i + 1 == items.len() };
+            // The comments behind the item in front of this one.
+            self.buf.push(P::T(note(i).before));
             match tactic {
                 Tactic::Horizontal if !first => self.buf.push(P::S(" ")),
                 Tactic::Vertical if !first => self.buf.push(P::N(indent)),
                 Tactic::Mixed => {
                     let sep = if alone { 0 } else { 2 };
                     let total = self.item_width(item) + sep;
-                    if line > 0 && line + 1 + total > shape.width {
+                    line += self.buf.width(note(i).before);
+                    if line > 0 && (note(i).breaks || line + 1 + total > shape.width) {
                         self.buf.push(P::N(indent));
                         line = 0;
                     } else if line > 0 {
@@ -331,7 +339,7 @@ impl<'a> Engine<'a> {
         let kids = ast.kids(id);
         let path = self.path(kids[0], shape.sub_width(2)?, true)?;
         let fields = &kids[1..];
-        let rest = n.flags & REST != 0;
+        let mut rest = n.flags & REST != 0;
         if fields.is_empty() && !rest {
             return Some(self.buf.cat(&[P::T(path), P::S(" {}")]));
         }
@@ -375,8 +383,26 @@ impl<'a> Engine<'a> {
         }
         let commented = self.ast.has_comment(n.a, n.hi);
         let mut items: Vec<Item> = if commented {
-            let spans: Vec<(u32, u32)> = fields.iter().map(|f| (ast.lo(*f), ast.get(*f).hi)).collect();
-            self.itemize(&spans, &texts, n.a + 1, n.hi, if rest { ".." } else { "}" }, ",")
+            let mut spans: Vec<(u32, u32)> = fields.iter().map(|f| (ast.lo(*f), ast.get(*f).hi)).collect();
+            let dots = if rest {
+                self.after_byte(spans.last().map_or(n.a, |s| s.1), b'.') - 1
+            } else {
+                n.hi
+            };
+            // rustfmt loses a comment behind the `..`. Here the `..` is the last item.
+            let behind = ast.has_comment(dots, n.hi);
+            if behind {
+                spans.push((dots, dots + 2));
+                texts.push(Some(Text::source(dots, dots + 2)));
+                rest = false;
+            }
+            let mut items = self.itemize(&spans, &texts, n.a + 1, n.hi, if rest { ".." } else { "}" }, ",");
+            let gap = ast.text(dots, n.hi).iter().position(|b| matches!(b, b'\n' | b'/'));
+            if behind && let (Some(item), Some(gap)) = (items.last_mut(), gap) {
+                // The comment can have a row of its own.
+                item.post = item.post.source_from(dots + pos(gap));
+            }
+            items
         } else {
             let mut items: Vec<Item> = texts.iter().map(|t| Item::new(*t)).collect();
             self.mark_blanks(&mut items, fields);
@@ -393,7 +419,11 @@ impl<'a> Engine<'a> {
             }
         }
         let mut f = crate::lists::Format::new(at, tactic);
-        f.trailing = self.cfg.trailing;
+        f.trailing = if items.len() > fields.len() {
+            Trailing::Never
+        } else {
+            self.cfg.trailing
+        };
         f.ends_with_newline = tactic == Tactic::Vertical;
         f.preserve_newline = true;
         let comma = f.needs_trailing();
@@ -408,7 +438,8 @@ impl<'a> Engine<'a> {
                 self.buf.cat(&[P::T(list), P::S(if comma { " .." } else { ", .." })])
             };
         }
-        if self.buf.is_multi(list) || list.len() > room || !self.cfg.options.struct_lit_single_line {
+        let one_row = !self.buf.is_multi(list) && !ends_in_line_comment(self.buf.get(list)) && list.len() <= room;
+        if !one_row || !self.cfg.options.struct_lit_single_line {
             return Some(self.buf.cat(&[
                 P::T(path),
                 P::S(" {"),

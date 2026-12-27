@@ -250,6 +250,7 @@ A comma at the end of a row does not count.
 - A long row inside a string does not decide the layout around the string, because no layout can change that row. `write_str(&formatdoc! {r#"` stays on one row, as rustfmt writes it when each row of the string is short.
 - A [block receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/wide-block-receiver-default.rs) such as `async { .. }.fuse()` is formatted even when one long line inside it stops rustfmt.
 - A [comment before the semicolon](../../crates/rsc-fmt/tests/fixtures/statement-layout/semicolon-comments-default.rs) stays. Rustfmt deletes it from a type alias, a module declaration and a tuple struct.
+- A comment between two operands or two alternatives of a pattern, or behind the `..` of a pattern, stays at its part. The code around it gets its layout ([examples](../../crates/rsc-fmt/tests/fixtures/issues.toml)). Rustfmt keeps the source of the complete expression or `match`.
 - No row ends with a space. Rustfmt leaves one between `pub(in crate::m)` and a type that moves to the next row, and reports `left behind trailing whitespace`.
 - One space follows the visibility of a tuple field behind an [attribute](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/struct_field_doc_comment.rs). Rustfmt writes `pub  u64`.
 - The `{` of a function stays at its indent. Rustfmt writes it at column 0 behind a where clause with a long row, and moves an empty `where` from its own row to column 0.
@@ -269,6 +270,9 @@ Rustfmt writes `})(` and `),` on two rows. The formatter writes `})(),`.
 
 Rustfmt counts the indentation twice for an index behind a chain of several rows.
 It breaks `[256 * (x as usize) + y]` after `256`, although the product fits. The formatter keeps the product on one row.
+
+In `matches!`, rustfmt reads the range of `a | b..=c // why` and the next alternative as one expression, and splits the range.
+The formatter keeps the range on one row.
 
 Rustfmt edits the native row in each case, so the [comparison](#qualification) reports `rustfmt edits` for such a file. [Contract tests](../../crates/rsc-fmt/tests/contracts.rs)
 

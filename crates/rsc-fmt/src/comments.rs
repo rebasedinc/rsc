@@ -1,6 +1,6 @@
 //! Comments: their rows at a new indentation, and the check that no rule loses one.
 
-use crate::blocks::newlines;
+use crate::blocks::{newlines, row};
 use crate::fill::fill;
 use crate::guard::words;
 use crate::lists::ends_in_line_comment;
@@ -12,7 +12,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::iter::from_fn;
 use core::ops::Range;
-use rsc_syntax::ast::is_doc;
+use rsc_syntax::ast::{Id, is_doc};
 use rsc_syntax::{Doc, Kind, Token, lex};
 
 /// `rewrite_comment` of rustfmt: trim each row and place it at the indentation, or give the text new rows.
@@ -315,7 +315,84 @@ pub(crate) fn keep_layout(orig: &[u8], indent: Indent, cfg: Cfg) -> Option<Vec<u
     Some(out)
 }
 
+/// The comments between a part and the one in front of it, with an operator between the two.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Notes {
+    /// Behind the first part: the comments at the end of its row, then those on rows of their own.
+    pub(crate) before: Text,
+    /// In front of the second part, on its row.
+    pub(crate) after: Text,
+    /// The second part starts a row.
+    pub(crate) breaks: bool,
+}
+
 impl<'a> Engine<'a> {
+    /// The comments in front of each part of a list with the operator `op` between the parts. Empty without a comment.
+    pub(crate) fn notes(&mut self, parts: &[Id], op: u8, indent: Indent) -> Vec<Notes> {
+        let (first, last) = (parts[0], parts[parts.len() - 1]);
+        if !self.ast.has_comment(self.ast.get(first).hi, self.ast.lo(last)) {
+            return Vec::new();
+        }
+        let mut notes = vec![Notes::default()];
+        for gap in parts.windows(2) {
+            notes.push(self.notes_between(gap[0], gap[1], op, indent));
+        }
+        notes
+    }
+
+    /// The comments between two parts. Each one keeps its place at the end of a row or on a row of its own. `op` is the
+    /// first byte of the operator.
+    pub(crate) fn notes_between(&mut self, first: Id, second: Id, op: u8, indent: Indent) -> Notes {
+        let ast = self.ast;
+        let (lo, hi) = (ast.get(first).hi, ast.lo(second));
+        if !ast.has_comment(lo, hi) {
+            return Notes::default();
+        }
+        let op = self.after_byte(lo, op);
+        let from = ast.comments.partition_point(|c| c.0 < lo);
+        let comments = ast.comments[from..].iter().take_while(|c| c.0 < hi);
+        // The line ends outside the comments, and those in front of the current comment.
+        let inside: usize = comments.clone().map(|c| newlines(ast.text(c.0, c.1))).sum();
+        let (all, mut seen, mut at) = (newlines(ast.text(lo, hi)) - inside, 0, lo);
+        let (mut behind, mut own, mut front) = (Vec::new(), Vec::new(), Vec::new());
+        for &(start, end, _) in comments {
+            let space = ast.text(at, start);
+            seen += newlines(space);
+            let part = match seen {
+                0 if all > 0 || end < op => &mut behind,
+                _ if seen == all => &mut front,
+                _ => &mut own,
+            };
+            if !part.is_empty() {
+                part.extend(space.iter().filter(|b| b.is_ascii_whitespace()));
+            }
+            part.extend_from_slice(ast.text(start, end));
+            at = end;
+        }
+        let shape = Shape::indented(self.cfg.comment, indent);
+        // The next format reads a new row of a comment behind a part as a comment on its own row.
+        let mut fixed = self.cfg;
+        fixed.options.wrap_comments = false;
+        let mut before = Vec::new();
+        if !behind.is_empty() {
+            before.push(b' ');
+            before.extend(rows(&behind, false, shape, fixed));
+        }
+        if !own.is_empty() {
+            row(&mut before, indent, self.cfg);
+            before.extend(rows(&own, true, shape, self.cfg));
+        }
+        let mut after = rows(&front, false, shape, fixed);
+        if !after.is_empty() {
+            after.push(b' ');
+        }
+        Notes {
+            breaks: before.contains(&b'\n') || ends_in_line_comment(&before),
+            before: self.buf.bytes(&before),
+            after: self.buf.bytes(&after),
+        }
+    }
+
     /// The comment in `lo..hi`, or empty.
     pub(crate) fn missing_comment(&self, lo: u32, hi: u32, shape: Shape) -> Vec<u8> {
         if lo >= hi || !self.ast.has_comment(lo, hi) {

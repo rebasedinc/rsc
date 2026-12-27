@@ -185,13 +185,13 @@ fn for_loop<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     if let Some(nested) = inner(body)
         && let Some((test, yes, None)) = branches(nested)
         && test.kind() == N::Let
-            && arg(test).map(src) == Some(key)
-            && let Some(pattern) = first(test)
-            && first(pattern).map(src) == Some("Some")
-            && let Some(y) = arg(pattern)
-            // The pinned driver needs an inner pattern that matches each value and no use of the element in the body.
-            && (src(y) == "_" || identifier(y) && src(y).starts_with(|c: char| c.is_lowercase() || c == '_'))
-            && !super::options::mentions(yes, key)
+        && arg(test).map(src) == Some(key)
+        && let Some(pattern) = first(test)
+        && first(pattern).map(src) == Some("Some")
+        && let Some(y) = arg(pattern)
+        // The pinned driver needs an inner pattern that matches each value and no use of the element in the body.
+        && (src(y) == "_" || identifier(y) && src(y).starts_with(|c: char| c.is_lowercase() || c == '_'))
+        && !super::options::mentions(yes, key)
     {
         out.add(
             "clippy::manual_flatten",

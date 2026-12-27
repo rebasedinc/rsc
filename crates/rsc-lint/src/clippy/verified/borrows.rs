@@ -231,7 +231,10 @@ fn indexed<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         && src(body).contains(&format!("{}[0]", src(key)))
         // The pinned rule needs a slice or an array. A `Vec` has no slice pattern (bindgen).
         && let Some(t) = arg(c).and_then(|v| ty(cx.inner?, src(v)))
-        && t.trim_start_matches("Option<").trim_start_matches('&').trim_start_matches("mut ").starts_with('[')
+        && t.trim_start_matches("Option<")
+            .trim_start_matches('&')
+            .trim_start_matches("mut ")
+            .starts_with('[')
     {
         out.add(
             "clippy::index_refutable_slice",

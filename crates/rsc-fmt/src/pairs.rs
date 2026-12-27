@@ -1,6 +1,8 @@
 //! Operators with two sides.
 
+use crate::comments::Notes;
 use crate::expr::Rhs;
+use crate::lists::ends_in_line_comment;
 use crate::shape::{INFINITE, Shape};
 use crate::text::P;
 use crate::{Engine, R};
@@ -154,8 +156,10 @@ impl<'a> Engine<'a> {
             .block_indent(self.cfg.tab)
             .with_max_width(self.cfg.max)
             .sub_width(shape.rhs_overhead(self.cfg.max));
-        let mut texts: Vec<R> = Vec::with_capacity(list.len());
+        let notes = self.notes(list, op.as_bytes()[1], shape.block_indent(self.cfg.tab).indent);
+        let mut parts: Vec<(R, Notes)> = Vec::with_capacity(list.len());
         for (i, x) in list.iter().enumerate() {
+            let note = notes.get(i).copied().unwrap_or_default();
             let at = if i == 0 {
                 Some(shape)
             } else if self.cfg.front {
@@ -163,28 +167,32 @@ impl<'a> Engine<'a> {
             } else {
                 nested.and_then(|s| s.sub_width(op.len() - 1))
             };
-            texts.push(at.and_then(|s| self.expr(*x, s)));
+            let at = at.and_then(|s| s.offset_left(self.buf.width(note.after)));
+            parts.push((at.and_then(|s| self.expr(*x, s)), note));
         }
-        if one_row && let Some(t) = self.pairs_one_row(list, &texts, op, shape) {
+        if one_row
+            && !notes.iter().any(|n| n.breaks)
+            && let Some(t) = self.pairs_one_row(list[list.len() - 1], &parts, op, shape)
+        {
             return Some(t);
         }
-        self.pairs_rows(list, &texts, op, shape, nested?)
+        self.pairs_rows(list, &parts, op, shape, nested?)
     }
 
-    fn pairs_one_row(&mut self, list: &[Id], texts: &[R], op: &'static str, shape: Shape) -> R {
-        let count = list.len();
+    fn pairs_one_row(&mut self, last: Id, parts: &[(R, Notes)], op: &'static str, shape: Shape) -> R {
         // rustfmt compares the bytes in front of each part with the width.
         let mut len = 0;
         let mut columns = 0;
-        for t in &texts[..count - 1] {
-            let t = (*t)?;
+        for gap in parts.windows(2) {
+            let (t, note) = (gap[0].0?, gap[1].1);
             if self.buf.is_multi(t) || len > shape.width {
                 return None;
             }
-            len += t.len() + op.len();
-            columns += self.buf.width(t) + op.len();
+            let joint = self.buf.width(note.before) + op.len() + self.buf.width(note.after);
+            len += t.len() + joint;
+            columns += self.buf.width(t) + joint;
         }
-        let last = self.expr(list[count - 1], shape.block().offset_left(columns)?)?;
+        let last = self.expr(last, shape.block().offset_left(columns)?)?;
         if columns + self.buf.first_width(last) > shape.width {
             return None;
         }
@@ -193,16 +201,18 @@ impl<'a> Engine<'a> {
             return None;
         }
         let start = self.buf.out.len();
-        for t in &texts[..count - 1] {
-            self.buf.push(P::T((*t)?));
-            self.buf.push(P::S(op));
+        for gap in parts.windows(2) {
+            let (t, note) = (gap[0].0?, gap[1].1);
+            for part in [P::T(t), P::T(note.before), P::S(op), P::T(note.after)] {
+                self.buf.push(part);
+            }
         }
         self.buf.push(P::T(last));
         let t = self.buf.since(start);
         self.wrap(t, shape)
     }
 
-    fn pairs_rows(&mut self, list: &[Id], texts: &[R], op: &'static str, shape: Shape, nested: Shape) -> R {
+    fn pairs_rows(&mut self, list: &[Id], parts: &[(R, Notes)], op: &'static str, shape: Shape, nested: Shape) -> R {
         let (behind, front) = if self.cfg.front {
             ("", op.trim_start())
         } else {
@@ -210,10 +220,12 @@ impl<'a> Engine<'a> {
         };
         let mut rows = Vec::new();
         // The last row, with the line end in front of it.
-        let mut t = texts[0]?;
-        for (x, text) in list.iter().zip(texts).skip(1) {
+        let mut t = parts[0].0?;
+        for (x, (text, note)) in list.iter().zip(parts).skip(1) {
             let offset = if self.buf.is_multi(t) { 0 } else { shape.used_width() };
-            if self.buf.last_width(t) + offset <= nested.used_width()
+            if note.before.is_empty()
+                && note.after.is_empty()
+                && self.buf.last_width(t) + offset <= nested.used_width()
                 && let Some(at) = shape.offset_left(op.len() + self.buf.trimmed_last_width(t))
                 && let Some(next) = self.expr(*x, at)
             {
@@ -221,8 +233,10 @@ impl<'a> Engine<'a> {
                 continue;
             }
             let text = (*text)?;
-            rows.extend([P::T(t), P::S(behind)]);
-            t = self.buf.cat(&[P::N(nested.indent), P::S(front), P::T(text)]);
+            rows.extend([P::T(t), P::S(behind), P::T(note.before)]);
+            t = self
+                .buf
+                .cat(&[P::N(nested.indent), P::S(front), P::T(note.after), P::T(text)]);
         }
         rows.push(P::T(t));
         Some(self.buf.cat(&rows))
@@ -252,6 +266,8 @@ impl<'a> Engine<'a> {
         shape: Shape,
     ) -> R {
         let [l, r] = [self.ast.kid(id, 0), self.ast.kid(id, 1)];
+        let indent = shape.indent.deeper(self.cfg.tab);
+        let note = self.notes_between(l, r, infix.trim_start().as_bytes()[0], indent);
         let (l, r) = match self.kind(id) {
             K::Cast => (Rhs::Expr(l), Rhs::Type(r)),
             K::TyArray => (Rhs::Type(l), Rhs::Expr(r)),
@@ -271,31 +287,39 @@ impl<'a> Engine<'a> {
         } else {
             self.buf.cat(&[P::S(prefix), P::T(l)])
         };
+        let joint = self.buf.width(note.before) + infix.len() + self.buf.width(note.after);
         let same = shape
-            .offset_left(self.buf.last_width(lhs) + infix.len())
+            .offset_left(self.buf.last_width(lhs) + joint)
             .and_then(|s| s.sub_width(suffix.len()))
             .and_then(|s| self.rhs(r, s));
-        if let Some(t) = same {
+        if let Some(t) = same.filter(|_| !note.breaks) {
             let first = crate::text::first_line(self.buf.get(t));
             let allow = lhs.len() <= self.cfg.tab || first.ends_with(b"{");
-            if (!self.buf.is_multi(t) || allow)
-                && self.buf.last_width(lhs) + infix.len() + self.buf.first_width(t) + suffix.len() <= shape.width
-            {
-                return Some(self.buf.cat(&[P::T(lhs), P::S(infix), P::T(t), P::S(suffix)]));
+            // `matches!` reads `a | b..=c // why` and the next alternative as one range.
+            let why = self.kind(id) == K::Range && ends_in_line_comment(first);
+            let used = self.buf.last_width(lhs) + joint + self.buf.first_width(t) + suffix.len();
+            if why || (!self.buf.is_multi(t) || allow) && used <= shape.width {
+                let (before, after) = (P::T(note.before), P::T(note.after));
+                return Some(
+                    self.buf
+                        .cat(&[P::T(lhs), before, P::S(infix), after, P::T(t), P::S(suffix)]),
+                );
             }
         }
         if self.flat_mode {
             return None;
         }
-        let indent = shape.indent.deeper(self.cfg.tab);
         let mut at = Shape::indented(self.cfg.max, indent).sub_width(shape.rhs_overhead(self.cfg.max))?;
         let sep = if front { infix.trim_start() } else { infix.trim_end() };
         if front {
             at = at.offset_left(sep.len())?;
         }
-        let t = self.rhs(r, at)?;
-        let row = P::N(indent);
-        let (a, b) = if front { (row, P::S(sep)) } else { (P::S(sep), row) };
-        Some(self.buf.cat(&[P::T(lhs), a, b, P::T(t), P::S(suffix)]))
+        let t = self.rhs(r, at.offset_left(self.buf.width(note.after))?)?;
+        let (before, sep, row) = (P::T(note.before), P::S(sep), P::N(indent));
+        let [a, b, c] = if front { [before, row, sep] } else { [sep, before, row] };
+        Some(
+            self.buf
+                .cat(&[P::T(lhs), a, b, c, P::T(note.after), P::T(t), P::S(suffix)]),
+        )
     }
 }

@@ -63,6 +63,44 @@ macro_rules! check_launch {
     };
 }
 
+/// Each row of `issues.toml` is an open issue of rustfmt that a release claims to close. A layout that opens it again breaks the claim.
+#[test]
+fn claimed_issues_of_rustfmt_stay_closed() {
+    for issue in include_str!("fixtures/issues.toml").split("\n[[issue]]\n").skip(1) {
+        println!("{}", issue.lines().next().expect("a number"));
+        let text = |key: &str| {
+            let text = issue.split_once(&format!("\n{key} = '''\n"));
+            text.map_or("", |(_, text)| text.split_once("'''").expect("the end of a text").0)
+        };
+        let edition = match issue.lines().find_map(|line| line.strip_prefix("edition = ")) {
+            None => Edition::E2024,
+            Some("\"2021\"") => Edition::E2021,
+            Some("\"2018\"") => Edition::E2018,
+            Some("\"2015\"") => Edition::E2015,
+            Some(edition) => panic!("unknown edition {edition}"),
+        };
+        for style in ["2021", "2024"] {
+            let mut settings = Settings::new(true);
+            settings.set("style_edition", Value::Text(style)).expect("a style");
+            for option in text("options").lines() {
+                let (key, value) = option.split_once(" = ").expect("a value");
+                let value = match (value, value.parse()) {
+                    ("true" | "false", _) => Value::Flag(value == "true"),
+                    (_, Ok(number)) => Value::Number(number),
+                    _ => Value::Text(value.trim_matches('"')),
+                };
+                settings.set(key, value).expect("a supported option");
+            }
+            check_layout(
+                text("source").as_bytes(),
+                text("expected").as_bytes(),
+                edition,
+                settings.options(edition),
+            );
+        }
+    }
+}
+
 /// A long one-row macro call wraps its arguments when each argument is an expression.
 /// A comparison, a shift, a try, a cast, a mutable borrow or a path in a turbofish kept the row past the limit or beside its caller.
 /// A cast and a try keep a format argument simple, so short arguments can share a row.
@@ -943,9 +981,9 @@ fn assignment_keeps_the_unary_minus() {
     }
 }
 
-/// The operator comment protects its operands. An initializer comment must not move the next statement.
+/// A comment beside an operator stays at its operand. An initializer comment must not move the next statement.
 #[test]
-fn operator_comments_keep_their_scope() {
+fn operator_comments_stay_at_their_operands() {
     let source = include_bytes!("fixtures/chain-width/operator-comments.rs");
     let expected = include_bytes!("fixtures/chain-width/operator-comments-default.rs");
     for style in STYLES {
@@ -1448,23 +1486,6 @@ fn leading_arm_comments_keep_the_body_and_style() {
 #[test]
 fn match_arm_comments_follow_the_printed_block() {
     check_default_styles!("chain-width/arm-comments");
-}
-
-/// A comment between alternatives protects the match. The old layout moved the comment and joined the alternatives.
-#[test]
-fn a_comment_between_alternatives_preserves_the_match() {
-    let source = b"fn classify() {
-    match kind {
-        File => {},
-        Directory
-        // A link can also point to a directory.
-        | Link | Mount => return location
-    }
-}
-";
-    for style in STYLES {
-        check(source, source, Edition::E2021, style);
-    }
 }
 
 /// A standalone comment can contain another arm. Attaching it to the preceding brace changes what it appears to describe.
@@ -6412,26 +6433,6 @@ fn async_macro_receiver_stays_inline() {
 #[test]
 fn nested_record_chain_moves_the_enclosing_method() {
     check_default_styles!("chain-width/forced");
-}
-
-/// A comment beside `&&` protects the whole let chain. Splitting the last operand moved it away from the comment.
-#[test]
-fn operator_comments_keep_let_chains_together() {
-    let source = b"fn f(){if let Some(a) = x
-        // Check both values.
-        && let Some(b) = y && b != a { call(); }}";
-    let expected = b"fn f() {
-    if let Some(a) = x
-        // Check both values.
-        && let Some(b) = y && b != a
-    {
-        call();
-    }
-}
-";
-    for style in STYLES {
-        check(source, expected, Edition::E2024, style);
-    }
 }
 
 /// A negated name can precede a let pattern on the same line. A field access still requires a break.
