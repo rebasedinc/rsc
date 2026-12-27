@@ -256,6 +256,8 @@ A comma at the end of a row does not count.
 
 Rows that keep their source move as one block with their first row and lose the spaces at their ends.
 Rustfmt moves only the first row.
+An attribute with an expression in its arguments, such as `#[arg(default_value_t = port())]`, keeps its rows in both tools.
+The row with its closing delimiter stands under it.
 
 ### When rustfmt measures a row from the wrong column
 

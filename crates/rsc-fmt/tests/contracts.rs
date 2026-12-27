@@ -2111,6 +2111,59 @@ fn attribute_lists_keep_their_tokens() {
     formatter_check::input(source);
 }
 
+/// Rustfmt copies the rows of an attribute whose arguments are expressions. They stayed at their old columns when the item
+/// moved. The rows now move together. The row with the closing delimiters stands under the attribute, also when rustfmt
+/// moved only the first row before, as in published files of ratatui-widgets and gungraun-runner.
+#[test]
+fn the_rows_of_an_attribute_move_with_it() {
+    let source = b"mod a {
+  #[arg(long,
+        default_value_t = port())]
+  struct B;
+#[case(
+        [1, 2].iter()
+            .sum(),
+        3 * 1,
+    )]
+    fn c(#[d(e,
+      f() + 1)] g: u8) {
+      let h = |i| {
+        #[j(
+          k + 1
+        )]
+        l(i)?;
+        m
+      };
+    }
+}
+";
+    let expected = b"mod a {
+    #[arg(long,
+          default_value_t = port())]
+    struct B;
+    #[case(
+        [1, 2].iter()
+            .sum(),
+        3 * 1,
+    )]
+    fn c(
+        #[d(e,
+          f() + 1)]
+        g: u8,
+    ) {
+        let h = |i| {
+            #[j(
+              k + 1
+            )]
+            l(i)?;
+            m
+        };
+    }
+}
+";
+    check_launch_pairs(source, expected);
+}
+
 /// A block argument can use the available line. An index or a multiline receiver determines where the next method starts.
 #[test]
 fn block_arguments_and_indexed_receivers() {

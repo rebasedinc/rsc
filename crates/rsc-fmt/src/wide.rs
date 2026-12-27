@@ -362,28 +362,31 @@ impl<'a> Engine<'a> {
             .sum()
     }
 
-    /// The source `lo..hi` of a statement that keeps it. All rows move with the statement and lose the spaces at their
-    /// ends, but a row in a literal or in a documentation comment keeps its bytes. A directive can protect the rows.
+    /// The source `lo..hi` of a statement that keeps it. All rows move with the statement.
     pub(crate) fn unchanged(&mut self, lo: u32, hi: u32, indent: Indent) -> Text {
         let source = Text::source(lo, hi);
-        let s = self.ast.text(lo, hi);
-        if !s.contains(&b'\n') {
-            return source;
-        }
-        if !self.skip_macros.is_empty() || contains(s, b"rustfmt") {
-            return source;
-        }
-        let own = self.ast.row_front(lo);
         // rustfmt lays out an outer statement when the rows of this one fit where they are.
         let fits = self.nested && !self.kept_by_rustfmt && self.past_limit(source, indent.width(), true) == 0;
-        let stays = blanks(own, self.cfg.tab) == indent.width() && self.cfg.hard.is_none() && !s.contains(&b'\t');
-        if fits || stays {
+        let own = (!fits).then(|| self.ast.row_front(lo));
+        self.moved_rows(lo, hi, own, indent)
+    }
+
+    /// The source `lo..hi` with its rows moved from the column of `own` to `indent`. They lose the spaces at their ends, but
+    /// a row in a literal or in a documentation comment keeps its bytes. A directive can protect the rows.
+    pub(crate) fn moved_rows(&mut self, lo: u32, hi: u32, own: Option<&[u8]>, indent: Indent) -> Text {
+        let s = self.ast.text(lo, hi);
+        if !s.contains(&b'\n') || !self.skip_macros.is_empty() || contains(s, b"rustfmt") {
+            return Text::source(lo, hi);
+        }
+        let is_there =
+            |own| blanks(own, self.cfg.tab) == indent.width() && self.cfg.hard.is_none() && !s.contains(&b'\t');
+        let Some(own) = own.filter(|own| !is_there(own)) else {
             return if has_loose_end(s) {
                 self.buf.bytes(&trim_rows(s))
             } else {
-                source
+                Text::source(lo, hi)
             };
-        }
+        };
         let mut fixed = lex(s, self.edition)
             .filter(|t| match t.kind {
                 Kind::Literal(_) => true,

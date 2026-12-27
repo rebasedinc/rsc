@@ -7,7 +7,7 @@ use crate::guard;
 use crate::lists::{Format, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
-use crate::text::{P, Text, pos};
+use crate::text::{P, Text, last_line, pos};
 use crate::tokens::words;
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
@@ -148,10 +148,19 @@ impl<'a> Engine<'a> {
             hi: run[run.len() - 1].hi,
             ..run[0]
         };
-        if a.meta == NONE {
+        // rustfmt has no layout for arguments that are no plain list, so a new one changes formatted code. In a macro
+        // definition it moves their rows in each run, until one row is past the limit.
+        if a.meta == NONE && self.in_definition {
             return Some(Text::source(a.lo, a.hi));
         }
-        let source = self.unchanged(a.lo, a.hi, shape.indent);
+        // The row with the closing delimiters stands under the attribute, and the other rows move with it.
+        let last = last_line(self.ast.text(a.lo, a.hi));
+        let closes = last.trim_ascii().iter().all(|b| b")]}".contains(b));
+        let own = if closes { last } else { self.ast.row_front(a.lo) };
+        let source = self.moved_rows(a.lo, a.hi, Some(own), shape.indent);
+        if a.meta == NONE {
+            return Some(source);
+        }
         let n = self.ast.get(a.meta);
         if self.skip_attrs.contains(&self.ast.text(n.a, n.b)) {
             return Some(source);

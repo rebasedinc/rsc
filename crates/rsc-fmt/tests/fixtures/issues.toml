@@ -181,6 +181,24 @@ fn width(shape: Shape) -> u32 {
 '''
 
 [[issue]]
+number = 6054
+defect = "A space at the end of a row in an attribute is an error"
+source = '''
+#[case(
+    1 + 1, 
+    2,
+)]
+fn sum(expected: u32) {}
+'''
+expected = '''
+#[case(
+    1 + 1,
+    2,
+)]
+fn sum(expected: u32) {}
+'''
+
+[[issue]]
 number = 6434
 defect = "A comment in front of the length of an array type is lost"
 source = '''
