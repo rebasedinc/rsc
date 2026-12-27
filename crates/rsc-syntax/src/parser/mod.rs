@@ -634,7 +634,7 @@ impl<'s> Parser<'s> {
         }
         u32::try_from(rest.len() + 1).expect("grammar punctuation fits")
     }
-    #[inline]
+    #[inline(always)]
     fn at(&self, spelling: &[u8]) -> bool {
         self.matched_tokens(spelling) != 0
     }

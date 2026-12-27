@@ -38,7 +38,7 @@ SETTINGS = {
     "narrow": 'max_width = 80\nuse_small_heuristics = "Off"\n',
 }
 GROUPS = ("exact", "rustfmt accepts", "rustfmt edits")
-# The share was 0.32 on 27 December 2026.
+# The share was 0.29 on arm64 on 27 December 2026. The x64 runners of GitHub measure about 1.2 times the share of arm64.
 CPU_LIMIT = 0.40
 MAX_JOBS = 256
 CRATES_PER_JOB = 200

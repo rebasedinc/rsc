@@ -34,7 +34,7 @@ pub(crate) fn stable<F: PartialEq>(
     pass: impl Fn(Ast<'_>) -> Option<(Vec<u8>, BTreeSet<u32>, F)>,
 ) -> Result<(Vec<u8>, Vec<Stop>), Stop> {
     let (source, edition) = (tree.source(), tree.edition());
-    let (ast, neighbors) = (Ast::partial(&tree), edits::neighbors(tree.root()));
+    let (ast, rows) = (Ast::partial(&tree), edits::item_rows(tree.root()));
     // A check of a formatted source needs the tree no more.
     drop(tree);
     let (mut out, over, facts) = pass(ast).ok_or(Stop::Source)?;
@@ -45,7 +45,7 @@ pub(crate) fn stable<F: PartialEq>(
         return Ok((out, over.map(|(_, stop)| stop).collect()));
     }
     // An unchanged item keeps its layout, so the checks need only the changed ones. The others follow after a defect.
-    let ([old, new], _) = edits::parts(source, &out, &neighbors);
+    let ([old, new], _) = edits::parts(source, &out, rows);
     let (old, new) = (parse(&old, edition), parse(&new, edition));
     let is_layout = |(next, _, same): (Vec<u8>, _, F)| next == new.source() && same == facts;
     if !new.diagnostics().iter().any(|d| d.rejects_parse())
