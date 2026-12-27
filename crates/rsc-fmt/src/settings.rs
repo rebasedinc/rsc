@@ -3,11 +3,12 @@
 //! [`OPTIONS`] has a row for each option of rustfmt [`Settings::RUSTFMT`]. A row holds the values that rustfmt reads, the
 //! values that this formatter supports, and the way to give up another value.
 
-use self::Migration::{Reformat, Remove, RunOnce};
+use self::Migration::{Reformat, Remove};
 use self::Values::{Compatible, Empty, Flag, List, Name, Number, Only, Version};
 use crate::{
-    GroupImports, Heuristics, HexLiteralCase, ImportsGranularity, LeadingPipes, NewlineStyle, Options, ParamsLayout,
-    ROWS, Row, SeparatorPlace, StyleEdition, TabSpaces, Width,
+    ControlBrace, GroupImports, Heuristics, HexLiteralCase, ImportsGranularity, ImportsLayout, ItemBrace, LeadingPipes,
+    NewlineStyle, Options, ParamsLayout, ROWS, Row, SeparatorPlace, StyleEdition, TabSpaces, TrailingComma,
+    TrailingZero, Width,
 };
 use core::fmt;
 use rsc_syntax::Edition;
@@ -51,8 +52,6 @@ pub enum Values {
 /// What a project does with a key that the formatter does not support.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Migration {
-    /// Run rustfmt with the key once more. Then remove the key. The formatter keeps the result.
-    RunOnce,
     /// Remove the key. The formatter then writes its own layout.
     Reformat,
     /// Remove the key. It has no effect on the layout.
@@ -107,6 +106,9 @@ pub struct Settings {
     doc_code: bool,
     doc_width: u16,
     doc_heuristics: Option<Heuristics>,
+    /// The keys `format_generated_files` and `generated_marker_line_search_limit`.
+    keeps_generated: bool,
+    generated_rows: usize,
 }
 
 impl Settings {
@@ -129,6 +131,8 @@ impl Settings {
             doc_code: false,
             doc_width: 100,
             doc_heuristics: None,
+            keeps_generated: false,
+            generated_rows: 5,
         }
     }
 
@@ -173,6 +177,17 @@ impl Settings {
                 "disable_all_formatting" => options.disable_all_formatting = on,
                 "normalize_doc_attributes" => options.normalize_doc_attributes = on,
                 "format_strings" => options.format_strings = on,
+                "format_macro_bodies" => options.format_macro_bodies = on,
+                "empty_item_single_line" => options.empty_item_single_line = on,
+                "struct_lit_single_line" => options.struct_lit_single_line = on,
+                "fn_single_line" => options.fn_single_line = on,
+                "where_single_line" => options.where_single_line = on,
+                "space_before_colon" => options.space_before_colon = on,
+                "space_after_colon" => options.space_after_colon = on,
+                "spaces_around_ranges" => options.spaces_around_ranges = on,
+                "combine_control_expr" => options.combine_control_expr = on,
+                "match_arm_indent" => options.match_arm_indent = on,
+                "format_generated_files" => self.keeps_generated = !on,
                 "format_code_in_doc_comments" => self.doc_code = on,
                 "merge_imports" => self.merge = on,
                 _ => {}
@@ -180,6 +195,8 @@ impl Settings {
             Value::Number(n) => {
                 // No row has more columns than this.
                 let columns = u16::try_from(n).unwrap_or(u16::MAX);
+                // A number of blank rows has a bound, because `blank_lines_lower_bound` adds them.
+                let blank = u8::try_from(n).unwrap_or(u8::MAX);
                 match key {
                     "max_width" => options.width.max = columns,
                     "tab_spaces" => options.tab_spaces = TabSpaces::new(columns.into()).unwrap_or(TabSpaces::DEFAULT),
@@ -187,6 +204,14 @@ impl Settings {
                     "doc_comment_code_block_width" => self.doc_width = columns,
                     "short_array_element_width_threshold" => {
                         options.short_array_element_width_threshold = columns.into();
+                    }
+                    "struct_field_align_threshold" => options.struct_field_align_threshold = columns.into(),
+                    "enum_discrim_align_threshold" => options.enum_discrim_align_threshold = columns.into(),
+                    "inline_attribute_width" => options.inline_attribute_width = columns.into(),
+                    "blank_lines_lower_bound" => options.blank_lines_lower_bound = blank,
+                    "blank_lines_upper_bound" => options.blank_lines_upper_bound = blank,
+                    "generated_marker_line_search_limit" => {
+                        self.generated_rows = usize::try_from(n).unwrap_or(usize::MAX);
                     }
                     _ => {
                         if let Some((_, row)) = ROW_WIDTHS.iter().find(|(name, _)| *name == key) {
@@ -257,6 +282,32 @@ impl Settings {
                     }
                     "group_imports" if is("StdExternalCrate") => options.group_imports = GroupImports::StdExternalCrate,
                     "group_imports" if is("One") => options.group_imports = GroupImports::One,
+                    "imports_layout" if is("Vertical") => options.imports_layout = ImportsLayout::Vertical,
+                    "imports_layout" if is("Horizontal") => options.imports_layout = ImportsLayout::Horizontal,
+                    "imports_layout" if is("HorizontalVertical") => {
+                        options.imports_layout = ImportsLayout::HorizontalVertical;
+                    }
+                    "imports_indent" => options.visual_imports = is("Visual"),
+                    "type_punctuation_density" => options.compressed_types = is("Compressed"),
+                    "brace_style" if is("AlwaysNextLine") => options.brace_style = ItemBrace::AlwaysNextLine,
+                    "brace_style" if is("PreferSameLine") => options.brace_style = ItemBrace::PreferSameLine,
+                    "control_brace_style" if is("AlwaysNextLine") => {
+                        options.control_brace_style = ControlBrace::AlwaysNextLine;
+                    }
+                    "control_brace_style" if is("ClosingNextLine") => {
+                        options.control_brace_style = ControlBrace::ClosingNextLine;
+                    }
+                    "trailing_comma" if is("Always") => options.trailing_comma = TrailingComma::Always,
+                    "trailing_comma" if is("Never") => options.trailing_comma = TrailingComma::Never,
+                    "float_literal_trailing_zero" if is("Always") => {
+                        options.float_literal_trailing_zero = TrailingZero::Always;
+                    }
+                    "float_literal_trailing_zero" if is("IfNoPostfix") => {
+                        options.float_literal_trailing_zero = TrailingZero::IfNoPostfix;
+                    }
+                    "float_literal_trailing_zero" if is("Never") => {
+                        options.float_literal_trailing_zero = TrailingZero::Never;
+                    }
                     "binop_separator" if is("Back") => options.binop_separator = SeparatorPlace::Back,
                     "edition" if is("2015") => self.edition = Some(Edition::E2015),
                     "edition" if is("2018") => self.edition = Some(Edition::E2018),
@@ -305,6 +356,7 @@ impl Settings {
             format_code_in_doc_comments: self
                 .doc_code
                 .then(|| width(doc_width, self.doc_heuristics.unwrap_or(heuristics))),
+            generated_rows: if self.keeps_generated { self.generated_rows } else { 0 },
             ..self.options
         }
     }
@@ -348,7 +400,6 @@ impl fmt::Display for Values {
         match *self {
             Self::Flag => f.write_str("`true` or `false`"),
             Self::Only(on) => write!(f, "`{on}`"),
-            Self::Number(first, last) if first == last => write!(f, "{first}"),
             Self::Number(0, usize::MAX) => f.write_str("a whole number"),
             Self::Number(first, usize::MAX) => write!(f, "a number from {first}"),
             Self::Number(first, last) => write!(f, "a number from {first} through {last}"),
@@ -490,31 +541,21 @@ static OPTIONS: [Known; 87] = [
     stable("format_strings", Flag),
     // A matcher keeps its source with both values.
     stable("format_macro_matchers", Flag),
-    nightly("format_macro_bodies", Flag, Only(true), Reformat),
+    stable("format_macro_bodies", Flag),
     nightly("skip_macro_invocations", List, Empty, Reformat),
     stable("hex_literal_case", Name(&["Preserve", "Upper", "Lower"])),
-    nightly(
+    stable(
         "float_literal_trailing_zero",
         Name(&["Preserve", "Always", "IfNoPostfix", "Never"]),
-        Name(&["Preserve"]),
-        RunOnce,
     ),
-    nightly("empty_item_single_line", Flag, Only(true), Reformat),
-    nightly("struct_lit_single_line", Flag, Only(true), Reformat),
-    nightly("fn_single_line", Flag, Only(false), Reformat),
-    nightly("where_single_line", Flag, Only(false), Reformat),
-    nightly("imports_indent", INDENTS, Name(&["Block"]), Reformat),
-    nightly(
+    stable("empty_item_single_line", Flag),
+    stable("struct_lit_single_line", Flag),
+    stable("fn_single_line", Flag),
+    stable("where_single_line", Flag),
+    stable("imports_indent", INDENTS),
+    stable(
         "imports_layout",
-        Name(&[
-            "Mixed",
-            "Vertical",
-            "Horizontal",
-            "HorizontalVertical",
-            "LimitedHorizontalVertical",
-        ]),
-        Name(&["Mixed"]),
-        Reformat,
+        Name(&["Mixed", "Vertical", "Horizontal", "HorizontalVertical"]),
     ),
     stable(
         "imports_granularity",
@@ -526,50 +567,36 @@ static OPTIONS: [Known; 87] = [
     // This formatter keeps the order of the modules with both values.
     stable("reorder_modules", Flag),
     stable("reorder_impl_items", Flag),
-    nightly(
-        "type_punctuation_density",
-        Name(&["Wide", "Compressed"]),
-        Name(&["Wide"]),
-        Reformat,
-    ),
-    nightly("space_before_colon", Flag, Only(false), Reformat),
-    nightly("space_after_colon", Flag, Only(true), Reformat),
-    nightly("spaces_around_ranges", Flag, Only(false), Reformat),
+    stable("type_punctuation_density", Name(&["Wide", "Compressed"])),
+    stable("space_before_colon", Flag),
+    stable("space_after_colon", Flag),
+    stable("spaces_around_ranges", Flag),
     stable("binop_separator", Name(&["Front", "Back"])),
     stable("remove_nested_parens", Flag),
-    nightly("combine_control_expr", Flag, Only(true), Reformat),
+    stable("combine_control_expr", Flag),
     stable("short_array_element_width_threshold", NUMBER),
     stable("overflow_delimited_expr", Flag),
-    nightly("struct_field_align_threshold", NUMBER, Number(0, 0), Reformat),
-    nightly("enum_discrim_align_threshold", NUMBER, Number(0, 0), Reformat),
+    stable("struct_field_align_threshold", NUMBER),
+    stable("enum_discrim_align_threshold", NUMBER),
     stable("match_arm_blocks", Flag),
     stable("match_arm_leading_pipes", Name(&["Never", "Always", "Preserve"])),
-    nightly("match_arm_indent", Flag, Only(true), Reformat),
+    stable("match_arm_indent", Flag),
     stable("force_multiline_blocks", Flag),
     stable("fn_params_layout", PARAMETERS),
     stable("fn_args_layout", PARAMETERS),
-    nightly(
+    stable(
         "brace_style",
         Name(&["SameLineWhere", "AlwaysNextLine", "PreferSameLine"]),
-        Name(&["SameLineWhere"]),
-        Reformat,
     ),
-    nightly(
+    stable(
         "control_brace_style",
         Name(&["AlwaysSameLine", "AlwaysNextLine", "ClosingNextLine"]),
-        Name(&["AlwaysSameLine"]),
-        Reformat,
     ),
     stable("trailing_semicolon", Flag),
-    nightly(
-        "trailing_comma",
-        Name(&["Vertical", "Always", "Never"]),
-        Name(&["Vertical"]),
-        Reformat,
-    ),
+    stable("trailing_comma", Name(&["Vertical", "Always", "Never"])),
     stable("match_block_trailing_comma", Flag),
-    nightly("blank_lines_upper_bound", NUMBER, Number(1, 1), Reformat),
-    nightly("blank_lines_lower_bound", NUMBER, Number(0, 0), Reformat),
+    stable("blank_lines_upper_bound", NUMBER),
+    stable("blank_lines_lower_bound", NUMBER),
     stable("edition", EDITIONS),
     partial(
         "style_edition",
@@ -577,9 +604,8 @@ static OPTIONS: [Known; 87] = [
         EDITIONS,
     ),
     nightly("version", VERSIONS, VERSIONS, Reformat),
-    nightly("inline_attribute_width", NUMBER, Number(0, 0), Reformat),
-    nightly("format_generated_files", Flag, Only(true), Reformat),
-    // With `format_generated_files`, it has no effect.
+    stable("inline_attribute_width", NUMBER),
+    stable("format_generated_files", Flag),
     stable("generated_marker_line_search_limit", NUMBER),
     stable("merge_derives", Flag),
     // Since Rust 2018, `try!` is no macro call. `r#try!(x)` stays.
@@ -655,6 +681,8 @@ mod tests {
                     Value::Text(stable),
                     form.trim_matches(['[', ']'])
                         .split('|')
+                        // Rustfmt cannot read this name.
+                        .filter(|name| *name != "LimitedHorizontalVertical")
                         .map(|name| Value::Text(name.trim_end_matches(" (unstable)")))
                         .collect(),
                     Value::Text("a"),

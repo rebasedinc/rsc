@@ -65,7 +65,7 @@ impl<'a> Engine<'a> {
             What::Pat | What::Element => self.pat(id, shape),
             What::Type => self.generic_arg(id, shape),
             What::Param => self.gen_param(id, shape),
-            What::Field => self.field_def(id, shape),
+            What::Field => self.field_def(id, shape, 0),
             What::Meta => self.meta(id, shape),
         }
     }
@@ -126,7 +126,7 @@ impl<'a> Engine<'a> {
                 let t = if i < 16 { texts[i] } else { more[i - 16] };
                 self.buf.push(P::T(t));
             }
-            if d.force == Some(Trailing::Always) && count > 0 {
+            if d.force.unwrap_or(self.cfg.trailing) == Trailing::Always && count > 0 {
                 self.buf.push(P::S(","));
             }
             self.buf.push(P::S(d.close));
@@ -167,7 +167,7 @@ impl<'a> Engine<'a> {
         };
         let tactic = self.overflow_last(d, &mut items, one_line_shape, one_line_width, nested);
         let mut f = Format::new(nested, tactic);
-        f.trailing = d.force.unwrap_or(Trailing::Vertical);
+        f.trailing = d.force.unwrap_or(self.cfg.trailing);
         f.ends_with_newline = matches!(tactic, Tactic::Vertical | Tactic::Mixed);
         let list = self.write_list(&items, &f)?;
 
@@ -388,17 +388,8 @@ impl<'a> Engine<'a> {
             // `const {}` is another expression in rustc.
             K::Block => n.flags & CONST == 0,
             K::Closure | K::TryAs => true,
-            K::Match
-            | K::If
-            | K::For
-            | K::Loop
-            | K::While
-            | K::Array
-            | K::Struct
-            | K::Mac
-            | K::Call
-            | K::MethodCall
-            | K::Tup => count == 1,
+            K::If | K::For | K::Loop | K::While => count == 1 && self.cfg.options.combine_control_expr,
+            K::Match | K::Array | K::Struct | K::Mac | K::Call | K::MethodCall | K::Tup => count == 1,
             K::ArgType => self.can_overflow_type(self.ast.kid(id, 0), count),
             K::ArgItem => count == 1,
             _ => false,

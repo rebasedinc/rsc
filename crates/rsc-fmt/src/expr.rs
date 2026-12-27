@@ -2,11 +2,12 @@
 
 use crate::blocks::row;
 use crate::comments::code_rows;
+use crate::items::{column, mark_groups};
 use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, last_line_extendable, pos};
-use crate::{Engine, HexLiteralCase, R, Row, strings};
+use crate::{ControlBrace, Engine, HexLiteralCase, R, Row, TrailingZero, strings};
 use alloc::vec;
 use alloc::vec::Vec;
 use rsc_syntax::ast::{ASYNC, CONST, EXTERN, GEN, Id, K, MOVE, NONE, TRY, UNSAFE, USE};
@@ -47,6 +48,17 @@ struct Flow {
     other: Id,
     nested: bool,
     single: bool,
+}
+
+/// The operator of a range with a space in front of it and behind it, or without them.
+pub(crate) fn range_operator(source: &[u8], before: bool, after: bool) -> &'static str {
+    let all = match source {
+        b".." => " .. ",
+        b"..." => " ... ",
+        _ => " ..= ",
+    };
+    let front = if before { all } else { all.trim_start() };
+    if after { front } else { front.trim_end() }
 }
 
 impl<'a> Engine<'a> {
@@ -292,7 +304,8 @@ impl<'a> Engine<'a> {
         } else if fills {
             self.buf.bytes(&strings::fill(s, shape, self.cfg))
         } else {
-            self.hex(s).unwrap_or_else(|| self.source(id))
+            let changed = self.hex(s).or_else(|| Some(self.buf.bytes(&self.float(s)?)));
+            changed.unwrap_or_else(|| self.source(id))
         };
         if self.flat_mode {
             return (!self.buf.is_multi(t)).then_some(t);
@@ -331,6 +344,31 @@ impl<'a> Engine<'a> {
             digits.make_ascii_lowercase();
         }
         Some(self.buf.bytes(&text))
+    }
+
+    /// `rewrite_float_lit`: the digits behind the point as `float_literal_trailing_zero` wants them. `1f64` is a float too.
+    fn float(&self, literal: &[u8]) -> Option<Vec<u8>> {
+        let style = self.cfg.options.float_literal_trailing_zero;
+        let is_number = literal[0].is_ascii_digit() && !matches!(literal, [b'0', b'x' | b'o' | b'b', ..]);
+        if style == TrailingZero::Preserve || self.exact || !is_number {
+            return None;
+        }
+        let digits = |s: &[u8]| s.iter().take_while(|b| b.is_ascii_digit() || **b == b'_').count();
+        let (whole, rest) = literal.split_at(digits(literal));
+        let (fraction, rest) = match rest.strip_prefix(b".") {
+            Some(rest) => rest.split_at(digits(rest)),
+            None if matches!(rest, [b'e' | b'E' | b'f', ..]) => rest.split_at(0),
+            None => return None,
+        };
+        let zero = fraction.iter().all(|b| matches!(b, b'0' | b'_'));
+        let point = !zero || rest.is_empty() || style == TrailingZero::Always;
+        let fraction: &[u8] = match fraction {
+            _ if !point || zero && style == TrailingZero::Never => b"",
+            b"" => b"0",
+            _ => fraction,
+        };
+        let point: &[u8] = if point { b"." } else { b"" };
+        Some([whole, point, fraction, rest].concat())
     }
 
     /// The text in front of an open parenthesis. A text that is too wide leaves room for the parenthesis.
@@ -460,25 +498,18 @@ impl<'a> Engine<'a> {
     /// Is the node a number that ends with `.`?
     pub(crate) fn float_ends_in_dot(&self, id: Id) -> bool {
         let n = self.ast.get(id);
-        n.kind == K::Lit && self.ast.text(n.lo, n.hi).ends_with(b".")
+        let source = self.ast.text(n.lo, n.hi);
+        n.kind == K::Lit && self.float(source).as_deref().unwrap_or(source).ends_with(b".")
     }
 
     fn range(&mut self, id: Id, shape: Shape) -> R {
         let n = self.ast.get(id);
         let [lhs, rhs] = [self.ast.kid(id, 0), self.ast.kid(id, 1)];
-        let closed = self.ast.text(n.a, n.b).ends_with(b"=");
-        let before = lhs != NONE && self.needs_space_before_range(lhs);
-        let after = rhs != NONE && self.kind(rhs) == K::Range && self.ast.kid(rhs, 0) == NONE;
-        let op = match (before, closed, after) {
-            (false, false, false) => "..",
-            (false, false, true) => ".. ",
-            (false, true, false) => "..=",
-            (false, true, true) => "..= ",
-            (true, false, false) => " ..",
-            (true, false, true) => " .. ",
-            (true, true, false) => " ..=",
-            (true, true, true) => " ..= ",
-        };
+        let spaces = self.cfg.options.spaces_around_ranges;
+        let before = lhs != NONE && (spaces || self.needs_space_before_range(lhs));
+        let is_open = |id| self.kind(id) == K::Range && self.ast.kid(id, 0) == NONE;
+        let after = rhs != NONE && (spaces || is_open(rhs));
+        let op = range_operator(self.ast.text(n.a, n.b), before, after);
         match (lhs, rhs) {
             (NONE, NONE) => Some(self.buf.cat(&[P::S(op)])),
             (NONE, rhs) => self.prefixed(op, rhs, shape),
@@ -618,14 +649,27 @@ impl<'a> Engine<'a> {
         let room = h.map_or(0, |s| s.width);
         let last = self.kind(fields[fields.len() - 1]);
         let has_base = matches!(last, K::FieldBase | K::FieldRest);
+        let options = self.cfg.options;
+        let trailing = if has_base || self.keeps_tokens() && !self.comma_at_end(n.a + 1, n.hi - 1) {
+            Trailing::Never
+        } else {
+            self.cfg.trailing
+        };
+        let columns = self.columns(fields);
         if self.flat_mode {
-            if self.ast.has_comment(n.a, n.hi) {
+            if self.ast.has_comment(n.a, n.hi) || !options.struct_lit_single_line || columns.iter().any(|c| c.1) {
                 return None;
             }
             let mut texts = Vec::with_capacity(fields.len());
             for f in fields {
-                texts.push(self.field_init(*f, v)?);
+                texts.push(self.field_init(*f, v, 0)?);
             }
+            // Rustfmt selects the rows with the columns that only a field on its own row has.
+            let gaps = columns.iter().zip(fields).map(|((column, _), f)| {
+                let name = self.ast.get(*f);
+                column.saturating_sub(self.buf.width(Text::source(name.a, name.b)))
+            });
+            let gaps: usize = gaps.sum();
             let start = self.buf.out.len();
             self.buf.push(P::T(path));
             self.buf.push(P::S(" { "));
@@ -636,17 +680,20 @@ impl<'a> Engine<'a> {
                 }
                 self.buf.push(P::T(*t));
             }
-            if self.buf.out.len() - first > self.cfg.row(Row::Record) {
+            if trailing == Trailing::Always {
+                self.buf.push(P::S(","));
+            }
+            if self.buf.out.len() - first + gaps > self.cfg.row(Row::Record) {
                 return None;
             }
             self.buf.push(P::S(" }"));
             let t = self.buf.since(start);
-            self.slack = self.slack.max(self.buf.extra_bytes(t));
+            self.slack = self.slack.max(self.buf.extra_bytes(t) + gaps);
             return Some(t);
         }
         let mut texts = Vec::with_capacity(fields.len());
-        for f in fields {
-            texts.push(self.freely(|e| e.field_init(*f, v)));
+        for (i, f) in fields.iter().enumerate() {
+            texts.push(self.freely(|e| e.field_init(*f, v, column(&columns, i))));
         }
         let mut items: Vec<Item> = if self.ast.has_comment(n.a, n.hi) {
             let spans: Vec<(u32, u32)> = fields.iter().map(|f| (ast.lo(*f), ast.get(*f).hi)).collect();
@@ -656,21 +703,19 @@ impl<'a> Engine<'a> {
             self.mark_blanks(&mut items, fields);
             items
         };
-        let tactic = match h {
-            Some(h) => self.tactic(&items, Wish::HorizontalVertical, 2, h.width),
-            None => Tactic::Vertical,
-        };
+        let one = mark_groups(&mut items, &columns, room);
+        let tactic = self.record_tactic(&items, h.map(|_| one));
+        if tactic == Tactic::Horizontal && !columns.is_empty() {
+            for (item, f) in items.iter_mut().zip(fields) {
+                item.text = self.freely(|e| e.field_init(*f, v, 0));
+            }
+        }
         let at = match (tactic, h) {
             (Tactic::Horizontal, Some(h)) => h,
             _ => v,
         };
         let mut f = Format::new(at, tactic);
-        let no_comma = self.keeps_tokens() && !self.comma_at_end(n.a + 1, n.hi - 1);
-        f.trailing = if no_comma || has_base {
-            Trailing::Never
-        } else {
-            Trailing::Vertical
-        };
+        f.trailing = trailing;
         f.ends_with_newline = tactic == Tactic::Vertical;
         f.preserve_newline = true;
         if tactic != Tactic::Vertical {
@@ -679,7 +724,7 @@ impl<'a> Engine<'a> {
             }
         }
         let list = self.write_list(&items, &f)?;
-        if self.buf.is_multi(list) || list.len() > room {
+        if self.buf.is_multi(list) || list.len() > room || !options.struct_lit_single_line {
             return Some(self.buf.cat(&[
                 P::T(path),
                 P::S(" {"),
@@ -692,6 +737,16 @@ impl<'a> Engine<'a> {
         Some(self.buf.cat(&[P::T(path), P::S(" { "), P::T(list), P::S(" }")]))
     }
 
+    /// `struct_lit_tactic`: the rows of the fields. `room` is the width of a single row.
+    pub(crate) fn record_tactic(&self, items: &[Item], room: Option<usize>) -> Tactic {
+        match room {
+            Some(room) if self.cfg.options.struct_lit_single_line => {
+                self.tactic(items, Wish::HorizontalVertical, 2, room)
+            }
+            _ => Tactic::Vertical,
+        }
+    }
+
     /// Mark the items in front of a blank row. Only for a list without comments.
     pub(crate) fn mark_blanks(&self, items: &mut [Item], ids: &[Id]) {
         for i in 1..ids.len() {
@@ -700,8 +755,8 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// `rewrite_field`.
-    fn field_init(&mut self, id: Id, v: Shape) -> R {
+    /// `rewrite_field`. The value starts at least at the place that `column` gives to it.
+    fn field_init(&mut self, id: Id, v: Shape, column: usize) -> R {
         let n = self.ast.get(id);
         match n.kind {
             K::FieldRest => return Some(self.buf.cat(&[P::S("..")])),
@@ -725,9 +780,10 @@ impl<'a> Engine<'a> {
         let x = self.ast.kid(id, 0);
         let name = Text::source(n.a, n.b);
         let mut t = name;
-        if x != NONE && !self.is_short_field(name, x) {
-            t = match self.expr(x, shape.offset_left(name.len() + 2)?) {
-                Some(x) => self.buf.cat(&[P::T(name), P::S(": "), P::T(x)]),
+        if self.has_value(id) {
+            let gap = column.saturating_sub(self.buf.width(name));
+            t = match self.expr(x, shape.offset_left(name.len() + self.cfg.colon.len() + gap)?) {
+                Some(x) => self.buf.cat(&[P::T(name), P::S(self.colon(x)), P::Gap(gap), P::T(x)]),
                 None if self.flat_mode => return None,
                 None => {
                     let indent = shape.indent.deeper(self.cfg.tab);
@@ -743,16 +799,20 @@ impl<'a> Engine<'a> {
         Some(t)
     }
 
-    /// Does the project want `x` for the field `x: x`? A fragment of a macro definition can stand for an integer, which
-    /// needs the value.
-    fn is_short_field(&self, name: Text, x: Id) -> bool {
-        let n = self.ast.get(x);
-        self.cfg.options.use_field_init_shorthand
+    /// Has a field of a record expression a value of its own? The project can want `x` for the field `x: x`. A fragment of
+    /// a macro definition can stand for an integer, which needs the value.
+    pub(crate) fn has_value(&self, field: Id) -> bool {
+        let x = self.ast.kid(field, 0);
+        if x == NONE {
+            return false;
+        }
+        let (n, name) = (self.ast.get(x), self.ast.get(field));
+        !(self.cfg.options.use_field_init_shorthand
             && n.kind == K::Path
-            && self.ast.text(n.lo, n.hi) == self.buf.get(name)
+            && self.ast.text(n.lo, n.hi) == self.ast.text(name.a, name.b)
             && self.ast.attrs(x).is_empty()
             && !self.keeps_tokens()
-            && !self.is_opaque(x)
+            && !self.is_opaque(x))
     }
 
     // Assignments.
@@ -1006,7 +1066,8 @@ impl<'a> Engine<'a> {
         } else {
             self.pat_expr(f, constr, offset)?
         };
-        let budget = max.saturating_sub(constr.used_width() + offset + 2);
+        let own_row = self.cfg.options.control_brace_style == ControlBrace::AlwaysNextLine;
+        let budget = max.saturating_sub(constr.used_width() + offset + if own_row { 0 } else { 2 });
         let s = self.buf.get(cond);
         let multi = s.contains(&b'\n');
         let row = last_line(s);
@@ -1015,7 +1076,8 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
-        let brace_row = (multi || s.len() > budget) && (!last_line_extendable(s) || blanks > shape.used_width());
+        let brace_row =
+            own_row || (multi || s.len() > budget) && (!last_line_extendable(s) || blanks > shape.used_width());
         if f.single
             && let Some(t) = self.single_line_if(f, cond, shape.width)
             && t.len() <= self.cfg.row(Row::IfElse)
@@ -1103,9 +1165,10 @@ impl<'a> Engine<'a> {
                 break;
             }
             let (lo, hi) = (self.ast.get(f.block).hi, self.ast.lo(f.other));
-            parts.push(P::T(self.else_kw(lo, hi, false, shape.indent)));
+            let is_last = self.kind(f.other) != K::If;
+            parts.push(P::T(self.else_kw(lo, hi, false, is_last, shape.indent)));
             shape = Shape::indented(self.cfg.max, shape.indent);
-            if self.kind(f.other) != K::If {
+            if is_last {
                 let at = Shape {
                     width: shape.width.min(1),
                     ..shape
@@ -1119,11 +1182,14 @@ impl<'a> Engine<'a> {
         Some(self.buf.cat(&parts))
     }
 
-    /// `rewrite_else_kw_with_comments`.
-    pub(crate) fn else_kw(&mut self, lo: u32, hi: u32, new_row: bool, indent: Indent) -> Text {
-        let front = if new_row { P::N(indent) } else { P::S(" ") };
+    /// `rewrite_else_kw_with_comments`. `is_last`: no `if` stands behind this `else`.
+    pub(crate) fn else_kw(&mut self, lo: u32, hi: u32, new_row: bool, is_last: bool, indent: Indent) -> Text {
+        let style = self.cfg.options.control_brace_style;
+        let gap = |new_row| if new_row { P::N(indent) } else { P::S(" ") };
+        let front = gap(new_row || style != ControlBrace::AlwaysSameLine);
+        let back = gap(is_last && style == ControlBrace::AlwaysNextLine);
         if !self.ast.has_comment(lo, hi) {
-            return self.buf.cat(&[front, P::S("else ")]);
+            return self.buf.cat(&[front, P::S("else"), back]);
         }
         let shape = Shape::indented(self.cfg.max, indent);
         let end = self.after_byte(lo, b'e') + 3;
@@ -1136,7 +1202,7 @@ impl<'a> Engine<'a> {
         self.buf.out.extend_from_slice(&before);
         self.buf.push(P::S("else"));
         if after.is_empty() {
-            self.buf.push(P::S(" "));
+            self.buf.push(back);
         }
         self.buf.out.extend_from_slice(&after);
         self.buf.since(start)

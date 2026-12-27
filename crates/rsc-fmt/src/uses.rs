@@ -1,10 +1,10 @@
 //! Imports: the imports of a group, the order of their names and the rows of their lists.
 
 use crate::comments::digest;
-use crate::lists::{Format, Item, Tactic, Trailing, Wish};
+use crate::lists::{Format, Item, Tactic, Wish, ends_in_line_comment};
 use crate::shape::Shape;
 use crate::text::{P, Text};
-use crate::{Engine, GroupImports, ImportsGranularity, R};
+use crate::{Engine, GroupImports, ImportsGranularity, ImportsLayout, R};
 use alloc::borrow::ToOwned;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -543,10 +543,15 @@ impl<'a> Engine<'a> {
 
     /// `rewrite_nested_use_tree`.
     fn use_list(&mut self, list: &[Tree<'a>], shape: Shape) -> R {
-        let inner = shape
-            .block_indent(self.cfg.tab)
-            .with_max_width(self.cfg.max)
-            .sub_width(1)?;
+        let options = self.cfg.options;
+        let inner = if options.visual_imports {
+            shape.visual_indent(0)
+        } else {
+            shape
+                .block_indent(self.cfg.tab)
+                .with_max_width(self.cfg.max)
+                .sub_width(1)?
+        };
         let mut items = Vec::with_capacity(list.len());
         for tree in list {
             let text = self.use_text(tree, inner)?;
@@ -557,23 +562,32 @@ impl<'a> Engine<'a> {
         }
         let nested = list.iter().any(|t| matches!(t.path.last(), Some(Seg::List(_))));
         let room = if nested { 0 } else { shape.width.saturating_sub(2) };
-        let mut f = Format::new(inner, self.tactic(&items, Wish::Mixed, 2, room));
-        f.ends_with_newline = f.tactic != Tactic::Horizontal;
-        f.trailing = if f.ends_with_newline {
-            Trailing::Vertical
-        } else {
-            Trailing::Never
+        let wish = match options.imports_layout {
+            ImportsLayout::Mixed => Wish::Mixed,
+            ImportsLayout::Vertical => Wish::Vertical,
+            ImportsLayout::Horizontal => Wish::Horizontal,
+            ImportsLayout::HorizontalVertical => Wish::HorizontalVertical,
         };
+        let mut f = Format::new(inner, self.tactic(&items, wish, 2, room));
+        f.ends_with_newline = !options.visual_imports && f.tactic != Tactic::Horizontal;
+        if f.ends_with_newline {
+            f.trailing = self.cfg.trailing;
+        }
         f.preserve_newline = true;
         f.nested = nested;
         let t = self.write_list(&items, &f)?;
-        if self.buf.is_multi(t) || t.len() > room || f.tactic == Tactic::Vertical {
+        if !options.visual_imports && (self.buf.is_multi(t) || t.len() > room || f.tactic == Tactic::Vertical) {
             return Some(
                 self.buf
                     .cat(&[P::S("{"), P::N(inner.indent), P::T(t), P::N(shape.indent), P::S("}")]),
             );
         }
-        Some(self.buf.cat(&[P::S("{"), P::T(t), P::S("}")]))
+        let close = if ends_in_line_comment(self.buf.get(t)) {
+            P::N(shape.indent)
+        } else {
+            P::S("")
+        };
+        Some(self.buf.cat(&[P::S("{"), P::T(t), close, P::S("}")]))
     }
 
     /// `rewrite_top_level` without the attributes. An import keeps its source when its layout has no place for a

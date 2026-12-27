@@ -1,5 +1,6 @@
 //! Patterns.
 
+use crate::expr::range_operator;
 use crate::lists::{Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
@@ -228,19 +229,9 @@ impl<'a> Engine<'a> {
     fn pat_range(&mut self, id: Id, shape: Shape) -> R {
         let n = self.ast.get(id);
         let [lhs, rhs] = [self.ast.kid(id, 0), self.ast.kid(id, 1)];
-        let op = self.ast.text(n.a, n.b);
-        let op = match op {
-            b".." => "..",
-            b"..." => "...",
-            _ => "..=",
-        };
-        let space = lhs != NONE && self.ends_in_dot(lhs);
-        let op = match (space, op) {
-            (true, "..") => " ..",
-            (true, "...") => " ...",
-            (true, _) => " ..=",
-            _ => op,
-        };
+        let spaces = self.cfg.options.spaces_around_ranges;
+        let before = lhs != NONE && (spaces || self.ends_in_dot(lhs));
+        let op = range_operator(self.ast.text(n.a, n.b), before, spaces && rhs != NONE);
         match (lhs, rhs) {
             (NONE, NONE) => Some(self.source(id)),
             (NONE, rhs) => {
@@ -355,6 +346,9 @@ impl<'a> Engine<'a> {
             texts.push(t);
         }
         if self.flat_mode {
+            if !self.cfg.options.struct_lit_single_line {
+                return None;
+            }
             let start = self.buf.out.len();
             self.buf.push(P::T(path));
             self.buf.push(P::S(" { "));
@@ -367,6 +361,8 @@ impl<'a> Engine<'a> {
             }
             if rest {
                 self.buf.push(P::S(if fields.is_empty() { ".." } else { ", .." }));
+            } else if self.cfg.trailing == Trailing::Always {
+                self.buf.push(P::S(","));
             }
             if self.buf.out.len() - first > self.cfg.row(Row::Record) {
                 return None;
@@ -386,10 +382,7 @@ impl<'a> Engine<'a> {
             self.mark_blanks(&mut items, fields);
             items
         };
-        let tactic = match h {
-            Some(h) => self.tactic(&items, Wish::HorizontalVertical, 2, h.width),
-            None => Tactic::Vertical,
-        };
+        let tactic = self.record_tactic(&items, h.map(|h| h.width));
         let at = match (tactic, h) {
             (Tactic::Horizontal, Some(h)) => h,
             _ => v,
@@ -400,7 +393,7 @@ impl<'a> Engine<'a> {
             }
         }
         let mut f = crate::lists::Format::new(at, tactic);
-        f.trailing = Trailing::Vertical;
+        f.trailing = self.cfg.trailing;
         f.ends_with_newline = tactic == Tactic::Vertical;
         f.preserve_newline = true;
         let comma = f.needs_trailing();
@@ -415,7 +408,7 @@ impl<'a> Engine<'a> {
                 self.buf.cat(&[P::T(list), P::S(if comma { " .." } else { ", .." })])
             };
         }
-        if self.buf.is_multi(list) || list.len() > room {
+        if self.buf.is_multi(list) || list.len() > room || !self.cfg.options.struct_lit_single_line {
             return Some(self.buf.cat(&[
                 P::T(path),
                 P::S(" {"),

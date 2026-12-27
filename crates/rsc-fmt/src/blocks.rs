@@ -6,7 +6,7 @@ use crate::lists::ends_in_line_comment;
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, pos};
 use crate::wide::Wide;
-use crate::{Cfg, Engine, R, Row};
+use crate::{Cfg, Engine, Options, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::ast::{ASYNC, CONST, GEN, Id, K, NONE, SEMI, TRY};
 
@@ -17,17 +17,12 @@ pub(crate) fn newlines(s: &[u8]) -> usize {
     s.iter().filter(|b| **b == b'\n').count()
 }
 
-/// `push_vertical_spaces`: at least one line end and at most one blank row.
-fn vertical(out: &mut Vec<u8>, n: usize) {
+/// `push_vertical_spaces`: at least one line end, and the blank rows that the project permits.
+fn vertical(out: &mut Vec<u8>, n: usize, options: &Options) {
     let before = out.iter().rev().take_while(|b| **b == b'\n').count();
-    let n = if n + before > 2 {
-        2usize.saturating_sub(before)
-    } else if n + before < 1 {
-        1
-    } else {
-        n
-    };
-    out.resize(out.len() + n, b'\n');
+    let [least, most] = [options.blank_lines_lower_bound, options.blank_lines_upper_bound].map(|n| usize::from(n) + 1);
+    let all = (n + before).min(most).max(least);
+    out.resize(out.len() + all.saturating_sub(before), b'\n');
 }
 
 /// Start a row.
@@ -132,7 +127,7 @@ impl<'a> Engine<'a> {
     fn gap_parts(&self, out: &mut Vec<u8>, lo: u32, hi: u32, indent: Indent) {
         let s = self.ast.text(lo, hi);
         if s.trim_ascii().is_empty() {
-            vertical(out, newlines(s));
+            vertical(out, newlines(s), &self.cfg.options);
             return;
         }
         for part in self.slices(lo, hi) {
@@ -142,7 +137,7 @@ impl<'a> Engine<'a> {
             } else if !text.trim_ascii().is_empty() {
                 gap_code(out, text, indent, self.cfg);
             } else if newlines(text) > 0 {
-                vertical(out, newlines(text));
+                vertical(out, newlines(text), &self.cfg.options);
             }
         }
     }
@@ -652,9 +647,11 @@ impl<'a> Engine<'a> {
             } else {
                 shape
             };
-            let at = at.offset_left(self.buf.last_width(t) + 2)?.sub_width(2)?;
+            let at = at
+                .offset_left(self.buf.last_width(t) + self.cfg.colon.len())?
+                .sub_width(2)?;
             let ty = self.ty(ty, at)?;
-            t = self.buf.cat(&[P::T(t), P::S(": "), P::T(ty)]);
+            t = self.buf.cat(&[P::T(t), P::S(self.colon(ty)), P::T(ty)]);
         }
         if init == NONE {
             return Some(self.buf.cat(&[P::T(t), P::S(";")]));
@@ -669,7 +666,7 @@ impl<'a> Engine<'a> {
         let (lo, hi) = (self.ast.get(init).hi, self.ast.get(other).lo);
         let skip = if self.cfg.e24 { front.len() } else { 0 };
         let new_row = self.buf.is_multi(p) || !self.else_on_row(t.skip(skip), lo, hi, nested);
-        let kw = self.else_kw(lo, hi, new_row, shape.indent);
+        let kw = self.else_kw(lo, hi, new_row, true, shape.indent);
         t = self.buf.cat(&[P::T(t), P::T(kw)]);
         let assign = t.skip(skip);
         let room = shape.width.min(self.cfg.row(Row::LetElse)).saturating_sub(assign.len());

@@ -8403,6 +8403,7 @@ fn returned_error() {
 
 /// A return path can exceed a full row. The parameters then get rows, because that layout has fewer columns past the limit.
 /// Rustfmt keeps the signature without the space in front of the brace. With the space, it edits the result.
+/// A signature that stays keeps its row. It moved into the documentation, and the file had no layout.
 #[test]
 fn long_result_path() {
     check_launch!("value-layout/long-result-path");
@@ -9726,6 +9727,35 @@ fn each_option_of_a_stable_toolchain_gives_the_layout_of_rustfmt() {
         case!("format_code_in_doc_comments", "true", "doc-code"),
         case!("normalize_doc_attributes", "true", "doc-attributes"),
         case!("format_strings", "true", "strings"),
+        case!("imports_layout", "Vertical", "layout"),
+        case!("imports_layout", "Horizontal", "layout"),
+        case!("imports_layout", "HorizontalVertical", "layout"),
+        case!("imports_indent", "Visual", "layout"),
+        case!("blank_lines_upper_bound", "2", "blanks"),
+        case!("blank_lines_lower_bound", "1", "blanks"),
+        case!("fn_single_line", "true", "one-row-fn"),
+        case!("where_single_line", "true", "one-row-where"),
+        case!("empty_item_single_line", "false", "empty"),
+        case!("brace_style", "AlwaysNextLine", "brace"),
+        case!("brace_style", "PreferSameLine", "brace"),
+        case!("control_brace_style", "AlwaysNextLine", "control"),
+        case!("control_brace_style", "ClosingNextLine", "control"),
+        case!("trailing_comma", "Always", "comma"),
+        case!("trailing_comma", "Never", "comma"),
+        case!("space_before_colon", "true", "colon"),
+        case!("space_after_colon", "false", "colon"),
+        case!("spaces_around_ranges", "true", "range"),
+        case!("type_punctuation_density", "Compressed", "density"),
+        case!("enum_discrim_align_threshold", "20", "discrim"),
+        case!("struct_field_align_threshold", "20", "fields"),
+        case!("struct_lit_single_line", "false", "record"),
+        case!("inline_attribute_width", "80", "inline"),
+        case!("combine_control_expr", "false", "combine"),
+        case!("float_literal_trailing_zero", "Always", "float"),
+        case!("float_literal_trailing_zero", "IfNoPostfix", "float"),
+        case!("float_literal_trailing_zero", "Never", "float"),
+        case!("match_arm_indent", "false", "unindent"),
+        case!("format_macro_bodies", "false", "bodies"),
     ] {
         let value = match name.parse() {
             Ok(number) => Value::Number(number),
@@ -9741,6 +9771,79 @@ fn each_option_of_a_stable_toolchain_gives_the_layout_of_rustfmt() {
             let mut options = settings.options(Edition::E2021);
             options.style_edition = style;
             check_layout(source, target, Edition::E2021, options);
+        }
+    }
+}
+
+/// Rustfmt loses code or writes an error in the first three cases. It moves a comment in the fourth one and needs two runs
+/// for the fifth. Then it counts an attribute or bytes as a name, parts an item from its documentation, for which Clippy
+/// has a lint, and changes the input of a macro that can read its tokens.
+#[test]
+fn a_layout_option_keeps_the_program_and_the_place_of_a_text() {
+    use Value::{Flag, Number, Text};
+    for (keys, source, expected) in [
+        (
+            &[("where_single_line", Flag(true))][..],
+            "fn f<T>()\nwhere\n    // a\n    T: B,\n{\n    c()\n}\n",
+            "fn f<T>()\nwhere\n    // a\n    T: B,\n{\n    c()\n}\n",
+        ),
+        // https://github.com/rust-lang/rustfmt/issues/6379
+        (
+            &[("imports_indent", Text("Visual"))],
+            "use a::{\n    b, // c\n    d, // e\n};\n",
+            "use a::{b, // c\n        d  // e\n};\n",
+        ),
+        // https://github.com/rust-lang/rustfmt/issues/6470
+        (
+            &[("space_after_colon", Flag(false))],
+            "fn f(a: ::b::C, d: E) {\n    let g: ::b::C = a;\n}\n",
+            "fn f(a: ::b::C, d:E) {\n    let g: ::b::C = a;\n}\n",
+        ),
+        // https://github.com/rust-lang/rustfmt/issues/6347
+        (
+            &[("trailing_comma", Text("Never"))],
+            "enum A {\n    B, // C\n    D,\n    // E\n}\n",
+            "enum A {\n    B, // C\n    D\n    // E\n}\n",
+        ),
+        // https://github.com/rust-lang/rustfmt/issues/6096
+        (
+            &[
+                ("struct_field_align_threshold", Number(20)),
+                ("use_field_init_shorthand", Flag(true)),
+            ],
+            "fn f() {\n    A {\n        first: first,\n        a_second: b,\n        third: c,\n    }\n}\n",
+            "fn f() {\n    A {\n        first,\n        a_second: b,\n        third: c,\n    }\n}\n",
+        ),
+        // https://github.com/rust-lang/rustfmt/issues/7203
+        (
+            &[("struct_field_align_threshold", Number(20))],
+            "fn f() {\n    A {\n        b: 1,\n        #[cfg(feature = \"c\")]\n        long: 2,\n    }\n}\n",
+            "fn f() {\n    A {\n        b:    1,\n        #[cfg(feature = \"c\")]\n        long: 2,\n    }\n}\n",
+        ),
+        (
+            &[("enum_discrim_align_threshold", Number(20))],
+            "enum A {\n    Äö = 1,\n    Bcd = 2,\n}\n",
+            "enum A {\n    Äö  = 1,\n    Bcd = 2,\n}\n",
+        ),
+        (
+            &[("blank_lines_lower_bound", Number(1))],
+            "/// A\nstruct A;\nimpl B {\n    #[c]\n    fn d() { e(unsafe { f }) }\n    /// G\n    fn g() {}\n}\n",
+            "/// A\nstruct A;\n\nimpl B {\n    #[c]\n    fn d() {\n\n        e(unsafe { f })\n    }\n\n    /// G\n    fn g() {}\n}\n",
+        ),
+        (
+            &[("float_literal_trailing_zero", Text("Always"))],
+            "fn f() {\n    a!(1., 2f32);\n    println!(\"{}\", 1.);\n}\n",
+            "fn f() {\n    a!(1., 2f32);\n    println!(\"{}\", 1.0);\n}\n",
+        ),
+    ] {
+        let mut settings = Settings::new(false);
+        for (key, value) in keys {
+            settings.set(key, *value).expect("a supported value");
+        }
+        for style in STYLES {
+            let mut options = settings.options(Edition::E2018);
+            options.style_edition = style;
+            check_layout(source.as_bytes(), expected.as_bytes(), Edition::E2018, options);
         }
     }
 }
@@ -10054,6 +10157,23 @@ fn disabled_formatting_returns_the_source() {
     };
     let tree = parse(b"fn  f( {", Edition::E2024);
     assert!(matches!(layout(&tree, options), Cow::Borrowed(b"fn  f( {")));
+}
+
+/// `format_generated_files = false` returns a source with `@generated` in one of its first rows. Rustfmt formats the text of
+/// an editor also then: https://github.com/rust-lang/rustfmt/issues/6620
+#[test]
+fn a_generated_file_keeps_its_source() {
+    let source = b"// a\n\n// @generated\nfn  f() {}\n";
+    for (rows, expected) in [(3, source.as_slice()), (2, b"// a\n\n// @generated\nfn f() {}\n")] {
+        let mut settings = Settings::new(false);
+        for (key, value) in [
+            ("format_generated_files", Value::Flag(false)),
+            ("generated_marker_line_search_limit", Value::Number(rows)),
+        ] {
+            settings.set(key, value).expect("a supported value");
+        }
+        check_layout(source, expected, Edition::E2021, settings.options(Edition::E2021));
+    }
 }
 
 /// `match_block_trailing_comma` writes a comma behind each arm with a block, also when the block is new. The target comes

@@ -222,6 +222,7 @@ fn tree_comparison_accepts_only_spellings_without_effect() {
         ("pub(in super) extern crate a;", "pub(super) extern crate a;"),
         ("use a::{b as b, c as r#c};", "use a::{b, c};"),
         ("fn f() { S { a: a, #[x] r#b: r#b } }", "fn f() { S { a, #[x] r#b } }"),
+        ("fn f() { a(1.0, 2f64, 3_.0e5) }", "fn f() { a(1., 2.0f64, 3_e5) }"),
         (
             "trait A: { type B<'a: >: where Self: 'a; } fn f<T: = u8,>() {}",
             "trait A { type B<'a> where Self: 'a; } fn f<T = u8>() {}",
@@ -278,6 +279,9 @@ fn tree_comparison_accepts_only_spellings_without_effect() {
         ("use a::b as _;", "use a::b;"),
         ("use ::{a, b};", "use {a, b};"),
         ("fn f() { S { a: b } }", "fn f() { S { a } }"),
+        ("fn f() { a(1.0) }", "fn f() { a(1) }"),
+        ("fn f() { a(1.0) }", "fn f() { a(1f64) }"),
+        ("fn f() { a(1.0) }", "fn f() { a(1.01) }"),
         ("fn f() { S { a: a::<u8> } }", "fn f() { S { a } }"),
         ("fn f() { S { a: #[x] a } }", "fn f() { S { a } }"),
         ("fn f() { let S { a: a } = b; }", "fn f() { let S { a } = b; }"),

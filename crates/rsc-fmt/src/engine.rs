@@ -5,7 +5,7 @@ use crate::observable::Rebound;
 use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{Buf, Text, any_byte, pos};
 use crate::wide::{Wide, is_mark};
-use crate::{Heuristics, Options, ROWS, Row, SeparatorPlace, StyleEdition};
+use crate::{Heuristics, Options, ROWS, Row, SeparatorPlace, StyleEdition, TrailingComma};
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use rsc_syntax::Edition;
@@ -31,6 +31,12 @@ pub(crate) struct Cfg {
     pub(crate) e24: bool,
     /// A binary operator starts the next row.
     pub(crate) front: bool,
+    /// `trailing_comma`.
+    pub(crate) trailing: TrailingComma,
+    /// `colon_spaces`: the colon in front of a type, a bound or the value of a field, with its spaces.
+    pub(crate) colon: &'static str,
+    /// The `=` in a type.
+    pub(crate) equals: &'static str,
     /// The settings that a rule reads as they are.
     pub(crate) options: Options,
 }
@@ -69,6 +75,14 @@ impl Cfg {
             comment: options.comment_width.min(max),
             e24: options.style_edition == StyleEdition::E2024,
             front: options.binop_separator == SeparatorPlace::Front,
+            trailing: options.trailing_comma,
+            colon: match (options.space_before_colon, options.space_after_colon) {
+                (true, true) => " : ",
+                (true, false) => " :",
+                (false, true) => ": ",
+                (false, false) => ":",
+            },
+            equals: if options.compressed_types { "=" } else { " = " },
             options,
         }
     }
@@ -293,6 +307,20 @@ impl<'a> Engine<'a> {
             need: usize::MAX,
             clips: Vec::new(),
             has_marks: any_byte(ast.src, is_mark),
+        }
+    }
+
+    /// The colon in front of a text.
+    pub(crate) fn colon(&self, t: Text) -> &'static str {
+        self.colon_of(self.buf.get(t).starts_with(b":"))
+    }
+
+    /// `a:::b` does not parse, so a path that starts at the root has a space behind the colon.
+    pub(crate) fn colon_of(&self, is_root: bool) -> &'static str {
+        match self.cfg.colon {
+            ":" if is_root => ": ",
+            " :" if is_root => " : ",
+            colon => colon,
         }
     }
 

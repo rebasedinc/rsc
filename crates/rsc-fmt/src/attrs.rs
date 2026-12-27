@@ -264,8 +264,8 @@ impl<'a> Engine<'a> {
                 P::S(")]"),
             ]));
         }
-        let comma = usize::from(self.buf.get(list).ends_with(b","));
-        let list = list.cut(comma);
+        let comma = self.cfg.trailing != Trailing::Always && self.buf.get(list).ends_with(b",");
+        let list = list.cut(usize::from(comma));
         Some(self.buf.cat(&[P::S(prefix), P::S("derive("), P::T(list), P::S(")]")]))
     }
 }

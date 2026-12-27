@@ -34,8 +34,9 @@ impl Hash for Event<'_> {
             Self::Enter(kind) => kind.hash(state),
             Self::Leave => {}
             Self::Token(kind, word) => {
-                kind.hash(state);
-                meaning(word).hash(state);
+                // `1.0f64` is a float and `1f64` an integer with the suffix of one.
+                discriminant(kind).hash(state);
+                float(word).unwrap_or_else(|| meaning(word)).hash(state);
             }
             Self::Attribute(words) => all(words, state),
             Self::Documentation(inner, words) => {
@@ -59,6 +60,18 @@ pub(super) fn meaning(word: &[u8]) -> Cow<'_, [u8]> {
     };
     let has_escape = word.starts_with(b"\"") && word.contains(&b'\\');
     has_escape.then(value).flatten().unwrap_or(Cow::Borrowed(word))
+}
+
+/// A number without the zeros behind its point: `1.0`, `1.00` and `1.` are one value, and so are `1.0f64` and `1f64`.
+fn float(word: &[u8]) -> Option<Cow<'_, [u8]>> {
+    let point = word.iter().position(|b| *b == b'.')?;
+    let (whole, fraction) = (&word[..point], &word[point + 1..]);
+    let zeros = fraction.iter().take_while(|b| matches!(b, b'0' | b'_')).count();
+    let rest = &fraction[zeros..];
+    let is_zero = word[0].is_ascii_digit() && !rest.first().is_some_and(u8::is_ascii_digit);
+    // Without the point, `1.0` would be the integer `1`.
+    let point: &[u8] = if rest.is_empty() { b"." } else { b"" };
+    is_zero.then(|| Cow::Owned([whole, point, rest].concat()))
 }
 
 /// A digest of a sequence. Each step keeps two different states apart, so one changed word always changes the result.

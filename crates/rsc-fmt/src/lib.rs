@@ -52,6 +52,7 @@ use rsc_syntax::ast::Ast;
 use rsc_syntax::{ParseDiagnostic, SyntaxTree, parse};
 pub use settings::{Migration, Refusal, Settings, Value, Values};
 use stable::{Stop, stable};
+use text::contains;
 
 /// The rustfmt style edition, independent of the edition used to parse the source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,20 +96,63 @@ pub struct Options {
     pub reorder_imports: bool,
     /// Which imports join. As in rustfmt, it needs `reorder_imports` or `group_imports`.
     pub imports_granularity: ImportsGranularity,
+    /// The rows of the names in an import.
+    pub imports_layout: ImportsLayout,
+    /// The names of an import start behind its `{` and stay in that column, as with `imports_indent = "Visual"`.
+    pub visual_imports: bool,
     /// The groups of adjacent imports. A blank row stands between two groups.
     pub group_imports: GroupImports,
     /// The layout of parameters that need more than one row.
     pub fn_params_layout: ParamsLayout,
+    /// Write a function with one short statement on one row.
+    pub fn_single_line: bool,
+    /// Write a single predicate in the row of its `where`.
+    pub where_single_line: bool,
+    /// Write `{}` behind the header of an empty function or implementation.
+    pub empty_item_single_line: bool,
+    /// The place of the `{` of an item.
+    pub brace_style: ItemBrace,
+    /// The place of the `{` of a control expression and of `else`.
+    pub control_brace_style: ControlBrace,
+    /// The least and the most blank rows between two items or statements. A list keeps at most one.
+    pub blank_lines_lower_bound: u8,
+    /// See [`Options::blank_lines_lower_bound`].
+    pub blank_lines_upper_bound: u8,
+    /// The discriminants of an enum start at one column when their names have at most this number of columns.
+    pub enum_discrim_align_threshold: usize,
+    /// The types or values of adjacent fields start at one column when the lengths of their names differ by at most this
+    /// number.
+    pub struct_field_align_threshold: usize,
+    /// A record expression or pattern can have one row.
+    pub struct_lit_single_line: bool,
+    /// When the last item of a list has a comma.
+    pub trailing_comma: TrailingComma,
+    /// Write `a:T` as `a :T`.
+    pub space_before_colon: bool,
+    /// Write `a:T` as `a: T`.
+    pub space_after_colon: bool,
+    /// Write `a..b` as `a .. b`.
+    pub spaces_around_ranges: bool,
+    /// Write `A + B` and `A = B` in a type without spaces, as with `type_punctuation_density = "Compressed"`.
+    pub compressed_types: bool,
+    /// An attribute stays in the row of an import, a module or a predicate when both have at most this number of columns.
+    pub inline_attribute_width: usize,
+    /// The only argument of a call can be a control expression that starts in the row of the call.
+    pub combine_control_expr: bool,
     /// Write `extern` as `extern "C"`. Without it, `extern "C"` becomes `extern`.
     pub force_explicit_abi: bool,
     /// Write `((x))` as `(x)`.
     pub remove_nested_parens: bool,
     /// The letters in the digits of an integer such as `0xAb`.
     pub hex_literal_case: HexLiteralCase,
+    /// The zero at the end of a float such as `1.0`.
+    pub float_literal_trailing_zero: TrailingZero,
     /// An array fills its rows when each element has at most this number of columns.
     pub short_array_element_width_threshold: usize,
     /// The `|` in front of the pattern of a match arm.
     pub match_arm_leading_pipes: LeadingPipes,
+    /// The arms of a match stand one level deeper than its `match`.
+    pub match_arm_indent: bool,
     /// Write the field `x: x` of a record expression as `x`. The input of an unknown macro keeps its tokens.
     pub use_field_init_shorthand: bool,
     /// Join adjacent derives and give the list its own layout. Without it, a derive has the layout of another attribute.
@@ -129,6 +173,10 @@ pub struct Options {
     pub condense_wildcard_suffixes: bool,
     /// Sort the items of an implementation: types and constants by name, then macro calls, then functions.
     pub reorder_impl_items: bool,
+    /// Give the body of a macro definition a layout.
+    pub format_macro_bodies: bool,
+    /// Return a source as it is when one of this number of first rows has `@generated`.
+    pub generated_rows: usize,
     /// The line end between tokens.
     pub newline_style: NewlineStyle,
 }
@@ -151,6 +199,19 @@ pub enum ImportsGranularity {
     One,
 }
 
+/// The rustfmt setting `imports_layout`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImportsLayout {
+    /// Rows that are as full as possible.
+    Mixed,
+    /// One row for each name.
+    Vertical,
+    /// One row, also when it has more columns than `max_width`.
+    Horizontal,
+    /// One row, or one row for each name.
+    HorizontalVertical,
+}
+
 /// The rustfmt setting `group_imports`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GroupImports {
@@ -171,6 +232,52 @@ pub enum ParamsLayout {
     Compressed,
     /// One row for each parameter, also when one row has room for all. A single parameter has no row of its own.
     Vertical,
+}
+
+/// The rustfmt setting `brace_style`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ItemBrace {
+    /// In the row of the header. An item with a `where` has it on its own row.
+    SameLineWhere,
+    /// On its own row.
+    AlwaysNextLine,
+    /// In the last row of the header, also behind a `where`. Only an implementation then has it on its own row.
+    PreferSameLine,
+}
+
+/// The rustfmt setting `control_brace_style`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlBrace {
+    /// `if a {` and `} else {`.
+    AlwaysSameLine,
+    /// The brace and the `else` start their own rows.
+    AlwaysNextLine,
+    /// `if a {`, and `else {` on its own row.
+    ClosingNextLine,
+}
+
+/// The rustfmt setting `trailing_comma`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrailingComma {
+    /// Each list has one.
+    Always,
+    /// No list has one.
+    Never,
+    /// Each list with one row for each item has one.
+    Vertical,
+}
+
+/// The rustfmt setting `float_literal_trailing_zero`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrailingZero {
+    /// The float of the source.
+    Preserve,
+    /// `1.0` and `1.0f64`.
+    Always,
+    /// `1.0` and `1f64`.
+    IfNoPostfix,
+    /// `1.` and `1f64`.
+    Never,
 }
 
 /// The rustfmt setting `hex_literal_case`. The suffix of a literal stays.
@@ -235,13 +342,34 @@ impl Options {
             format_code_in_doc_comments: None,
             reorder_imports: true,
             imports_granularity: ImportsGranularity::Preserve,
+            imports_layout: ImportsLayout::Mixed,
+            visual_imports: false,
             group_imports: GroupImports::Preserve,
             fn_params_layout: ParamsLayout::Tall,
+            fn_single_line: false,
+            where_single_line: false,
+            empty_item_single_line: true,
+            brace_style: ItemBrace::SameLineWhere,
+            control_brace_style: ControlBrace::AlwaysSameLine,
+            blank_lines_lower_bound: 0,
+            blank_lines_upper_bound: 1,
+            enum_discrim_align_threshold: 0,
+            struct_field_align_threshold: 0,
+            struct_lit_single_line: true,
+            trailing_comma: TrailingComma::Vertical,
+            space_before_colon: false,
+            space_after_colon: true,
+            spaces_around_ranges: false,
+            compressed_types: false,
+            inline_attribute_width: 0,
+            combine_control_expr: true,
             force_explicit_abi: true,
             remove_nested_parens: true,
             hex_literal_case: HexLiteralCase::Preserve,
+            float_literal_trailing_zero: TrailingZero::Preserve,
             short_array_element_width_threshold: 10,
             match_arm_leading_pipes: LeadingPipes::Never,
+            match_arm_indent: true,
             use_field_init_shorthand: false,
             merge_derives: true,
             match_block_trailing_comma: false,
@@ -252,6 +380,8 @@ impl Options {
             overflow_delimited_expr: false,
             condense_wildcard_suffixes: false,
             reorder_impl_items: false,
+            format_macro_bodies: true,
+            generated_rows: 0,
             newline_style: NewlineStyle::Auto,
         }
     }
@@ -418,7 +548,8 @@ pub fn format(tree: SyntaxTree<'_>, options: Options) -> Result<Layout<'_>, Form
 /// The layout of a file. When it must be `whole`, a macro input without a layout is [`FormatError::Unqualified`].
 fn layout(tree: SyntaxTree<'_>, options: Options, whole: bool) -> Result<Layout<'_>, FormatError> {
     let (source, edition) = (tree.source(), tree.edition());
-    if options.disable_all_formatting {
+    let mut first = source.split(|b| *b == b'\n').take(options.generated_rows);
+    if options.disable_all_formatting || first.any(|row| contains(row, b"@generated")) {
         let (text, kept) = (Cow::Borrowed(source), Vec::new());
         return Ok(Layout { text, kept });
     }

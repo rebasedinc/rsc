@@ -4,8 +4,9 @@
 //! All edits of a layout together give the layout, and the edits at one cursor give a source that parses.
 
 use rsc_fmt::{
-    FormatError, GroupImports, Heuristics, HexLiteralCase, ImportsGranularity, Layout, LeadingPipes, NewlineStyle,
-    Options, ParamsLayout, Row, SeparatorPlace, StyleEdition, TabSpaces, Width, edits, format,
+    ControlBrace, FormatError, GroupImports, Heuristics, HexLiteralCase, ImportsGranularity, ImportsLayout, ItemBrace,
+    Layout, LeadingPipes, NewlineStyle, Options, ParamsLayout, Row, SeparatorPlace, StyleEdition, TabSpaces,
+    TrailingComma, TrailingZero, Width, edits, format,
 };
 use rsc_syntax::{Edition, parse};
 
@@ -31,6 +32,30 @@ pub(crate) fn input(source: &[u8]) {
         GroupImports::StdExternalCrate,
         GroupImports::One,
     ][mix / 151 % 3];
+    let imports_layout = [
+        ImportsLayout::Mixed,
+        ImportsLayout::Vertical,
+        ImportsLayout::Horizontal,
+        ImportsLayout::HorizontalVertical,
+    ][mix / 227 % 4];
+    let brace_style = [
+        ItemBrace::SameLineWhere,
+        ItemBrace::AlwaysNextLine,
+        ItemBrace::PreferSameLine,
+    ][mix / 229 % 3];
+    let control_brace_style = [
+        ControlBrace::AlwaysSameLine,
+        ControlBrace::AlwaysNextLine,
+        ControlBrace::ClosingNextLine,
+    ][mix / 233 % 3];
+    let trailing_comma = [TrailingComma::Vertical, TrailingComma::Always, TrailingComma::Never][mix / 239 % 3];
+    let zero = [
+        TrailingZero::Preserve,
+        TrailingZero::Always,
+        TrailingZero::IfNoPostfix,
+        TrailingZero::Never,
+    ][mix / 241 % 4];
+    let columns = |prime: usize| if mix / prime % 2 == 0 { 0 } else { mix / prime % 100 };
     let mut width = Width::new(10 + mix / 9 % 300, heuristics).expect("a supported width");
     let mut rest = mix / 138_816;
     for row in [
@@ -82,6 +107,28 @@ pub(crate) fn input(source: &[u8]) {
                 normalize_doc_attributes: mix / 199 % 2 == 0,
                 format_strings: mix / 223 % 2 == 0,
                 format_code_in_doc_comments: (mix / 211 % 2 == 0).then_some(width),
+                imports_layout,
+                visual_imports: mix / 251 % 2 == 0,
+                fn_single_line: mix / 257 % 2 == 0,
+                where_single_line: mix / 263 % 2 == 0,
+                empty_item_single_line: mix / 269 % 2 == 0,
+                brace_style,
+                control_brace_style,
+                blank_lines_lower_bound: u8::from(mix / 271 % 4 == 0),
+                blank_lines_upper_bound: [1, 0, 2][mix / 277 % 3],
+                enum_discrim_align_threshold: columns(281),
+                struct_field_align_threshold: columns(283),
+                struct_lit_single_line: mix / 293 % 2 == 0,
+                trailing_comma,
+                space_before_colon: mix / 307 % 2 == 0,
+                space_after_colon: mix / 311 % 2 == 0,
+                spaces_around_ranges: mix / 313 % 2 == 0,
+                compressed_types: mix / 317 % 2 == 0,
+                inline_attribute_width: columns(331),
+                combine_control_expr: mix / 337 % 2 == 0,
+                float_literal_trailing_zero: zero,
+                match_arm_indent: mix / 347 % 2 == 0,
+                format_macro_bodies: mix / 349 % 2 == 0,
                 ..Options::new(style_edition)
             };
             for options in [Options::new(style_edition), setting] {

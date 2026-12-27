@@ -6,7 +6,7 @@ use crate::items::Brace;
 use crate::lists::{Format, Tactic, ends_in_line_comment};
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, contains, last_line, pos};
-use crate::{Engine, GroupImports, ImportsGranularity, R};
+use crate::{Engine, GroupImports, ImportsGranularity, ItemBrace, R};
 use alloc::vec;
 use alloc::vec::Vec;
 use rsc_syntax::ast::{Form, Id, NONE, Role};
@@ -253,13 +253,15 @@ impl<'a> Engine<'a> {
         self.with_rows(id, t, shape)
     }
 
-    /// `rewrite_attrs`: an item with its attributes in the rows above it.
-    fn with_rows(&mut self, id: Id, t: Text, shape: Shape) -> R {
+    /// `rewrite_attrs`: an item or a predicate with its attributes in the rows above it. One attribute can stay on the row.
+    pub(crate) fn with_rows(&mut self, id: Id, t: Text, shape: Shape) -> R {
         let (rows, end) = self.attrs_of(id, false, shape)?;
         if rows.is_empty() {
             return Some(t);
         }
-        self.combine(rows, t, end, self.ast.get(id).lo, shape, false)
+        let one = matches!(self.ast.attrs(id), [a] if a.role != Role::Doc);
+        let extend = one && rows.len() + 1 + t.len() <= self.cfg.options.inline_attribute_width;
+        self.combine(rows, t, end, self.ast.get(id).lo, shape, extend)
     }
 
     /// `visit_item` and `visit_assoc_item`. An item that uses all its layouts keeps its source.
@@ -320,11 +322,11 @@ impl<'a> Engine<'a> {
         match it.form {
             Form::Fn if it.body != NONE => self.visit_fn(out, last, id, indent),
             Form::Mod => {
-                self.gap(out, *last, n.lo, indent);
+                self.front(out, *last, id, n.lo, indent);
                 self.visit_mod(out, last, id, indent);
             }
             Form::Foreign => {
-                self.gap(out, *last, n.lo, indent);
+                self.front(out, *last, id, n.lo, indent);
                 self.visit_foreign(out, last, id, indent);
             }
             _ => {
@@ -337,7 +339,7 @@ impl<'a> Engine<'a> {
                         |e, n| if n == 0 { e.item_rule(id, indent) } else { None },
                     )
                 });
-                self.gap(out, *last, from, indent);
+                self.front(out, *last, id, from, indent);
                 let hi = if it.form == Form::MacroCall && self.ast.src[n.hi as usize - 1] != b';' {
                     self.ast.get(it.value).hi
                 } else {
@@ -357,6 +359,13 @@ impl<'a> Engine<'a> {
                 *last = hi;
             }
         }
+    }
+
+    /// The gap in front of an item. `blank_lines_lower_bound` counts between items, not behind the attributes of one.
+    fn front(&self, out: &mut Vec<u8>, last: u32, id: Id, lo: u32, indent: Indent) {
+        let gap = self.ast.text(last, lo);
+        let is_own = self.ast.lo(id) < last && gap.trim_ascii().is_empty() && newlines(gap) < 2;
+        self.gap(out, if is_own { lo } else { last }, lo, indent);
     }
 
     /// An item without a body that the visitor writes.
@@ -399,7 +408,14 @@ impl<'a> Engine<'a> {
         let it = *self.ast.item_of(id);
         let b = self.ast.get(it.body);
         let at = indent.width();
-        let brace = if it.preds == NONE { Brace::Same } else { Brace::Next };
+        let options = self.cfg.options;
+        let next_row = options.brace_style == ItemBrace::AlwaysNextLine;
+        let brace = match options.brace_style {
+            _ if self.one_row_where(it.preds) => Brace::Same,
+            ItemBrace::SameLineWhere if it.preds != NONE => Brace::Next,
+            _ if next_row => Brace::Next,
+            _ => Brace::Same,
+        };
         let mut header = self.fn_base(id, indent, b.a, brace).map(|h| (h.0, h.2));
         let wide = header.is_none();
         if wide {
@@ -417,23 +433,16 @@ impl<'a> Engine<'a> {
         }
         if let Some((t, force)) = header {
             let t = self.held_header(id, b.a, indent, t);
-            self.gap(out, *last, n.lo, indent);
-            let header = self.buf.get(t);
-            out.extend_from_slice(header);
-            let row_comment = contains(last_line(header), b"//");
-            if !header.contains(&b'\n')
-                && !self.ast.has_inner_attr(it.body)
-                && self.is_empty_block(it.body)
-                && at + header.len() + 3 <= self.cfg.max
-                && !row_comment
-            {
-                out.extend_from_slice(b" {}");
+            self.front(out, *last, id, n.lo, indent);
+            out.extend_from_slice(self.buf.get(t));
+            if let Some(body) = self.one_row_body(it.body, t, indent) {
+                out.extend_from_slice(self.buf.get(body));
                 *last = n.hi;
                 return;
             }
             // When rustfmt keeps a header, it removes the space in front of the brace. It moves a brace on its own row
             // to the first column.
-            if brace == Brace::Next || force || !(wide && at > 0) && !self.brace_fits(t, indent) {
+            if brace == Brace::Next || next_row || force || !(wide && at > 0) && !self.brace_fits(t, indent) {
                 // A header can end with a new row. rustfmt then writes a row of spaces in front of the brace.
                 out.truncate(out.trim_ascii_end().len());
                 row(out, indent, self.cfg);
@@ -457,11 +466,33 @@ impl<'a> Engine<'a> {
         *last = n.hi;
     }
 
+    /// `single_line_fn`: the space and the body behind a header, when both fit on its row.
+    fn one_row_body(&mut self, body: Id, header: Text, indent: Indent) -> R {
+        let s = self.buf.get(header);
+        if s.contains(&b'\n') || contains(s, b"//") || self.ast.has_inner_attr(body) {
+            return None;
+        }
+        let room = self.cfg.max.checked_sub(indent.width() + s.len())?;
+        let options = self.cfg.options;
+        if options.empty_item_single_line && self.is_empty_block(body) && room >= 3 {
+            return Some(self.buf.cat(&[P::S(" {}")]));
+        }
+        let b = self.ast.get(body);
+        let ast = self.ast;
+        let [st] = ast.kids(body) else { return None };
+        if !options.fn_single_line || ast.has_comment(b.lo, b.hi) {
+            return None;
+        }
+        let t = self.stmt(*st, Shape::indented(self.cfg.max, indent), true)?;
+        (!self.buf.is_multi(t) && t.len() + 5 <= room).then(|| self.buf.cat(&[P::S(" { "), P::T(t), P::S(" }")]))
+    }
+
     /// The header of a module with the open brace. rustfmt removes its comments.
     fn open_header(&mut self, out: &mut Vec<u8>, id: Id, open: u32, t: Text, indent: Indent) {
         let t = self.held_header(id, open, indent, t);
         out.extend_from_slice(self.buf.get(t));
-        if ends_in_line_comment(self.buf.get(t)) {
+        let next = self.cfg.options.brace_style == ItemBrace::AlwaysNextLine;
+        if next && self.ast.item_of(id).form == Form::Mod || ends_in_line_comment(self.buf.get(t)) {
             row(out, indent, self.cfg);
         } else {
             out.push(b' ');

@@ -114,6 +114,15 @@ Only nightly rustfmt reads the options in this table. The formatter reads each o
 | `condense_wildcard_suffixes` | `(a, _, _)` becomes `(a, ..)`. A pattern with a second `..` or a comment between the marks stays. Rustfmt writes an error or loses the comment. |
 | `match_arm_blocks`, `force_multiline_blocks` | The input of a macro keeps its braces. |
 | `trailing_semicolon`, `binop_separator`, `overflow_delimited_expr` | |
+| `brace_style`, `control_brace_style`, `combine_control_expr`, `empty_item_single_line`, `fn_single_line`, `struct_lit_single_line`, `inline_attribute_width`, `match_arm_indent`, `spaces_around_ranges`, `type_punctuation_density`, `format_macro_bodies` | |
+| `imports_layout`, `imports_indent` | Behind a `//` comment, the `}` of an import has its own row. Rustfmt writes it into the comment ([issue 6379](https://github.com/rust-lang/rustfmt/issues/6379)). |
+| `where_single_line` | A predicate behind a comment has its own row. Rustfmt writes it into the comment. |
+| `trailing_comma` | With `"Never"`, a `//` comment behind the last item keeps its row. Rustfmt moves it to the row of the item ([issue 6347](https://github.com/rust-lang/rustfmt/issues/6347)). The input of an unknown macro keeps its commas. |
+| `float_literal_trailing_zero` | The input of an unknown macro keeps its floats. |
+| `space_before_colon`, `space_after_colon` | A path such as `::a` keeps the space in front of it. Rustfmt writes `a:::b`, which is no Rust ([issue 6470](https://github.com/rust-lang/rustfmt/issues/6470)). |
+| `struct_field_align_threshold`, `enum_discrim_align_threshold` | Only the columns of a name count. Rustfmt counts the bytes of a variant, and in a record expression also the attribute of a field ([issue 7203](https://github.com/rust-lang/rustfmt/issues/7203)). As in rustfmt, a record with `..` or a field without a value has no alignment. |
+| `blank_lines_upper_bound`, `blank_lines_lower_bound` | A number above 255 counts as 255. The lower bound adds no row between an item and its documentation or attributes, and `unsafe { a }` stays on one row. Rustfmt adds a row in both. |
+| `format_generated_files`, `generated_marker_line_search_limit` | With `false`, a source with `@generated` in one of its first rows stays. Rustfmt still formats it when an editor sends it ([issue 6620](https://github.com/rust-lang/rustfmt/issues/6620)). |
 | `format_macro_matchers` | A matcher keeps its source with both values. Rustfmt can write gaps such as `=>  {` and `$a:ident:: $b:ident`. |
 
 Each other option of nightly rustfmt has one supported value, its default, except in this table.
@@ -122,7 +131,7 @@ Each other option of nightly rustfmt has one supported value, its default, excep
 | --- | --- |
 | `version` | `"One"` selects style 2021 and `"Two"` style 2024. `style_edition` wins. With a stable toolchain, both give the warning `Nightly`, because rustfmt then takes the style from the edition. |
 | `required_version` | A plain version from `"1.0.0"` through `"1.12.0"` |
-| `generated_marker_line_search_limit`, `unstable_features` | Each value. They have no effect without another key that is not supported. |
+| `unstable_features` | Each value. It has no effect. |
 | `ignore` | An empty list. `format` reads one text without its path, so the caller must select the files, as Subrosa does. |
 
 Default widths are 60 columns for calls, arrays and chains, 70 for attributes, 18 for records and 35 for variants.
@@ -206,9 +215,8 @@ The documentation shows the same text before and after. Nightly rustfmt can chan
 
 | `Migration` | Keys | Action |
 | --- | --- | --- |
-| `RunOnce` | `float_literal_trailing_zero` | Run rustfmt with the key once more. Then remove the key. The formatter keeps the result. |
 | `Remove` | `emit_mode`, `make_backup`, `required_version` | Remove the key. It changes no layout. |
-| `Reformat` | Each other key, such as `imports_layout` or `indent_style` | Remove the key and accept the new layout, or keep rustfmt. |
+| `Reformat` | Each other key, such as `indent_style` | Remove the key and accept the new layout, or keep rustfmt. |
 
 Subrosa runs this formatter by default, also in a Cargo project.
 For a project that needs an unsupported value, `engine = "rustfmt"` under `[format]` in the root `subrosa.toml` selects rustfmt.

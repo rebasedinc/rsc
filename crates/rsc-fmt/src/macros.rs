@@ -8,7 +8,7 @@ use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
 use crate::text::{P, Text, last_line};
 use crate::tokens::{Tokens, compare, words};
-use crate::{Engine, R, Row};
+use crate::{ControlBrace, Engine, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::ast::{Ast, Form, ITEMS, Id, K, LAZY, NONE, PARSED, REST, SELECT, UNSAFE};
 use rsc_syntax::{Edition, Kind};
@@ -447,16 +447,14 @@ impl<'a> Engine<'a> {
                 let lo = ast.get(body).lo;
                 let comment = rows(ast.text(n.a + 2, lo).trim_ascii(), true, shape, self.cfg);
                 let comma = if n.b == 0 { "" } else { "," };
-                let front = if comment.is_empty() {
-                    self.extra_offset(lhs, shape) + 4
-                } else {
-                    0
-                };
+                let own_row =
+                    !comment.is_empty() || self.cfg.options.control_brace_style == ControlBrace::AlwaysNextLine;
+                let front = if own_row { 0 } else { self.extra_offset(lhs, shape) + 4 };
                 let at = shape.offset_left(front + 1)?.sub_width(1 + comma.len())?;
                 let t = self.expr(inner, at)?;
                 let row = P::N(shape.indent);
                 let comment = self.buf.bytes(&comment);
-                let gap = if comment.is_empty() { P::S(" ") } else { row };
+                let gap = if own_row { row } else { P::S(" ") };
                 let next = if comment.is_empty() { P::S("") } else { row };
                 // rustfmt writes `{unsafe { x }}`. The spaces of the source stay in front of a word.
                 let joined = self.buf.get(t).starts_with(b"{") || ast.get(inner).lo == lo + 1;
@@ -473,7 +471,7 @@ impl<'a> Engine<'a> {
                     P::S(comma),
                 ])
             }
-            None => self.arm_body(body, lhs, shape, false, n.a + 2)?,
+            None => self.arm_body(body, lhs, shape, false, false, n.a + 2)?,
         };
         let t = match self.branch_text(id, t) {
             Some(t) => Some(t),

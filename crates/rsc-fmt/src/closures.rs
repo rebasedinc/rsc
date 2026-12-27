@@ -111,10 +111,10 @@ impl<'a> Engine<'a> {
         if ty == NONE {
             return Some(p);
         }
-        let used = self.buf.last_width(p) + 2;
+        let used = self.buf.last_width(p) + self.cfg.colon.len();
         let at = Shape::legacy(shape.width.checked_sub(used)?, shape.indent);
         let t = self.ty(ty, at)?;
-        Some(self.buf.cat(&[P::T(p), P::S(": "), P::T(t)]))
+        Some(self.buf.cat(&[P::T(p), P::S(self.colon(t)), P::T(t)]))
     }
 
     /// `is_block_closure_forced`.

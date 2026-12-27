@@ -5,7 +5,7 @@ use crate::comments::rows;
 use crate::lists::{Format, Item, Tactic, ends_in_line_comment, find_uncommented};
 use crate::shape::Shape;
 use crate::text::{P, Text, last_line_extendable, pos};
-use crate::{Engine, LeadingPipes, R};
+use crate::{ControlBrace, Engine, LeadingPipes, R, TrailingComma};
 use alloc::vec::Vec;
 use rsc_syntax::ast::{Id, K, NONE, POSTFIX, UNSAFE};
 
@@ -24,7 +24,8 @@ impl<'a> Engine<'a> {
         .offset_left(6)?;
         let cond = self.expr(subject, at)?;
         let extendable = last_line_extendable(self.buf.get(cond));
-        let own_row = !extendable && (self.buf.is_multi(cond) || cond.len() + 2 > at.width);
+        let own_row = self.cfg.options.control_brace_style == ControlBrace::AlwaysNextLine
+            || !extendable && (self.buf.is_multi(cond) || cond.len() + 2 > at.width);
         let sep = if own_row { P::N(shape.indent) } else { P::S(" ") };
         let head = if n.flags & POSTFIX != 0 {
             [P::T(cond), P::S(".match")]
@@ -39,25 +40,27 @@ impl<'a> Engine<'a> {
             }
             return Some(self.source(id));
         }
-        let nested = shape.indent.deeper(self.cfg.tab);
+        let inside = if self.cfg.options.match_arm_indent {
+            shape.block_indent(self.cfg.tab)
+        } else {
+            shape
+        };
+        let nested = inside.indent;
         let mut open = n.a + 1;
         let mut attrs = None;
         if ast.has_inner_attr(id) {
-            let at = if self.cfg.e24 {
-                shape.block_indent(self.cfg.tab)
-            } else {
-                shape
-            };
+            let at = if self.cfg.e24 { inside } else { shape };
             let (rows, end) = self.attrs_of(id, true, at)?;
             (open, attrs) = (end, Some(rows));
         }
 
         // `rewrite_match_arms`.
-        let arm_shape = shape.block_indent(self.cfg.tab).with_max_width(max);
+        let arm_shape = inside.with_max_width(max);
         let mut texts = Vec::with_capacity(arms.len());
         let mut spans = Vec::with_capacity(arms.len());
         for a in arms {
-            texts.push(self.freely(|e| e.arm(*a, arm_shape)));
+            let is_last = *a == arms[arms.len() - 1];
+            texts.push(self.freely(|e| e.arm(*a, is_last, arm_shape)));
             // The comma is not a part of the arm.
             spans.push((ast.lo(*a), ast.get(*a).hi));
         }
@@ -151,16 +154,17 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn arm_comma(&self, body: Id) -> &'static str {
+    fn arm_comma(&self, body: Id, is_last: bool) -> &'static str {
         let n = self.ast.get(body);
-        if n.kind == K::Block && n.flags == 0 && !self.cfg.options.match_block_trailing_comma {
+        let block = n.kind == K::Block && n.flags == 0 && !self.cfg.options.match_block_trailing_comma;
+        if block || is_last && self.cfg.trailing == TrailingComma::Never {
             ""
         } else {
             ","
         }
     }
 
-    fn arm(&mut self, id: Id, shape: Shape) -> R {
+    fn arm(&mut self, id: Id, is_last: bool, shape: Shape) -> R {
         let n = self.ast.get(id);
         let [pat, guard, body] = [self.ast.kid(id, 0), self.ast.kid(id, 1), self.ast.kid(id, 2)];
         let mut attrs = Text::EMPTY;
@@ -168,7 +172,7 @@ impl<'a> Engine<'a> {
         if self.ast.has_outer_attr(id) {
             if self.skipped(id) {
                 let (_, inner) = self.flatten_arm(body, None);
-                let comma = self.arm_comma(inner);
+                let comma = self.arm_comma(inner, is_last);
                 let source = self.source_full(id);
                 return Some(self.buf.cat(&[P::T(source), P::S(comma)]));
             }
@@ -213,7 +217,7 @@ impl<'a> Engine<'a> {
             lhs = self.combine(attrs, lhs, attrs_end, n.lo, shape, false)?;
         }
         let guard_rows = self.buf.is_multi(guard);
-        self.arm_body(body, lhs, shape, guard_rows, n.a + 2)
+        self.arm_body(body, lhs, shape, guard_rows, is_last, n.a + 2)
     }
 
     fn guard(&mut self, guard: Id, shape: Shape, width: usize, own_row: bool) -> R {
@@ -281,7 +285,15 @@ impl<'a> Engine<'a> {
     }
 
     /// `rewrite_match_body`. `arrow` is the end of `=>`.
-    pub(crate) fn arm_body(&mut self, body: Id, lhs: Text, shape: Shape, guard_rows: bool, arrow: u32) -> R {
+    pub(crate) fn arm_body(
+        &mut self,
+        body: Id,
+        lhs: Text,
+        shape: Shape,
+        guard_rows: bool,
+        is_last: bool,
+        arrow: u32,
+    ) -> R {
         let extra = self.extra_offset(lhs, shape);
         let (extend, flat) = self.flatten_arm(body, shape.offset_left(extra + 4));
         let outer = body;
@@ -289,8 +301,14 @@ impl<'a> Engine<'a> {
         let n = self.ast.get(body);
         let is_block = n.kind == K::Block && n.flags & !UNSAFE == 0;
         let is_empty = is_block && self.is_empty_block(body);
-        let comma = self.arm_comma(body);
+        let comma = self.arm_comma(body, is_last);
         let arrow_text = if self.buf.ends_in_blank(lhs) { "=>" } else { " =>" };
+        let own_row = self.cfg.options.control_brace_style == ControlBrace::AlwaysNextLine;
+        let gap = if own_row && is_block {
+            P::N(shape.indent)
+        } else {
+            P::S(" ")
+        };
         let next_indent = if !is_block || is_empty {
             shape.indent.deeper(self.cfg.tab)
         } else {
@@ -317,10 +335,7 @@ impl<'a> Engine<'a> {
             if let Some(t) = orig
                 && (is_block || !self.buf.is_multi(t) && self.buf.width(t) <= at.width)
             {
-                return Some(
-                    self.buf
-                        .cat(&[P::T(lhs), P::S(arrow_text), P::S(" "), P::T(t), P::S(comma)]),
-                );
+                return Some(self.buf.cat(&[P::T(lhs), P::S(arrow_text), gap, P::T(t), P::S(comma)]));
             }
         }
         let budget = orig_shape.map_or(0, |s| s.width);
@@ -339,7 +354,7 @@ impl<'a> Engine<'a> {
         if !use_next {
             return Some(
                 self.buf
-                    .cat(&[P::T(lhs), P::S(arrow_text), P::S(" "), P::T(orig?), P::S(comma)]),
+                    .cat(&[P::T(lhs), P::S(arrow_text), gap, P::T(orig?), P::S(comma)]),
             );
         }
         let next = next?;
@@ -364,7 +379,7 @@ impl<'a> Engine<'a> {
         // `a!{} || b` is one value behind the arrow, and two statements in a block. rustfmt adds the block.
         let braces = self.cfg.options.match_arm_blocks && !self.keeps_tokens() && !self.splits(body);
         if braces {
-            if forbid || !comment.is_empty() {
+            if own_row || forbid || !comment.is_empty() {
                 self.buf.push(P::N(indent));
             } else {
                 self.buf.push(P::S(" "));

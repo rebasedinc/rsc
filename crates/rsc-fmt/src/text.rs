@@ -85,6 +85,8 @@ pub(crate) enum P<'x> {
     N(Indent),
     /// Bytes of the source.
     R(u32, u32),
+    /// This number of spaces.
+    Gap(usize),
 }
 
 /// The output buffer and the source.
@@ -160,6 +162,7 @@ impl<'a> Buf<'a> {
                 indent.push(&mut self.out, self.hard);
             }
             P::R(lo, hi) => self.out.extend_from_slice(&self.src[lo as usize..hi as usize]),
+            P::Gap(n) => self.out.resize(self.out.len() + n, b' '),
         }
     }
 

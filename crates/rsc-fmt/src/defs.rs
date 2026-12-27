@@ -306,6 +306,13 @@ impl<'a> Engine<'a> {
             shape.indent.deeper(self.cfg.tab)
         };
         let args = self.trimmed(n.lo, n.a);
+        if !self.cfg.options.format_macro_bodies {
+            let body = self.trimmed(b.lo, b.hi);
+            return Some(
+                self.buf
+                    .cat(&[P::T(args), P::S(if multi { " => " } else { " " }), P::T(body)]),
+            );
+        }
         let front = if multi { " => {" } else { " {" };
         // A caller can expect the lint for an empty statement.
         if body.iter().all(|b| *b == b';' || b.is_ascii_whitespace()) {

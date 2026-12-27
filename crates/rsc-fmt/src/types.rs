@@ -183,7 +183,8 @@ impl<'a> Engine<'a> {
                 }
                 self.buf.push(P::T(t.unwrap_or(Text::EMPTY)));
             }
-            self.buf.push(P::S(")"));
+            let comma = self.params_comma(params) == Trailing::Always;
+            self.buf.push(P::S(if comma { ",)" } else { ")" }));
             self.buf.push(P::T(out));
             return Some(self.buf.since(start));
         }
@@ -236,9 +237,8 @@ impl<'a> Engine<'a> {
                 i.blank = false;
             }
         }
-        let variadic = params.last().is_some_and(|p| self.is_variadic(*p));
         let mut f = Format::new(at, tactic);
-        f.trailing = if variadic { Trailing::Never } else { Trailing::Vertical };
+        f.trailing = self.params_comma(params);
         f.ends_with_newline = tactic == Tactic::Vertical;
         f.preserve_newline = true;
         let list = self.write_list(&items, &f)?;
@@ -276,7 +276,7 @@ impl<'a> Engine<'a> {
             K::BindEq => {
                 let [name, value] = [self.ast.kid(id, 0), self.ast.kid(id, 1)];
                 let name = self.ty(name, shape)?;
-                let front = self.buf.cat(&[P::T(name), P::S(" = ")]);
+                let front = self.buf.cat(&[P::T(name), P::S(self.cfg.equals)]);
                 let at = Shape::legacy(shape.width.checked_sub(front.len())?, shape.indent.plus(front.len()));
                 let t = self.generic_arg(value, at)?;
                 Some(self.buf.cat(&[P::T(front), P::T(t)]))
@@ -587,6 +587,7 @@ impl<'a> Engine<'a> {
         if self.flat_mode {
             return None;
         }
+        let compressed = self.cfg.options.compressed_types;
         let mut out = texts[0];
         let mut extendable = false;
         for (i, t) in texts.iter().enumerate() {
@@ -595,7 +596,7 @@ impl<'a> Engine<'a> {
                 let plus = lo + pos(crate::lists::find_uncommented(self.ast.text(lo, hi), b"+")?);
                 let before = self.ast.has_comment(lo, plus);
                 let behind = self.ast.has_comment(plus + 1, hi);
-                let gap = match (before, rows && (!extendable || !in_order)) {
+                let gap = match (before || compressed, rows && (!extendable || !in_order)) {
                     (true, _) => P::S(""),
                     (false, true) => P::N(at.indent),
                     (false, false) => P::S(" "),
@@ -604,7 +605,8 @@ impl<'a> Engine<'a> {
                     let joiner = self.buf.cat(&[gap, P::S("+")]);
                     self.combine(joiner, *t, plus + 1, hi, at, true)?
                 } else {
-                    self.buf.cat(&[gap, P::S("+ "), P::T(*t)])
+                    self.buf
+                        .cat(&[gap, P::S(if compressed { "+" } else { "+ " }), P::T(*t)])
                 };
                 out = if before {
                     self.combine(out, next, lo, plus, at, true)?
@@ -654,7 +656,9 @@ impl<'a> Engine<'a> {
         let mut extendable = false;
         for (i, t) in texts.iter().enumerate() {
             if i > 0 {
-                if rows && (!extendable || !in_order) {
+                if self.cfg.options.compressed_types {
+                    self.buf.push(P::S("+"));
+                } else if rows && (!extendable || !in_order) {
                     self.buf.push(P::N(at.indent));
                     self.buf.push(P::S("+ "));
                 } else {

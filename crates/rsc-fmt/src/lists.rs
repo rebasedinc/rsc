@@ -1,5 +1,6 @@
 //! Lists: their items with comments, the choice of rows and the text.
 
+pub(crate) use crate::TrailingComma as Trailing;
 use crate::comments::{block_end, first_width, rows};
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, last_line, pos};
@@ -62,16 +63,10 @@ pub(crate) enum Wish {
     Limited(usize),
     /// Fill the rows.
     Mixed,
-    /// One row for each of two or more items.
+    /// One row for each item.
     Vertical,
-}
-
-/// When the last item has a separator.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Trailing {
-    Always,
-    Never,
-    Vertical,
+    /// One row.
+    Horizontal,
 }
 
 /// The settings of `write_list`.
@@ -275,8 +270,14 @@ impl<'a> Engine<'a> {
             if self.ast.has_comment(span.1, next)
                 && let Some((mut a, b)) = post_comment(post, stop, sep.as_bytes(), last)
             {
-                // A test marker such as `//~^ ERROR` can refer to the row above it, so it keeps its own row.
-                if post[a..b].starts_with(b"//~")
+                // A test marker such as `//~^ ERROR` can refer to the row above it, so it keeps its own row. So does a line
+                // comment behind the last item when `trailing_comma` puts no comma between them.
+                let marker = if last && self.cfg.trailing == Trailing::Never {
+                    b"//".as_slice()
+                } else {
+                    b"//~"
+                };
+                if post[a..b].starts_with(marker)
                     && let Some(row) = post[..a].iter().rposition(|b| *b == b'\n')
                 {
                     a = row;
@@ -333,8 +334,8 @@ impl<'a> Engine<'a> {
             return Tactic::Vertical;
         }
         let limit = match wish {
-            Wish::Vertical if items.len() > 1 => return Tactic::Vertical,
-            Wish::Vertical => return Tactic::Horizontal,
+            Wish::Vertical => return Tactic::Vertical,
+            Wish::Horizontal => return Tactic::Horizontal,
             Wish::Limited(limit) => room.min(limit),
             _ => room,
         };

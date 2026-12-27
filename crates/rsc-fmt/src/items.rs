@@ -5,7 +5,7 @@ use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, pos};
-use crate::{Engine, ParamsLayout, R, Row};
+use crate::{Engine, ItemBrace, ParamsLayout, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::ast::{CONST, Form, Id, Item as Data, K, MUT, NONE, PIN, REF, Role, word};
 use rsc_syntax::{Edition, Kind, lex};
@@ -42,6 +42,8 @@ struct WhereRule {
     front: Front,
     /// The predicates can stay on the row of `where`.
     one_row: bool,
+    /// With `where_single_line`, a single predicate stays on that row.
+    can_force: bool,
 }
 
 impl WhereRule {
@@ -50,8 +52,23 @@ impl WhereRule {
             no_comma,
             front,
             one_row: false,
+            can_force: true,
         }
     }
+}
+
+/// The column of a field in the result of [`Engine::columns`].
+pub(crate) fn column(columns: &[(usize, bool)], i: usize) -> usize {
+    columns.get(i).map_or(0, |(column, _)| *column)
+}
+
+/// Fields in more than one group have more than one row. The columns that remain for one row.
+pub(crate) fn mark_groups(items: &mut [Item], columns: &[(usize, bool)], room: usize) -> usize {
+    for (item, (_, blank)) in items.iter_mut().zip(columns) {
+        item.blank |= blank;
+    }
+    let is_group = |pair: &[(usize, bool)]| pair[0].1;
+    if columns.windows(2).any(is_group) { 0 } else { room }
 }
 
 /// Does the last row hold a line comment?
@@ -250,7 +267,7 @@ impl<'a> Engine<'a> {
             let ty = self.ty(ty, shape)?;
             t = self.buf.cat(&[P::S("const "), P::T(t), P::S(": "), P::T(ty)]);
             if default != NONE {
-                t = self.buf.cat(&[P::T(t), P::S(" = ")]);
+                t = self.buf.cat(&[P::T(t), P::S(self.cfg.equals)]);
                 let at = Shape::legacy(shape.width.checked_sub(t.len())?, shape.indent);
                 let x = self.expr(default, at)?;
                 t = self.buf.cat(&[P::T(t), P::T(x)]);
@@ -258,10 +275,10 @@ impl<'a> Engine<'a> {
         }
         if bounds != NONE {
             let b = self.bound_rows(bounds, 0, shape)?;
-            t = self.buf.cat(&[P::T(t), P::S(": "), P::T(b)]);
+            t = self.buf.cat(&[P::T(t), P::S(self.colon(b)), P::T(b)]);
         }
         if n.flags & CONST == 0 && default != NONE {
-            t = self.buf.cat(&[P::T(t), P::S(" = ")]);
+            t = self.buf.cat(&[P::T(t), P::S(self.cfg.equals)]);
             let at = Shape::legacy(shape.width.checked_sub(t.len())?, shape.indent.plus(t.len()));
             let x = self.ty(default, at)?;
             t = self.buf.cat(&[P::T(t), P::T(x)]);
@@ -298,14 +315,16 @@ impl<'a> Engine<'a> {
             if kids.len() == 1 {
                 self.buf.cat(&[P::T(name), P::S(":")])
             } else {
-                let at = shape.sub_width(name.len() + 2)?;
+                let at = shape.sub_width(name.len() + self.cfg.colon.len())?;
                 let b = self.bound_rows(id, 1, at)?;
-                self.buf.cat(&[P::T(name), P::S(": "), P::T(b)])
+                self.buf.cat(&[P::T(name), P::S(self.cfg.colon), P::T(b)])
             }
         } else {
             let ty = self.ty(kids[0], shape)?;
             let binder = self.binder(&kids[1..=count], shape)?;
-            let lhs = self.buf.cat(&[P::T(binder), P::T(ty), P::S(":")]);
+            let lhs = self
+                .buf
+                .cat(&[P::T(binder), P::T(ty), P::S(self.cfg.colon.trim_ascii_end())]);
             if kids.len() == count + 1 {
                 lhs
             } else {
@@ -313,11 +332,7 @@ impl<'a> Engine<'a> {
                 self.buf.cat(&[P::T(lhs), P::T(rhs)])
             }
         };
-        if !self.ast.has_outer_attr(id) {
-            return Some(t);
-        }
-        let (rows, end) = self.attrs_of(id, false, shape)?;
-        self.combine(rows, t, end, n.lo, shape, false)
+        self.with_rows(id, t, shape)
     }
 
     /// `rewrite_where_clause`. `end` is the end of the span behind the predicates, `before` the end of the code in
@@ -345,12 +360,11 @@ impl<'a> Engine<'a> {
                 i.blank = false;
             }
         }
-        let mut f = Format::new(clause, Tactic::Vertical);
-        f.trailing = if o.no_comma {
-            Trailing::Never
-        } else {
-            Trailing::Vertical
-        };
+        let force = o.can_force && self.one_row_where(preds);
+        let mut f = Format::new(clause, if force { Tactic::Horizontal } else { Tactic::Vertical });
+        if !o.no_comma && !force {
+            f.trailing = self.cfg.trailing;
+        }
         f.preserve_newline = !self.cfg.e24;
         let list = self.write_list(&items, &f)?;
         let (front, behind) = (self.buf.bytes(&front), self.buf.bytes(&behind));
@@ -374,9 +388,20 @@ impl<'a> Engine<'a> {
             self.buf.push(P::N(clause.indent));
             self.buf.push(P::T(behind));
         }
-        self.buf.push(if one_row { P::S(" ") } else { P::N(clause.indent) });
+        self.buf.push(if one_row || force {
+            P::S(" ")
+        } else {
+            P::N(clause.indent)
+        });
         self.buf.push(P::T(list));
         Some(self.buf.since(start))
+    }
+
+    /// Does `where_single_line` hold for these predicates? A comment behind `where` needs its own row.
+    pub(crate) fn one_row_where(&self, preds: Id) -> bool {
+        self.cfg.options.where_single_line
+            && preds != NONE
+            && matches!(self.ast.kids(preds), [one] if !self.ast.has_comment(self.ast.get(preds).lo, self.ast.lo(*one)))
     }
 
     /// `WhereClauseOption::snuggled`.
@@ -465,7 +490,8 @@ impl<'a> Engine<'a> {
             return Some(front);
         }
         let (lo, hi) = (self.ast.get(pat).hi, self.ast.get(ty).lo);
-        let mut colon = self.buf.cat(&[P::S(": ")]);
+        let mark = self.colon_of(self.buf.src[hi as usize] == b':');
+        let mut colon = self.buf.cat(&[P::S(mark)]);
         if self.ast.has_comment(lo, hi) {
             let at = self.after_byte(lo, b':');
             let before = self.missing_comment(lo, at - 1, shape);
@@ -474,7 +500,7 @@ impl<'a> Engine<'a> {
             colon = self.buf.cat(&[
                 P::S(if before.is_empty() { "" } else { " " }),
                 P::T(before),
-                P::S(": "),
+                P::S(mark),
                 P::T(behind),
                 P::S(if behind.is_empty() { "" } else { " " }),
             ]);
@@ -504,14 +530,15 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Is this parameter `..`?
-    pub(crate) fn is_variadic(&self, id: Id) -> bool {
-        let ty = if self.kind(id) == K::FnParam {
-            self.ast.kid(id, 1)
+    /// The comma behind the last parameter. `...` has none.
+    pub(crate) fn params_comma(&self, params: &[Id]) -> Trailing {
+        let named = params.last().filter(|p| self.kind(**p) == K::FnParam);
+        let ty = named.map_or(NONE, |p| self.ast.kid(*p, 1));
+        if ty != NONE && self.kind(ty) == K::TyVariadic {
+            Trailing::Never
         } else {
-            NONE
-        };
-        ty != NONE && self.kind(ty) == K::TyVariadic
+            self.cfg.trailing
+        }
     }
 
     /// `rewrite_params`.
@@ -534,14 +561,13 @@ impl<'a> Engine<'a> {
         let wish = match self.cfg.options.fn_params_layout {
             ParamsLayout::Tall => Wish::HorizontalVertical,
             ParamsLayout::Compressed => Wish::Mixed,
-            ParamsLayout::Vertical => Wish::Vertical,
+            ParamsLayout::Vertical if params.len() > 1 => Wish::Vertical,
+            ParamsLayout::Vertical => Wish::Horizontal,
         };
         let tactic = self.tactic(&items, wish, 2, one);
         let room = if tactic == Tactic::Horizontal { one } else { many };
         let mut f = Format::new(Shape::legacy(room, inner), tactic);
-        let last = params[params.len() - 1];
-        let variadic = self.is_variadic(last);
-        f.trailing = if variadic { Trailing::Never } else { Trailing::Vertical };
+        f.trailing = self.params_comma(params);
         f.ends_with_newline = tactic != Tactic::Horizontal;
         f.preserve_newline = true;
         self.write_list(&items, &f)
@@ -665,7 +691,9 @@ impl<'a> Engine<'a> {
         } else {
             Front::Row
         };
-        let rule = WhereRule::new(brace == Brace::None, front);
+        let mut rule = WhereRule::new(brace == Brace::None, front);
+        rule.can_force = !self.buf.is_multi(p);
+        force |= !rule.can_force && it.preds != NONE && self.cfg.options.where_single_line;
         let w = self.where_rows(it.preds, Shape::indented(max, indent), "{", Some(hi), before, rule)?;
         if w.is_empty() && it.ty == NONE {
             let c = self.recover(it.close, hi, indent, self.buf.last_width(r));
@@ -715,7 +743,8 @@ impl<'a> Engine<'a> {
         let g = self.generics(Text::EMPTY, it.generics, shape)?;
         let before = if g.is_empty() { lo } else { self.ast.get(it.generics).hi };
         let mut r = g;
-        let mut same = true;
+        let style = self.cfg.options.brace_style;
+        let mut same = open == Open::Same || style != ItemBrace::AlwaysNextLine || self.buf.trimmed_last_width(g) == 1;
         let mut line = false;
         if it.preds == NONE {
             let end = if open == Open::None { hi } else { hi - 1 };
@@ -735,7 +764,7 @@ impl<'a> Engine<'a> {
             let shape = Shape::legacy(room, indent.block_only());
             let w = self.where_rows(it.preds, shape, "{", Some(hi), before, rule)?;
             r = self.buf.cat(&[P::T(r), P::T(w)]);
-            same = open == Open::Same;
+            same = open == Open::Same || style == ItemBrace::PreferSameLine;
         }
         if open == Open::None {
             return Some(r);
@@ -804,7 +833,8 @@ impl<'a> Engine<'a> {
         let mut r = self.header(it, prefix, indent)?;
         let empty = fields.is_empty();
         let g = if it.form == Form::Variant {
-            let own_row = max < if empty { 3 } else { 2 } + r.len();
+            let next = self.cfg.options.brace_style == ItemBrace::AlwaysNextLine && !empty;
+            let own_row = next || max < if empty { 3 } else { 2 } + r.len();
             let sep = if own_row { P::N(indent.block_only()) } else { P::S(" ") };
             self.buf.cat(&[sep, P::S("{")])
         } else {
@@ -829,14 +859,21 @@ impl<'a> Engine<'a> {
         let one = one.map_or(0, |one| one.min(self.budget(r.len() + 3 + at)));
         let inner = indent.deeper(self.cfg.tab);
         let shape = Shape::indented(max, inner).sub_width(1)?;
+        let columns = self.columns(fields);
         let mut texts = Vec::with_capacity(fields.len());
-        for f in fields {
-            texts.push(self.field_def(*f, shape));
+        for (i, f) in fields.iter().enumerate() {
+            texts.push(self.field_def(*f, shape, column(&columns, i)));
         }
-        let items = self.list_items(fields, &texts, it.open + 1, it.close, "}");
+        let mut items = self.list_items(fields, &texts, it.open + 1, it.close, "}");
+        let one = mark_groups(&mut items, &columns, one);
         let tactic = self.tactic(&items, Wish::HorizontalVertical, 2, one);
+        if tactic == Tactic::Horizontal && !columns.is_empty() {
+            for (item, f) in items.iter_mut().zip(fields) {
+                item.text = self.field_def(*f, shape, 0);
+            }
+        }
         let mut f = Format::new(shape, tactic);
-        f.trailing = Trailing::Vertical;
+        f.trailing = self.cfg.trailing;
         f.preserve_newline = true;
         let list = self.write_list(&items, &f)?;
         if !self.buf.is_multi(list)
@@ -897,15 +934,68 @@ impl<'a> Engine<'a> {
         Some(self.buf.cat(&[P::T(r), P::T(w), P::S(end)]))
     }
 
-    /// `rewrite_struct_field`.
-    pub(crate) fn field_def(&mut self, id: Id, shape: Shape) -> R {
-        let t = self.field_rows(id, shape);
+    /// `rewrite_with_alignment`: the column in which the type or value of each field starts, and whether a blank row
+    /// follows the field. A blank row ends a group of fields, and so does a field that keeps its source. Nothing without
+    /// `struct_field_align_threshold`, and for a record expression with a field that has no value of its own.
+    pub(crate) fn columns(&mut self, fields: &[Id]) -> Vec<(usize, bool)> {
+        let most = self.cfg.options.struct_field_align_threshold;
+        let mut columns = Vec::new();
+        if most == 0 {
+            return columns;
+        }
+        let mut widths = Vec::with_capacity(fields.len());
+        for f in fields {
+            let prefix = match self.kind(*f) {
+                K::FieldDef => self.field_prefix(*f),
+                K::FieldInit if self.has_value(*f) => Text::source(self.ast.get(*f).a, self.ast.get(*f).b),
+                _ => return columns,
+            };
+            widths.push(self.buf.width(prefix));
+        }
+        for (i, f) in fields.iter().enumerate() {
+            let blank = fields.get(i + 1).is_some_and(|next| {
+                let gap = self.ast.text(self.ast.get(*f).hi, self.ast.lo(*next));
+                let rows: Vec<_> = gap.split(|b| *b == b'\n').skip(1).collect();
+                rows.split_last()
+                    .is_some_and(|(_, rows)| rows.iter().any(|row| row.trim_ascii().is_empty()))
+            });
+            if blank || self.skipped(*f) || i + 1 == fields.len() {
+                let group = widths[columns.len()..=i].iter().copied();
+                let column = group.clone().max().unwrap_or(0);
+                let is_near = group.min().is_some_and(|least| column - least <= most);
+                let column = if is_near { column } else { 0 };
+                columns.resize(i, (column, false));
+                columns.push((column, blank));
+            }
+        }
+        columns
+    }
+
+    /// `rewrite_struct_field_prefix`.
+    fn field_prefix(&mut self, id: Id) -> Text {
+        let n = self.ast.get(id);
+        let vis = self.ast.kid(id, 0);
+        let vis = if vis == NONE {
+            Text::EMPTY
+        } else {
+            self.vis((self.ast.get(vis).lo, self.ast.get(vis).hi))
+        };
+        if n.a == n.b {
+            return vis;
+        }
+        self.buf
+            .cat(&[P::T(vis), P::R(n.a, n.b), P::S(self.cfg.colon.trim_ascii_end())])
+    }
+
+    /// `rewrite_struct_field`. The type starts at `column` or behind it.
+    pub(crate) fn field_def(&mut self, id: Id, shape: Shape, column: usize) -> R {
+        let t = self.field_rows(id, shape, column);
         self.held(id, t)
     }
 
-    fn field_rows(&mut self, id: Id, shape: Shape) -> R {
+    fn field_rows(&mut self, id: Id, shape: Shape, column: usize) -> R {
         let n = self.ast.get(id);
-        let [vis, ty, value] = [0, 1, 2].map(|i| self.ast.kid(id, i));
+        let [ty, value] = [1, 2].map(|i| self.ast.kid(id, i));
         if value != NONE {
             return None;
         }
@@ -913,16 +1003,7 @@ impl<'a> Engine<'a> {
             return Some(self.source_full(id));
         }
         let named = n.a != n.b;
-        let vis = if vis == NONE {
-            Text::EMPTY
-        } else {
-            self.vis((self.ast.get(vis).lo, self.ast.get(vis).hi))
-        };
-        let prefix = if named {
-            self.buf.cat(&[P::T(vis), P::R(n.a, n.b), P::S(":")])
-        } else {
-            vis
-        };
+        let prefix = self.field_prefix(id);
         let (rows, end) = self.attrs_of(id, false, shape)?;
         let extend = !named && !rows.is_empty() && !self.buf.is_multi(rows) && !line_comment_last(self.buf.get(rows));
         let front = if rows.is_empty() {
@@ -930,14 +1011,20 @@ impl<'a> Engine<'a> {
         } else {
             self.combine(rows, prefix, end, n.lo, shape, extend)?
         };
-        let space = if named || prefix.is_empty() && extend { " " } else { "" };
-        let used = self.buf.trimmed_last_width(front) + space.len();
+        let used = self.buf.trimmed_last_width(front);
+        let is_root = self.ast.src[self.ast.get(ty).lo as usize] == b':';
+        let space = if named {
+            self.cfg.options.space_after_colon || is_root
+        } else {
+            prefix.is_empty() && extend
+        };
+        let gap = usize::from(space) + column.saturating_sub(used);
         let comment = self.ast.has_comment(end, n.lo);
-        if let Some(t) = shape.offset_left(used).and_then(|s| self.ty(ty, s))
+        if let Some(t) = shape.offset_left(used + gap).and_then(|s| self.ty(ty, s))
             && !self.buf.is_multi(t)
             && !comment
         {
-            return Some(self.buf.cat(&[P::T(front), P::S(space), P::T(t)]));
+            return Some(self.buf.cat(&[P::T(front), P::Gap(gap), P::T(t)]));
         }
         let t = self.assign_rhs(prefix, Rhs::Type(ty), shape, Assign::Default)?;
         let t = if prefix.is_empty() {
@@ -972,11 +1059,15 @@ impl<'a> Engine<'a> {
         }
         let inner = indent.deeper(self.cfg.tab);
         let shape = Shape::indented(self.cfg.max, inner);
+        let names = kids.iter().map(|v| ast.item_of(*v)).filter(|it| it.value != NONE);
+        let widths = names.map(|it| self.buf.width(Text::source(it.name.0, it.name.1)));
+        let threshold = self.cfg.options.enum_discrim_align_threshold;
+        let column = widths.filter(|n| *n <= threshold).max().unwrap_or(0);
         let mut texts = Vec::with_capacity(kids.len());
         for limit in [self.cfg.row(Row::Variant), 0] {
             texts.clear();
             for v in kids {
-                texts.push(self.variant(*v, shape, limit));
+                texts.push(self.variant(*v, shape, limit, column));
             }
             let multi = texts.iter().filter(|t| t.is_some_and(|t| self.buf.is_multi(t))).count();
             if multi == 0 || multi == texts.len() {
@@ -985,7 +1076,7 @@ impl<'a> Engine<'a> {
         }
         let items = self.list_items(kids, &texts, it.open + 1, it.close, "}");
         let mut f = Format::new(shape.sub_width(2)?, Tactic::Vertical);
-        f.trailing = Trailing::Vertical;
+        f.trailing = self.cfg.trailing;
         f.preserve_newline = true;
         let list = self.write_list(&items, &f)?;
         Some(
@@ -994,12 +1085,12 @@ impl<'a> Engine<'a> {
         )
     }
 
-    fn variant(&mut self, id: Id, shape: Shape, limit: usize) -> R {
-        let t = self.variant_rows(id, shape, limit);
+    fn variant(&mut self, id: Id, shape: Shape, limit: usize, column: usize) -> R {
+        let t = self.variant_rows(id, shape, limit, column);
         self.held(id, t)
     }
 
-    fn variant_rows(&mut self, id: Id, shape: Shape, limit: usize) -> R {
+    fn variant_rows(&mut self, id: Id, shape: Shape, limit: usize, column: usize) -> R {
         if self.skipped(id) {
             return Some(self.source_full(id));
         }
@@ -1009,7 +1100,8 @@ impl<'a> Engine<'a> {
         let shape = shape.sub_width(1)?;
         let mut t = self.struct_rows(id, shape.indent, Some(limit))?;
         if it.value != NONE {
-            let lhs = self.buf.cat(&[P::T(t), P::S(" =")]);
+            let gap = column.saturating_sub(self.buf.width(t));
+            let lhs = self.buf.cat(&[P::T(t), P::Gap(gap), P::S(" =")]);
             let rhs = self.assign_rhs(lhs, Rhs::Expr(it.value), shape, Assign::Overflow)?;
             t = self.buf.cat(&[P::T(lhs), P::T(rhs)]);
         }
@@ -1053,7 +1145,8 @@ impl<'a> Engine<'a> {
             };
             over = 4;
         }
-        let used = self.buf.last_width(r) + over + if it.preds == NONE { 2 } else { 0 };
+        let brace = it.preds == NONE && self.cfg.options.brace_style != ItemBrace::AlwaysNextLine;
+        let used = self.buf.last_width(r) + over + if brace { 2 } else { 0 };
         let t = self.ty(it.ty, Shape::legacy(self.budget(used + 1), indent));
         if let Some(t) = t
             && !self.buf.is_multi(t)
@@ -1087,11 +1180,8 @@ impl<'a> Engine<'a> {
         let empty = n.kids.len == 0 && !self.ast.has_inner_attr(id);
         let one = it.preds != NONE && self.ast.get(it.preds).kids.len == 1;
         if !comment && empty && one && !multi {
-            rule = WhereRule {
-                no_comma: true,
-                front: Front::Space,
-                one_row: true,
-            };
+            rule = WhereRule::new(true, Front::Space);
+            rule.one_row = true;
         }
         let end = self.ast.get(it.ty).hi;
         let shape = Shape::legacy(room, indent.block_only());
@@ -1109,7 +1199,9 @@ impl<'a> Engine<'a> {
             r = self.buf.cat(&[P::T(r), P::T(c)]);
         }
         let w_multi = self.buf.is_multi(w);
-        let single = empty && !comment && !self.buf.is_multi(r) && r.len() + w.len() <= self.cfg.max;
+        let options = self.cfg.options;
+        let one_row = options.empty_item_single_line && empty && !comment;
+        let single = one_row && !self.buf.is_multi(r) && r.len() + w.len() <= self.cfg.max;
         r = self.buf.cat(&[P::T(r), P::T(w)]);
         r = self.held_header(id, it.open, indent, r);
         if single {
@@ -1125,7 +1217,11 @@ impl<'a> Engine<'a> {
             return Some(self.buf.cat(&[P::T(r), P::S(" {}")]));
         }
         let row = self.buf.is_multi(r) || line_comment_last(self.buf.get(r));
-        let sep = if row || !w.is_empty() { P::N(indent) } else { P::S(" ") };
+        let sep = match options.brace_style {
+            ItemBrace::PreferSameLine if !row => P::S(" "),
+            ItemBrace::SameLineWhere if !row && w.is_empty() => P::S(" "),
+            _ => P::N(indent),
+        };
         r = self.buf.cat(&[P::T(r), sep, P::S("{")]);
         if !empty || comment {
             let body = self.item_body(id, indent.block_only().deeper(self.cfg.tab), true);
@@ -1137,7 +1233,11 @@ impl<'a> Engine<'a> {
                 P::S("}"),
             ]));
         }
-        let sep = if row { P::N(indent) } else { P::S("") };
+        let sep = if row || !options.empty_item_single_line {
+            P::N(indent)
+        } else {
+            P::S("")
+        };
         Some(self.buf.cat(&[P::T(r), sep, P::S("}")]))
     }
 
@@ -1189,14 +1289,17 @@ impl<'a> Engine<'a> {
         let comment = self.ast.has_comment(it.open + 1, n.hi);
         let empty = n.kids.len == 0 && !self.ast.has_inner_attr(id);
         let multi = self.buf.is_multi(r);
+        let options = self.cfg.options;
         let sep = if line_comment_last(self.buf.get(r)) || self.buf.last_width(r) + 2 > self.budget(at) {
             P::N(indent)
-        } else if empty && !multi && !comment {
+        } else if options.empty_item_single_line && empty && !multi && !comment {
             return Some(self.buf.cat(&[P::T(r), P::S(" {}")]));
-        } else if multi || it.preds != NONE && !empty {
-            P::N(indent)
         } else {
-            P::S(" ")
+            match options.brace_style {
+                ItemBrace::PreferSameLine => P::S(" "),
+                ItemBrace::SameLineWhere if !multi && (it.preds == NONE || empty) => P::S(" "),
+                _ => P::N(indent),
+            }
         };
         r = self.buf.cat(&[P::T(r), sep, P::S("{")]);
         if !empty || comment {
@@ -1347,7 +1450,7 @@ impl<'a> Engine<'a> {
             P::S(if it.has(word::MUT) { " mut " } else { " " }),
             P::R(it.name.0, it.name.1),
             P::T(g),
-            P::S(": "),
+            P::S(self.cfg.colon),
         ]);
         let block = indent.block_only();
         let at = Shape::indented(max, block).offset_left(self.buf.last_width(front) + 2)?;
@@ -1356,7 +1459,7 @@ impl<'a> Engine<'a> {
             None => {
                 let inner = indent.deeper(self.cfg.tab);
                 let t = self.ty(it.ty, Shape::indented(max, inner))?;
-                let front = front.cut(1);
+                let front = front.cut(usize::from(self.cfg.options.space_after_colon));
                 self.buf.cat(&[P::T(front), P::N(inner), P::T(t)])
             }
         };
