@@ -380,7 +380,7 @@ The formatter keeps the comment at its part and lays out the code around it ([ex
 | [In front of the semicolon](../../crates/rsc-fmt/tests/fixtures/statement-layout/semicolon-comments-default.rs) of a statement or a constant | There. A line comment on the row of the value goes behind the semicolon. |
 | In front of the semicolon of an alias or an associated type | There. A line comment goes in front of the type. |
 | In front of the last `?` of a chain | Above the call |
-| Alone between two parentheses | There. `chain_width` does not apply to such a chain, because rustfmt keeps its rows. |
+| Alone between two parentheses, brackets or braces | There. `chain_width` does not apply to a chain with such a call, because rustfmt keeps its rows. |
 | At another place, such as `<A as /* c */ B>::d` | In front of the expression, the type or the pattern that holds both parts |
 
 Rustfmt deletes a comment in front of the type of a field, an alias or a return value, and in front of the semicolon of an alias, a module or a tuple struct.
