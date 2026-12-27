@@ -2,6 +2,8 @@
 //! [`code`] of its functions. An edit in a function then changes no outline, so the definitions of the crate stay, and
 //! only the body of one item gets new types.
 
+mod offers;
+
 use std::ops::Range;
 
 use rsc_syntax::{
@@ -14,7 +16,6 @@ use crate::{
     Source,
     body::*,
     lower::*,
-    method::Holders,
     outline::outline,
     store::*,
     typed::{
@@ -22,6 +23,9 @@ use crate::{
         ty::{Print, given, text},
     },
 };
+
+use offers::{Holders, Listing};
+pub use offers::Offer;
 
 /// The name that stands for the one at the cursor. No crate defines it.
 const CURSOR: &str = "__at_the_cursor";
@@ -155,29 +159,6 @@ impl Draft {
     pub fn outline(&self) -> Option<&[u8]> {
         self.whole.then_some(&self.outline)
     }
-}
-
-/// A name that can complete the one at the cursor.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Offer {
-    /// The name.
-    pub name: String,
-    /// The kind of its definition.
-    pub kind: Kind,
-    /// Whether it is a function with a `self` parameter.
-    pub method: bool,
-    /// Whether a trait declares it.
-    pub of_trait: bool,
-    /// The path of its definition from the root of its crate. A field of a tuple has none.
-    pub path: String,
-    /// The number of `Deref` steps from the receiver to the type that has it.
-    pub steps: usize,
-    /// The path of the trait that the code must import first.
-    pub import: Option<String>,
-    /// The place takes its value, or the value that it returns.
-    pub fits: bool,
-    /// The place has the same name: a field, a `let` or a parameter of a function of the crate.
-    pub named: bool,
 }
 
 /// A definition that an answer names.
@@ -398,15 +379,6 @@ impl<'a> Drafts<'a> {
 /// The node that holds a node. It comes later in the tree.
 fn parent(ast: &Ast<'_>, id: Id) -> Option<Id> {
     (id + 1..pos(ast.nodes.len())).find(|up| ast.kids(*up).contains(&id))
-}
-
-/// What a list of names needs.
-pub(crate) struct Listing<'l> {
-    pub(crate) wanted: &'l dyn Fn(&str) -> bool,
-    pub(crate) far: bool,
-    pub(crate) want: T,
-    pub(crate) name: Option<&'l str>,
-    pub(crate) names: &'l Holders,
 }
 
 impl<'a> World<'a> {
