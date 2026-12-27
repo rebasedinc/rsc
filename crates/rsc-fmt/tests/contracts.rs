@@ -11291,6 +11291,30 @@ fn a_method_with_a_final_closure_moves_to_its_own_row_when_that_takes_one_row() 
     check_options(control, control, Options::new(StyleEdition::E2024));
 }
 
+/// Rustfmt keeps the source of a parameter that cannot fit, and so did the formatter: the spaces and the rows of the source
+/// stayed, as in `aws-smithy-runtime` 1.17.1. Each parameter now gets the layout with the fewest columns past the limit.
+#[test]
+fn a_parameter_that_cannot_fit_gets_a_layout() {
+    let source = b"impl A {
+    fn b(
+        &self,
+        _context:&aws_smithy_runtime_api::client::interceptors::context::BeforeSerializationInterceptorContextRef<  '_  >,
+        c : D,
+    ) {}
+}
+";
+    let expected = b"impl A {
+    fn b(
+        &self,
+        _context: &aws_smithy_runtime_api::client::interceptors::context::BeforeSerializationInterceptorContextRef<'_>,
+        c: D,
+    ) {
+    }
+}
+";
+    check(source, expected, Edition::E2024, StyleEdition::E2024);
+}
+
 /// Rustfmt keeps the source of a type alias when a row of its vertical layout cannot fit, as each nested list adds
 /// one indent. Before, the formatter laid out such an alias: `typenum` `src/gen/consts.rs` grew from 280 KB to
 /// 1.46 MB, and its trailing commas passed the parser depth limit. The target is the pinned rustfmt output at

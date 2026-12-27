@@ -554,8 +554,12 @@ impl<'a> Engine<'a> {
         let at = Shape::legacy(many, inner);
         let mut texts = Vec::with_capacity(params.len());
         for p in params {
-            let t = self.param(*p, at).unwrap_or_else(|| self.source_full(*p));
-            texts.push(Some(t));
+            let (from, to) = (ast.lo(*p), ast.get(*p).hi);
+            let t = self
+                .param(*p, at)
+                .or_else(|| self.wide_stmt(from, to, inner, |e, n| if n == 0 { e.param(*p, at) } else { None }))
+                .unwrap_or_else(|| self.unchanged(from, to, inner));
+            texts.push(Some(self.fixed_rows(t)));
         }
         let items = self.list_items(params, &texts, lo, hi, ")");
         let wish = match self.cfg.options.fn_params_layout {
