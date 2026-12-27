@@ -685,27 +685,37 @@ fn documentation<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> Option<(bool, Ve
     Some((doc == Doc::Inner, doc_rows(&source[at])))
 }
 
-/// The rows of the documentation comment `text` behind their marks.
+/// The rows of the documentation comment `text` behind their marks, as `beautify_doc_string` of rustc gives them.
 pub(super) fn doc_rows(text: &[u8]) -> Vec<&[u8]> {
     let body = &text[3..];
     let body = body.strip_suffix(b"*/").filter(|_| text[1] == b'*').unwrap_or(body);
+    let body = body.strip_suffix(b"\n").unwrap_or(body);
     let mut rows: Vec<&[u8]> = body.split(|b| *b == b'\n').collect();
-    let behind = &mut rows[1..];
-    let has_mark = |row: &&[u8]| matches!(row.trim_ascii(), [] | [b'*', ..]);
-    if behind.iter().all(has_mark) {
-        for row in behind {
-            *row = row.trim_ascii_start().get(1..).unwrap_or_default();
-        }
-    } else {
-        // The first row has one blank. The other rows move behind it.
-        let margin = margin(behind).saturating_sub(1);
-        for row in behind {
-            *row = row.get(margin..).unwrap_or_default();
+    if rows.len() == 1 {
+        return rows;
+    }
+    // A first or last row of marks has no text.
+    let is_mark = |row: &[u8]| row.iter().all(|b| *b == b'*');
+    rows.pop_if(|row| !row.is_empty() && is_mark(row));
+    rows.drain(..usize::from(is_mark(rows[0])));
+    // The marks of the rows go when all are in one column, without a blank row between them. The first row can have none.
+    let column = |row: &[u8]| Some(blanks(row)).filter(|at| row.get(*at) == Some(&b'*'));
+    let first = usize::from(rows.first().is_some_and(|row| column(row).is_none()));
+    let mut groups = rows[first..]
+        .split(|row| row.trim_ascii().is_empty())
+        .filter(|rows| !rows.is_empty());
+    if let (Some(texts), None) = (groups.next(), groups.next())
+        && let Some(at) = column(texts[0])
+        && texts.iter().all(|row| column(row) == Some(at))
+    {
+        let front = &texts[0][..at];
+        for row in &mut rows {
+            if let Some(behind) = row.strip_prefix(front) {
+                let has_mark = matches!(behind, [b'*'] | [b'*', b' ' | b'*', ..]);
+                *row = &behind[usize::from(has_mark)..];
+            }
         }
     }
-    // Rustdoc also removes an empty first row of a block.
-    let is_empty = rows.len() > 1 && rows[0].is_empty();
-    rows.drain(..usize::from(is_empty));
     rows
 }
 
@@ -721,7 +731,8 @@ fn margin(rows: &[&[u8]]) -> usize {
 }
 
 /// What Markdown shows of the rows of documentation: the words, the complete rows of code, an empty word for a blank row,
-/// a line end around each row that is more than a part of a paragraph, and the marks of a quote at its first row.
+/// a line end around each row that is more than a part of a paragraph, and the marks of a quote at its first row. The
+/// blanks in front of such a row or quote count too, because four of them make code of it.
 pub(super) fn shown<'a>(rows: &[&'a [u8]]) -> Vec<&'a [u8]> {
     let margin = margin(rows);
     let mut words: Vec<&[u8]> = Vec::new();
@@ -747,7 +758,7 @@ pub(super) fn shown<'a>(rows: &[&'a [u8]]) -> Vec<&'a [u8]> {
         let marks = 2 * text.chunks(2).take_while(|mark| *mark == b"> ").count();
         if quote != &text[..marks] {
             quote = &text[..marks];
-            words.extend([quote, b"\n"]);
+            words.extend([&row[..blanks(row)], quote, b"\n"]);
         }
         let row = if marks > 0 { &row[blanks(row) + marks..] } else { row };
         let text = row.trim_ascii();
@@ -760,7 +771,9 @@ pub(super) fn shown<'a>(rows: &[&'a [u8]]) -> Vec<&'a [u8]> {
         // Four blanks start code, except in a paragraph.
         let is_free = words.last().is_none_or(|word| matches!(*word, b"" | b"\n"));
         if is_free && mark == 0 && row.starts_with(b"    ") {
-            words.extend([row.trim_ascii_end(), b"\n"]);
+            // Behind a quote, the row is text, and blanks at its end are a line break.
+            let end: &[u8] = if row.ends_with(b"  ") { b"\n" } else { b"" };
+            words.extend([row.trim_ascii_end(), end, b"\n"]);
             continue;
         }
         let block = &text[mark..];
@@ -771,7 +784,7 @@ pub(super) fn shown<'a>(rows: &[&'a [u8]]) -> Vec<&'a [u8]> {
         code = (ticks > 2).then(|| (&block[..ticks], blanks(row) + mark));
         let is_row = code.is_some() || is_rule(text) || matches!(block, [b'#' | b'|', ..]);
         if is_row || mark > 0 {
-            words.push(b"\n");
+            words.extend([&row[..blanks(row)], b"\n"]);
         }
         words.extend(text.split(u8::is_ascii_whitespace).filter(|word| !word.is_empty()));
         if is_row || row.ends_with(b"  ") {

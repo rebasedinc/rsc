@@ -30,7 +30,6 @@ pub(crate) fn rows(orig: &[u8], ends_row: bool, shape: Shape, cfg: Cfg) -> Vec<u
         if let Some(filled) = filled {
             end = filled;
         } else if block && bare {
-            // Documentation has no row to measure. A macro can read each byte of it.
             let kept = keep_layout(group, indent, cfg);
             out.extend_from_slice(kept.as_deref().unwrap_or_else(|| group.trim_ascii_end()));
         } else {
@@ -142,7 +141,8 @@ enum Class {
     Doc,
 }
 
-fn classes(s: &[u8]) -> Vec<Class> {
+/// With `moves_docs`, block documentation has the classes of another comment.
+fn classes(s: &[u8], moves_docs: bool) -> Vec<Class> {
     let mut found = vec![Class::Code; s.len()];
     if !s.contains(&b'"')
         && !s
@@ -170,8 +170,9 @@ fn classes(s: &[u8]) -> Vec<Class> {
                 found[lo + first_line(text).len()..hi - last_line(text).len()].fill(Class::Raw);
             }
             Kind::LineComment(Doc::None) => found[lo..hi].fill(Class::Comment),
-            Kind::LineComment(_) | Kind::BlockComment(Doc::Inner | Doc::Outer) => found[lo..hi].fill(Class::Doc),
-            Kind::BlockComment(Doc::None) => {
+            Kind::LineComment(_) => found[lo..hi].fill(Class::Doc),
+            Kind::BlockComment(doc) if doc != Doc::None && !moves_docs => found[lo..hi].fill(Class::Doc),
+            Kind::BlockComment(_) => {
                 found[lo..hi].fill(Class::Comment);
                 // A string can hold a whole comment. The end of an outer comment also ends the string.
                 let (mut quoted, mut inner) = (false, 0usize);
@@ -199,7 +200,7 @@ fn classes(s: &[u8]) -> Vec<Class> {
 /// The rows of `s`, and whether each row starts inside a string or a documentation comment.
 /// Style 2024 also keeps a string in a comment. With `format_strings`, the row behind a `\` moves with the code.
 pub(crate) fn string_rows(s: &[u8], cfg: Cfg) -> impl Iterator<Item = (bool, &[u8])> {
-    let class = classes(s);
+    let class = classes(s, false);
     let mut at = 0;
     s.split(|b| *b == b'\n').map(move |row| {
         let front = if at == 0 { Class::Code } else { class[at - 1] };
@@ -221,7 +222,7 @@ pub(crate) fn has_loose_end(s: &[u8]) -> bool {
     if !s.split(|b| *b == b'\n').any(loose) {
         return false;
     }
-    let class = classes(s);
+    let class = classes(s, false);
     let mut at = 0;
     s.split(|b| *b == b'\n').any(|row| {
         at += row.len() + 1;
@@ -231,7 +232,7 @@ pub(crate) fn has_loose_end(s: &[u8]) -> bool {
 
 /// `s` without the spaces at the ends of its rows. Strings and documentation comments keep theirs.
 pub(crate) fn trim_rows(s: &[u8]) -> Vec<u8> {
-    let class = classes(s);
+    let class = classes(s, false);
     let mut out = Vec::with_capacity(s.len());
     let mut at = 0;
     for row in s.split_inclusive(|b| *b == b'\n') {
@@ -251,7 +252,7 @@ pub(crate) fn trim_rows(s: &[u8]) -> Vec<u8> {
 /// from the row that stays, so it moves the others again in each pass. Nothing when no row tells the columns.
 pub(crate) fn keep_layout(orig: &[u8], indent: Indent, cfg: Cfg) -> Option<Vec<u8>> {
     let (indent, e24) = (indent.width(), cfg.e24);
-    let class = classes(orig);
+    let class = classes(orig, orig.starts_with(b"/*"));
     let body = orig.strip_suffix(b"\n").unwrap_or(orig);
     let rows: Vec<&[u8]> = body.split(|b| *b == b'\n').collect();
     let prefix = |l: &[u8]| blanks(l, cfg.tab);

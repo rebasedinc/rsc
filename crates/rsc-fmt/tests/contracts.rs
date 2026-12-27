@@ -12866,20 +12866,56 @@ fn a_return_in_a_definition_fills_the_row() {
     check_launch_pairs(source, source);
 }
 
-/// Block documentation in a trait keeps its rows, as in rustfmt. Before, the formatter wrote spaces on the blank row
-/// and moved the end of the comment, so it changed the text of the documentation.
+/// Block documentation moves with its item, as in rustfmt. Before, its rows stayed at the old indentation. Rustdoc removes
+/// only the blanks that all rows have, and a `*` only when each row has one in the same column. So the code behind `Title`
+/// would become a paragraph, and the list too. Rustfmt moves these rows. The formatter keeps them.
 #[test]
-fn block_documentation_in_a_trait_keeps_its_rows() {
+fn block_documentation_moves_when_it_shows_the_same_text() {
     let source = b"pub trait OpenOptionsExt {
-    /*!
-    Set mode bits for new inode creation.
+        /*!
+          Set mode bits for new inode creation.
 
-    This is masked out by umask as well.
-    */
+          This is masked out by umask as well.
+        */
+  /**
+    * The mode.
+  */
     fn mode(&mut self, mode: mode_t) -> &mut Self;
+        /** Title
+
+          let a = b();
+        */
+    fn code();
+        /**
+         * One
+           * Two
+         */
+    fn list();
 }
 ";
-    check_launch_pairs(source, source);
+    let expected = b"pub trait OpenOptionsExt {
+    /*!
+      Set mode bits for new inode creation.
+
+      This is masked out by umask as well.
+    */
+    /**
+     * The mode.
+     */
+    fn mode(&mut self, mode: mode_t) -> &mut Self;
+    /** Title
+
+          let a = b();
+        */
+    fn code();
+    /**
+         * One
+           * Two
+         */
+    fn list();
+}
+";
+    check_launch_pairs(source, expected);
 }
 
 /// An empty where clause behind a return type stays on the row, as in the pinned target of rustfmt. Rustfmt moves it

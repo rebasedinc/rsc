@@ -2,7 +2,8 @@
 
 use crate::blocks::{newlines, row};
 use crate::comments::rows;
-use crate::fill::fill;
+use crate::fill::{fill, trimmed};
+use crate::guard;
 use crate::lists::{Format, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
@@ -84,9 +85,18 @@ impl<'a> Engine<'a> {
                 // The text has its rows.
             } else if is_doc {
                 let text = self.ast.text(a.lo, a.hi);
-                // A macro reads each byte of the documentation, also a space at the end of a row.
-                let kept = self.exact || text.starts_with(b"/*") || text.ends_with(b"  ");
-                out.extend_from_slice(if kept { text } else { text.trim_ascii_end() });
+                let is_block = text.starts_with(b"/*");
+                if self.exact || is_block && self.in_definition {
+                    // A macro reads each byte of the documentation, also a space at the end of a row.
+                    out.extend_from_slice(text);
+                } else if is_block {
+                    let moved = rows(text, true, shape, self.cfg);
+                    // Markdown can read a row that moves as code.
+                    let is_same = guard::same_documentation(text, &moved);
+                    out.extend_from_slice(if is_same { &moved } else { text });
+                } else {
+                    out.extend_from_slice(trimmed(text, true));
+                }
             } else {
                 let mut t = self.attr(run, shape)?;
                 if self.exact {

@@ -20,8 +20,8 @@ fn pinned_default_styles() -> io::Result<()> {
     assert_eq!(
         suite.check()?,
         pinned::Totals {
-            exact: 810,
-            compiler: 39,
+            exact: 818,
+            compiler: 31,
             comments: 10
         }
     );

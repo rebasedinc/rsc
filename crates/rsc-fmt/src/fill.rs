@@ -37,7 +37,7 @@ impl<'s> Line<'s> {
 }
 
 /// `trim_end_unless_two_whitespaces`: two spaces at the end of a documentation row are a line break in Markdown.
-fn trimmed(text: &[u8], doc: bool) -> &[u8] {
+pub(crate) fn trimmed(text: &[u8], doc: bool) -> &[u8] {
     let text = text.strip_suffix(b"\n").unwrap_or(text);
     if doc && text.ends_with(b"  ") {
         text

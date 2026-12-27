@@ -369,7 +369,7 @@ Both tools join `} else\n    if b {`. Under `#[expect(clippy::suspicious_else_fo
 - A comment behind an import moves with it. Rustfmt leaves the comment of the last import, so another import gets it.
 - The semicolon in `// one\n; // two` stays. Rustfmt removes it and joins both comments on one row.
 - Two trailing spaces in a `///` comment can mark a Markdown line break. The formatter keeps them.
-- Without `normalize_comments`, a block documentation comment keeps its text. Rustfmt moves its rows, which changes the spaces in the documentation ([issue 6639](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/6639-non-idempotent-block-doc-comments)).
+- A block documentation comment moves with its item. It keeps its rows when rustdoc would show another text, such as a paragraph instead of an example. Rustfmt moves the rows in each case.
 - A row of script frontmatter keeps the spaces at its end, because a TOML string can hold them. Rustfmt removes them.
 - `unsafe // before\n{ /* after */ \n}` keeps both comments. Pinned rustfmt fails with `left behind trailing whitespace`.
 - Style 2024 keeps multiline strings in blocks of commented-out code ([examples](../../crates/rsc-fmt/tests/fixtures/block-indentation)).
