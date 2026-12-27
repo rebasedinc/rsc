@@ -315,16 +315,6 @@ impl<'s> SyntaxTree<'s> {
         &self.tables.errors
     }
 
-    /// Look up a complete physical token by byte range. A partial token or a range across tokens has no kind.
-    pub fn token_kind(&self, range: &Range<usize>) -> Option<Kind> {
-        let i = self
-            .tables
-            .leaves
-            .binary_search_by_key(&range.start, |leaf| leaf.start as usize)
-            .ok()?;
-        (self.offset(u32::try_from(i + 1).ok()?) == range.end).then(|| self.tables.leaves[i].kind)
-    }
-
     #[inline]
     pub(crate) fn offset(&self, index: u32) -> usize {
         offset(&self.tables.leaves, self.source.len(), index)
