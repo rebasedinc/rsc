@@ -50,7 +50,7 @@ pub(super) fn capture(path: &Path, channel: &str, destination: &Path) -> Result<
     } else {
         PROJECTS
     };
-    snapshot::capture_into(destination, Some(channel), |work| {
+    snapshot::capture_into(destination, Some(channel), "", |work| {
         snapshot::save_manifest(destination, name, &rows)?;
         let mut run = Run::Capture {
             work,

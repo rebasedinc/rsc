@@ -51,6 +51,7 @@ After a change of the pin, run `cargo xtask std-types` and `cargo xtask std-stab
 
 1. List one file per line in `input.tsv`. Separate the Rust edition and path with a tab.
 2. Run `cargo xtask compare-fmt --manifest input.tsv --capture saved`. Use a new directory name.
+   Add a file with one `KEY = VALUE` on each row to compare with those settings.
 3. Check the [outcomes](docs/content/formatter.md#qualification) for both styles. The command keeps a complete capture even when a layout fails.
 4. Run `cargo xtask compare-fmt --manifest saved/projects.tsv --replay` after a change.
 
@@ -65,9 +66,20 @@ Compare two reviews offline with `cargo xtask compare-fmt --manifest old/project
 1. Reduce the input. Record both rustfmt passes in both styles.
 2. Add a [contract test](crates/rsc-fmt/tests/contracts.rs) with an independent target. Check both sides of the width limit.
 3. Fix the layout rule. Test the single-line and wrapped inputs with `cargo xtask test -p rsc-fmt`.
-4. Check for lost matches on the project corpus and [crates.io](.github/workflows/formatter.yml). For two packages, run `python3 -B .github/formatter.py local semver,itoa`.
+4. Run the [check of each push](#check-of-each-push) on the crates that show the layout, such as `python3 -B .github/formatter.py local semver,itoa`.
 
 Use `--test conformance` for the [pinned fixtures](crates/rsc-fmt/tests/fixtures/rustfmt/README.md) or `--test contracts` for regressions and corpus replay.
+
+### Check of each push
+
+A push that changes the formatter or the parser compares 1,000 published crates with rustfmt ([workflow](.github/workflows/formatter.yml)).
+`.github/formatter.tsv` holds the version, the settings and the accepted counts of each crate.
+The check fails for a changed count, for a file without a safe layout, and above 40% of the CPU time of rustfmt.
+
+1. Run `python3 -B .github/formatter.py local` on Linux. It writes the report to `target/formatter`.
+2. Read each worse row first. It names the files. For one crate, run `python3 -B .github/formatter.py local NAME`.
+3. Correct the formatter, or give the reason in the commit message.
+4. Run `python3 -B .github/formatter.py accept`, and commit the table with the change. For a report from GitHub, add its directory.
 
 ## Native lint expectations
 

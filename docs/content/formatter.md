@@ -449,4 +449,4 @@ The [project comparison](../../CONTRIBUTING.md#formatter-comparison) checks each
 | `rustfmt edits` | Rustfmt changes the native output. This is a defect, unless a [difference above](#differences-from-rustfmt) explains it. |
 | `declined`, `unstable`, `structure` | The formatter has no layout for the file or an item, changed its output again, or gave the reason `Changed`. |
 
-The [crates.io report](../../.github/workflows/formatter.yml) lists layout differences separately. A safety failure or a missing crate result fails the report.
+A [check of 1,000 published crates](../../CONTRIBUTING.md#check-of-each-push) runs for each change of the formatter. It fails for a file without a safe layout, for a new difference from rustfmt, and for a slower formatter.

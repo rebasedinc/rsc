@@ -30,6 +30,7 @@ pub(super) fn digest(bytes: &[u8]) -> String {
 
 pub(super) struct Header {
     pub selection: String,
+    pub config: String,
     pub tools: [(&'static str, String); 3],
 }
 
@@ -97,8 +98,8 @@ impl Run<'_> {
     }
 
     fn compare_projects(&mut self, root: &Path, rows: &str, scratch: &Path) -> Result<Counts> {
-        self.header(root, PROJECTS, rows)?;
-        let counts = compare(self, scratch, &projects(rows, false)?)?;
+        let config = self.header(root, PROJECTS, rows)?.config;
+        let counts = compare(self, scratch, &config, &projects(rows, false)?)?;
         self.finish(root)?;
         Ok(counts)
     }
@@ -110,10 +111,9 @@ impl Run<'_> {
             self.checksum(name, &bytes)?;
             Ok(String::from_utf8(bytes)?)
         };
-        let selection = file("rust-toolchain.toml")?;
-        identical("rustfmt.toml", file("rustfmt.toml")?.as_bytes(), b"")?;
         Ok(Header {
-            selection,
+            selection: file("rust-toolchain.toml")?,
+            config: file("rustfmt.toml")?,
             tools: [
                 ("rustc", file("rustc.txt")?),
                 ("cargo", file("cargo.txt")?),
@@ -153,10 +153,10 @@ impl Run<'_> {
         Ok(bytes)
     }
 
-    pub(super) fn outcome(&self, project: &Project<'_>, style: &str, outcome: &str) {
+    pub(super) fn outcome(&self, project: &Project<'_>, style: &str, kept: usize, outcome: &str) {
         if !matches!(self, Self::Live(_)) {
             println!(
-                "{}\t{}\t{style}\t{outcome}\t{}",
+                "{}\t{}\t{style}\t{kept}\t{outcome}\t{}",
                 project.row,
                 project.year,
                 project.path.display()
@@ -165,22 +165,26 @@ impl Run<'_> {
     }
 }
 
-pub(super) fn capture(path: &Path, destination: &Path) -> Result<()> {
+/// `config` is the text of the `rustfmt.toml` that both formatters read.
+pub(super) fn capture(path: &Path, destination: &Path, config: &str) -> Result<()> {
     let rows = manifest(path)?;
     if rows.lines().next().is_some_and(|line| line.split('\t').count() == 2) {
         // A complete capture remains useful when a native result differs.
-        return capture_projects(destination, &rows)?.report();
+        return capture_projects(destination, &rows, config)?.report();
+    }
+    if !config.is_empty() {
+        return Err("the pinned suite has no settings".into());
     }
     let mut suite = Suite::load(path)?;
-    capture_into(destination, None, |work| {
+    capture_into(destination, None, "", |work| {
         verify_reference(work, &mut suite)?;
         suite.save(destination)?;
         replay(&destination.join("cases.tsv"))
     })
 }
 
-fn capture_projects(destination: &Path, rows: &str) -> Result<Counts> {
-    capture_into(destination, None, |work| {
+fn capture_projects(destination: &Path, rows: &str, config: &str) -> Result<Counts> {
+    capture_into(destination, None, config, |work| {
         save_manifest(destination, PROJECTS, rows)?;
         Run::Capture {
             work,
@@ -194,7 +198,7 @@ fn capture_projects(destination: &Path, rows: &str) -> Result<Counts> {
 fn replay_projects(root: &Path, rows: &str) -> Result<Counts> {
     let sums = String::from_utf8(read_limited(&root.join(SUMS), 32768)?)?;
     with_workspace(|work| {
-        fs::write(work.join("rustfmt.toml"), [])?;
+        fs::copy(root.join("rustfmt.toml"), work.join("rustfmt.toml"))?;
         Run::Replay { root, sums: &sums }.compare_projects(root, rows, work)
     })
 }
@@ -239,17 +243,18 @@ pub(super) fn tool(name: &str, channel: Option<&str>) -> Command {
 pub(super) fn capture_into<T>(
     destination: &Path,
     channel: Option<&str>,
+    config: &str,
     save: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<T> {
     fs::create_dir(destination).map_err(|e| format!("cannot create {}: {e}", destination.display()))?;
     let result = with_workspace(|work| {
-        fs::write(work.join("rustfmt.toml"), [])?;
+        fs::write(work.join("rustfmt.toml"), config)?;
         let selection = channel.map(|c| format!("[toolchain]\nchannel = \"{c}\"\n"));
         fs::write(
             destination.join("rust-toolchain.toml"),
             selection.as_deref().map_or(TOOLCHAIN, str::as_bytes),
         )?;
-        fs::write(destination.join("rustfmt.toml"), [])?;
+        fs::write(destination.join("rustfmt.toml"), config)?;
         for (name, flag) in [("rustc", "-Vv"), ("cargo", "-Vv"), ("rustfmt", "--version")] {
             let output = fs::File::create(destination.join(format!("{name}.txt")))?;
             let status = run_tool(tool(name, channel).arg(flag).stdout(output))?;
@@ -274,7 +279,6 @@ fn identity(root: &Path) -> Result<()> {
         &read(&root.join("rust-toolchain.toml"))?,
         TOOLCHAIN,
     )?;
-    identical("rustfmt.toml", &read(&root.join("rustfmt.toml"))?, b"")?;
     let mut host = None;
     for (tool, expected) in [
         ("rustc", "61893d56367670287cae0462cb6618d050a27b2f"),
@@ -351,7 +355,7 @@ fn replay_protects_the_original_reference() -> Result<()> {
         let saved = dir.join("saved");
         fs::write(&source, include_bytes!("../../tests/fixtures/callback-width/source.rs"))?;
         fs::write(&list, format!("2021\t{}\n", source.display()))?;
-        capture(&list, &saved)?;
+        capture(&list, &saved, "")?;
         fs::remove_file(&source)?;
         let manifest = saved.join(PROJECTS);
         replay(&manifest)?;
@@ -389,7 +393,7 @@ fn rustfmt_classifies_each_difference() -> Result<()> {
                 .display()
         );
         let saved = dir.join("saved");
-        for counts in [capture_projects(&saved, &rows)?, replay_projects(&saved, &rows)?] {
+        for counts in [capture_projects(&saved, &rows, "")?, replay_projects(&saved, &rows)?] {
             assert_eq!(
                 [counts.files, counts.exact, counts.accepted, counts.edited],
                 [4, 0, 2, 2]
@@ -399,6 +403,26 @@ fn rustfmt_classifies_each_difference() -> Result<()> {
         fs::write(saved.join("rustfmt.txt"), "rustfmt 0.0.0\n")?;
         let error = installed(dir, &saved).expect_err("accepted another rustfmt version");
         assert_eq!(error.to_string(), "the installed rustfmt differs at byte 8");
+        Ok(())
+    })
+}
+
+/// The check of each push compares a crate with several settings, and it counts the rows without a layout. Both
+/// formatters must read the settings, and only the three rows of the skipped function keep the layout of the source.
+#[test]
+fn a_capture_uses_the_settings_and_counts_the_kept_rows() -> Result<()> {
+    with_workspace(|dir| {
+        let (source, saved) = (dir.join("source.rs"), dir.join("saved"));
+        fs::write(
+            &source,
+            "#[rustfmt::skip]\nfn a() {\n  b( );\n}\nfn c() { call(first_argument, second_argument); }\n",
+        )?;
+        let rows = format!("2021\t{}\n", source.display());
+        let counts = capture_projects(&saved, &rows, "max_width = 40\n")?;
+        assert_eq!([counts.files, counts.exact, counts.kept], [2, 2, 6]);
+        let expected = "#[rustfmt::skip]\nfn a() {\n  b( );\n}\nfn c() {\n    call(\n        first_argument,\n        \
+                        second_argument,\n    );\n}\n";
+        assert_eq!(String::from_utf8(read(&saved.join("1-2024-second.rs"))?)?, expected);
         Ok(())
     })
 }

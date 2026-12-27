@@ -1,12 +1,16 @@
 """Compare the native formatter with the pinned rustfmt on crates.io packages.
 
-Usage: formatter.py plan SELECTION | worker JOB | report | local SELECTION
-SELECTION is `all`, `top:N`, or a comma list of NAME or NAME@VERSION.
+Usage: formatter.py plan [SELECTION] | worker JOB | report | local [SELECTION] | accept [REPORT]
+SELECTION is `all`, `top:N`, or a comma list of NAME or NAME@VERSION. Without it, each crate of `.github/formatter.tsv`
+is compared. A crate of that table has the version and the settings there. Another one has the default settings.
 
-Each file that `cargo fmt` formats in a package gets both style editions with default settings.
+Each file that `cargo fmt` formats in a package gets both style editions with each of the settings.
 `cargo xtask compare-fmt` judges each one: exact, a layout that rustfmt accepts, a layout that rustfmt edits, or a
-safety failure (declined, unstable, or a changed tree or macro token). A safety failure fails the report.
+safety failure (declined, unstable, or a changed tree or macro token). It also counts the rows that keep the layout of
+the source. The report fails for a safety failure, a missing crate, a difference from the table, and a formatter that
+needs more than CPU_LIMIT of the time of rustfmt. `accept` copies the counts of a report into the table.
 """
+import collections
 import concurrent.futures
 import hashlib
 import json
@@ -26,6 +30,16 @@ ROOT = Path(__file__).resolve().parent.parent
 PIN = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
 INDEX = "https://index.crates.io/"
 AGENT = "rsc-formatter-comparison (https://github.com/rebasedinc/rsc)"
+TABLE = ROOT / ".github/formatter.tsv"
+# The text of `rustfmt.toml` for each of the settings in the table.
+SETTINGS = {
+    "default": "",
+    "max": 'use_small_heuristics = "Max"\n',
+    "narrow": 'max_width = 80\nuse_small_heuristics = "Off"\n',
+}
+GROUPS = ("exact", "rustfmt accepts", "rustfmt edits")
+# The share was 0.32 on 27 December 2026.
+CPU_LIMIT = 0.40
 MAX_JOBS = 256
 CRATES_PER_JOB = 200
 # Rows of one comparison run. The comparison has a budget of 570 seconds for each run.
@@ -36,6 +50,18 @@ CRATE_LIMIT = 256 << 20
 SAFETY = ("declined", "unstable", "structure")
 # Captures that one job keeps for review.
 KEPT = 400
+
+
+def table(path):
+    """The counts of each crate with each of its settings: a file for each of GROUPS, then the rows without a layout."""
+    rows = [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines()[1:]]
+    return {(crate, settings): [int(count) for count in counts] for crate, settings, *counts in rows}
+
+
+def write_table(path, rows):
+    head = ("crate", "settings", "exact", "accepts", "edits", "kept")
+    lines = ["\t".join(map(str, line)) for line in (head, *((*key, *counts) for key, counts in rows.items()))]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def fetch(url, limit=CRATE_LIMIT):
@@ -77,21 +103,11 @@ def stable_key(version):
 
 def newest(lines, version=None):
     """The record of VERSION, or of the newest stable version that is not yanked."""
-    best = None
-    for line in lines:
-        if not line.strip():
-            continue
-        record = json.loads(line)
-        if record.get("yanked"):
-            continue
-        if version is not None:
-            if record["vers"] == version:
-                return record
-            continue
-        key = stable_key(record["vers"])
-        if key is not None and (best is None or key > best[0]):
-            best = (key, record)
-    return best[1] if best else None
+    records = [json.loads(line) for line in lines if line.strip()]
+    if version is not None:
+        return next((record for record in records if record["vers"] == version), None)
+    stable = [record for record in records if not record.get("yanked") and stable_key(record["vers"])]
+    return max(stable, key=lambda record: stable_key(record["vers"]), default=None)
 
 
 def record(name, version=None):
@@ -116,7 +132,7 @@ def top(count):
             version = krate.get("max_stable_version")
             if version and krate["name"] not in seen and len(names) < count:
                 seen.add(krate["name"])
-                names.append(f"{krate['name']} {version}")
+                names.append(f"{krate['name']}@{version}")
         query = document["meta"].get("next_page") or ""
     if len(names) < count:
         raise ValueError(f"crates.io lists {len(names)} crates with a stable version, not {count}")
@@ -133,12 +149,18 @@ def everything(work):
         if path.is_file() and not path.relative_to(index).parts[0].startswith(".") and path.name != "config.json":
             found = newest(path.read_text(encoding="utf-8").splitlines())
             if found:
-                crates.append(f"{found['name']} {found['vers']}")
+                crates.append(f"{found['name']}@{found['vers']}")
     return crates
 
 
-def plan(selection):
-    if selection == "all":
+def plan(selection=""):
+    """The crates with their settings, the largest crates of the table first. Each job takes them in turn."""
+    listed = {}
+    for (crate, settings), counts in sorted(table(TABLE).items(), key=lambda row: -sum(row[1][:3])):
+        listed.setdefault(crate, []).append(settings)
+    if not selection:
+        crates = list(listed)
+    elif selection == "all":
         with tempfile.TemporaryDirectory() as temp:
             crates = everything(Path(temp))
     elif selection.startswith("top:"):
@@ -147,18 +169,17 @@ def plan(selection):
             raise ValueError("select top:1 to top:100000")
         crates = top(count)
     else:
-        crates = []
+        crates, versions = [], dict(crate.split("@") for crate in listed)
         for item in filter(None, (part.strip() for part in selection.split(","))):
             name, _, version = item.partition("@")
-            found = record(name, version or None)
-            crates.append(f"{found['name']} {found['vers']}")
+            found = record(name, version or versions.get(name))
+            crates.append(f"{found['name']}@{found['vers']}")
     if not crates or len(set(crates)) != len(crates):
         raise ValueError("the selection is empty or names a crate twice")
-    count = min(MAX_JOBS, -(-len(crates) // CRATES_PER_JOB))
-    size = -(-len(crates) // count)
     revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True)
-    return {"revision": revision.stdout.strip(), "toolchain": PIN, "selection": selection, "crates": crates,
-            "jobs": [{"id": str(i), "start": i * size, "end": min(len(crates), (i + 1) * size)} for i in range(count)]}
+    return {"revision": revision.stdout.strip(), "toolchain": PIN, "selection": selection or "formatter.tsv",
+            "crates": {crate: listed.get(crate, ["default"]) for crate in crates},
+            "jobs": min(MAX_JOBS, -(-len(crates) // CRATES_PER_JOB))}
 
 
 def tool(name):
@@ -193,26 +214,26 @@ def selected(package, work, cargo, rustfmt, empty, notes):
     return files
 
 
-def compare(binary, rows, capture):
-    """Run one comparison. Return its rows, or None when the run stopped before its report."""
+def compare(binary, rows, config, capture):
+    """Run one comparison. Return its rows, and the CPU time of the native formatter and of rustfmt."""
     manifest = capture.with_suffix(".tsv")
     manifest.write_text("".join(f"{edition}\t{path}\n" for path, edition in rows), encoding="utf-8")
     env = os.environ | {"RUSTUP_TOOLCHAIN": PIN, "RUSTUP_AUTO_INSTALL": "0"}
-    run = subprocess.run([binary, manifest, "--capture", capture], capture_output=True, text=True, timeout=900,
+    run = subprocess.run([binary, manifest, "--capture", capture, config], capture_output=True, text=True, timeout=900,
                          env=env)
-    lines = run.stdout.splitlines()
-    if not lines or not lines[-1].startswith("Counts {"):
-        return None, (run.stderr.strip().splitlines() or ["the comparison stopped"])[-1]
+    *lines, last = run.stdout.splitlines() or [""]
+    if not last.startswith("Counts {"):
+        raise RuntimeError((run.stderr.strip().splitlines() or ["the comparison stopped"])[-1])
     found = []
-    for line in lines[:-1]:
-        number, edition, style, outcome, _ = line.split("\t", 4)
-        found.append((rows[int(number) - 1][0], edition, style, outcome))
-    return found, None
+    for line in lines:
+        _, edition, style, kept, outcome, path = line.split("\t", 5)
+        found.append({"path": path, "edition": edition, "style": style, "kept": int(kept), "outcome": outcome})
+    return found, [int(re.search(rf"\b{name}: (\d+)", last)[1]) for name in ("native", "rustfmt")]
 
 
-def check_crate(entry, binary, cargo, rustfmt, empty, keep):
-    name, version = entry.split(" ")
-    result = {"crate": name, "version": version, "files": 0, "rows": [], "status": "compared"}
+def check_crate(crate, settings, binary, cargo, rustfmt, configs, keep):
+    name, version = crate.split("@")
+    result = {"crate": crate, "files": 0, "rows": [], "cpu": [0, 0], "status": "compared"}
     with tempfile.TemporaryDirectory(prefix="rsc-fmt-crates-") as temp:
         work = Path(temp).resolve()
         try:
@@ -225,7 +246,7 @@ def check_crate(entry, binary, cargo, rustfmt, empty, keep):
                 tar.extractall(work / "src", filter="data")
             package = work / "src" / f"{name}-{version}"
             notes = []
-            files = selected(package, work, cargo, rustfmt, empty, notes)
+            files = selected(package, work, cargo, rustfmt, configs / "default.toml", notes)
             if notes:
                 result["notes"] = notes
         except (OSError, RuntimeError, ValueError, KeyError, tarfile.TarError, subprocess.SubprocessError) as error:
@@ -235,64 +256,63 @@ def check_crate(entry, binary, cargo, rustfmt, empty, keep):
         result["files"] = len(rows)
         result["skipped"] = [str(path.relative_to(package)) for path in large]
         failures = []
-        for start in range(0, len(rows), CHUNK):
-            chunk = rows[start:start + CHUNK]
-            capture = work / f"capture-{start}"
-            found, error = compare(binary, chunk, capture)
-            if found is not None:
-                retain(found, capture, keep, f"{name}-{version}-{start}", package)
-            else:
-                # Find the file that stops the comparison. Compare each other file alone.
-                found = []
-                for offset, single in enumerate(chunk):
-                    capture = work / f"capture-{start + offset}-alone"
-                    one, error = compare(binary, [single], capture)
-                    if one is None:
-                        failures.append({"path": str(single[0].relative_to(package)), "error": error[:300]})
-                    else:
-                        found += one
-                        retain(one, capture, keep, f"{name}-{version}-{start + offset}-alone", package)
-            result["rows"] += [{"path": str(path.relative_to(package)), "edition": edition, "style": style,
-                                "outcome": outcome} for path, edition, style, outcome in found]
+        chunks = [(profile, rows[at:at + CHUNK]) for profile in settings for at in range(0, len(rows), CHUNK)]
+        # One file can stop the comparison of its chunk. Then the loop compares each file of the chunk alone.
+        for number, (profile, chunk) in enumerate(chunks):
+            capture = work / f"capture-{number}"
+            try:
+                found, cpu = compare(binary, chunk, configs / f"{profile}.toml", capture)
+            except (RuntimeError, subprocess.SubprocessError) as error:
+                if len(chunk) > 1:
+                    chunks += [(profile, [row]) for row in chunk]
+                else:
+                    failures.append({"path": str(chunk[0][0].relative_to(package)), "error": str(error)[:300]})
+                continue
+            for row in found:
+                row |= {"settings": profile, "path": str(Path(row["path"]).relative_to(package))}
+            result["rows"] += found
+            result["cpu"] = [a + b for a, b in zip(result["cpu"], cpu)]
+            retain(found, capture, keep / f"{crate}-{profile}-{number}")
         if failures:
             result["status"] = "rustfmt failed"
             result["failures"] = failures
     return result
 
 
-def retain(found, capture, keep, label, package):
-    """Keep the capture of a run with a row that is not exact, up to KEPT captures for each job."""
-    if any(outcome != "exact" for *_, outcome in found) and len(list(keep.iterdir())) < KEPT:
-        shutil.copytree(capture, keep / label)
-        (keep / label / "paths.tsv").write_text(
-            "".join(f"{path.relative_to(package)}\t{edition}\t{style}\t{outcome}\n"
-                    for path, edition, style, outcome in found), encoding="utf-8")
+def retain(found, capture, keep):
+    """Keep the capture of a run that needs a review, up to KEPT captures for each job."""
+    wrong = any(outcome_group(row["outcome"]) not in GROUPS[:2] for row in found)
+    if wrong and len(list(keep.parent.iterdir())) < KEPT:
+        shutil.copytree(capture, keep)
+        (keep / "paths.tsv").write_text(
+            "".join("\t".join(row[key] for key in ("path", "edition", "style", "outcome")) + "\n" for row in found),
+            encoding="utf-8")
 
 
-def worker(data, job, parts, threads=None):
+def worker(data, job, parts):
     current = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True)
     if data["revision"] != current.stdout.strip() or data["toolchain"] != PIN:
         raise ValueError("the worker does not match the plan")
     subprocess.run(["cargo", "build", "--release", "--locked", "--quiet", "-p", "rsc-fmt", "--example", "compare"],
                    cwd=ROOT, check=True, timeout=1800)
     binary = ROOT / "target/release/examples/compare"
-    out = parts / f"part-{job['id']}"
+    out = parts / f"part-{job}"
     keep = out / "captures"
     keep.mkdir(parents=True)
     cargo, rustfmt = tool("cargo"), tool("rustfmt")
     deadline = time.monotonic() + 330 * 60
-    entries = data["crates"][job["start"]:job["end"]]
-    with tempfile.TemporaryDirectory() as empty, (out / "crates.jsonl").open("w", encoding="utf-8") as log:
-        Path(empty, "rustfmt.toml").write_bytes(b"")
+    entries = list(data["crates"].items())[job::data["jobs"]]
+    with tempfile.TemporaryDirectory() as configs, (out / "crates.jsonl").open("w", encoding="utf-8") as log:
+        for name, text in SETTINGS.items():
+            Path(configs, f"{name}.toml").write_text(text, encoding="utf-8")
 
         def one(entry):
             if time.monotonic() > deadline:
-                name, version = entry.split(" ")
-                return {"crate": name, "version": version, "files": 0, "rows": [], "status": "unavailable",
+                return {"crate": entry[0], "files": 0, "rows": [], "cpu": [0, 0], "status": "unavailable",
                         "error": "the job reached its time limit"}
-            return check_crate(entry, binary, cargo, rustfmt, empty, keep)
+            return check_crate(*entry, binary, cargo, rustfmt, Path(configs), keep)
 
-        with concurrent.futures.ThreadPoolExecutor(threads or os.cpu_count() or 1) as pool:
+        with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
             for done, result in enumerate(pool.map(one, entries), 1):
                 print(json.dumps(result, separators=(",", ":")), file=log, flush=True)
                 if done % 25 == 0 or done == len(entries):
@@ -300,55 +320,91 @@ def worker(data, job, parts, threads=None):
 
 
 def outcome_group(outcome):
-    return next((group for group in ("rustfmt accepts", "rustfmt edits") if outcome.startswith(group)), outcome)
+    return next((group for group in GROUPS if outcome.startswith(group)), outcome)
+
+
+def suspects(rows, old, new):
+    """At most five files that can hold the new edit, or the new rows without a layout."""
+    edits = [row for row in rows if new[2] > old[2] and row["outcome"].startswith(GROUPS[2])]
+    kept = [row for row in rows if new[3] > old[3] and row["kept"]]
+    found = edits + sorted(kept, key=lambda row: -row["kept"])
+    return ", ".join(list(dict.fromkeys(f"`{row['path']}`" for row in found))[:5])
 
 
 def report(data, parts, out):
-    """Account for each planned crate, write the tables, and return the exit status."""
+    """Account for each planned crate, compare the counts with the table, and return the exit status."""
     results = {}
     for log in sorted(parts.glob("part-*/crates.jsonl")):
         for line in log.read_text(encoding="utf-8").splitlines():
             result = json.loads(line)
-            key = f"{result['crate']} {result['version']}"
-            if key in results:
-                raise ValueError(f"two results for {key}")
-            results[key] = result
-    missing = [entry for entry in data["crates"] if entry not in results]
+            if result["crate"] in results:
+                raise ValueError(f"two results for {result['crate']}")
+            results[result["crate"]] = result
+    missing = [crate for crate in data["crates"] if crate not in results]
     out.mkdir(parents=True, exist_ok=True)
-    totals, crates, rows = {}, {}, []
-    for entry in data["crates"]:
-        result = results.get(entry, {"status": "missing", "rows": [], "files": 0})
-        crates[result["status"]] = crates.get(result["status"], 0) + 1
-        for row in result["rows"]:
-            group = outcome_group(row["outcome"])
-            totals[group] = totals.get(group, 0) + 1
-            rows.append((entry.replace(" ", "@"), row["edition"], row["style"], group, row["outcome"], row["path"]))
+    # The rows and the counts of each crate with each of its settings.
+    rows = {(crate, name): [row for row in result["rows"] if row["settings"] == name]
+            for crate, result in results.items() if result["status"] != "unavailable" for name in data["crates"][crate]}
+    counts = {key: [*(sum(row["outcome"].startswith(group) for row in found) for group in GROUPS),
+                    sum(row["kept"] for row in found)] for key, found in rows.items()}
+    write_table(out / "formatter.tsv", counts)
+    fields = ("settings", "edition", "style", "kept", "outcome", "path")
     with (out / "rows.tsv").open("w", encoding="utf-8") as stream:
-        stream.write("crate\tedition\tstyle\tgroup\toutcome\tpath\n")
-        stream.writelines("\t".join(row) + "\n" for row in rows)
+        stream.write("\t".join(("crate", *fields)) + "\n")
+        stream.writelines("\t".join((crate, *(str(row[key]) for key in fields))) + "\n"
+                          for (crate, _), found in rows.items() for row in found)
     with (out / "crates.tsv").open("w", encoding="utf-8") as stream:
         stream.write("crate\tstatus\tfiles\tnot exact\terror\n")
-        for entry in data["crates"]:
-            result = results.get(entry, {"status": "missing", "rows": [], "files": 0})
+        for crate, result in results.items():
             other = sum(row["outcome"] != "exact" for row in result["rows"])
             error = result.get("error") or "; ".join(f"{f['path']}: {f['error']}" for f in result.get("failures", []))
-            stream.write(f"{entry.replace(' ', '@')}\t{result['status']}\t{result['files']}\t{other}\t{error}\n")
-    total = sum(totals.values())
-    safety = sum(totals.get(name, 0) for name in SAFETY)
+            stream.write(f"{crate}\t{result['status']}\t{result['files']}\t{other}\t{error}\n")
+
+    totals = collections.Counter((name, outcome_group(row["outcome"])) for (_, name), found in rows.items()
+                                 for row in found)
+    safety = sum(totals[name, group] for name in SETTINGS for group in SAFETY)
+    known = {key: old for key, old in table(TABLE).items() if key[0] in data["crates"]}
+    changed = [(key, old, counts.get(key)) for key, old in known.items() if counts.get(key) != old]
+    worse = [row for row in changed if row[2] is None or row[2][2] > row[1][2] or row[2][3] > row[1][3]]
+    native, rustfmt = (sum(result["cpu"][i] for result in results.values()) for i in (0, 1))
+    failures = [text for wrong, text in (
+        (missing, f"{len(missing)} planned crates have no result, such as {missing[:1]}."),
+        (safety, f"{safety} files have no safe layout (declined, unstable or structure)."),
+        (changed, f"{len(changed)} rows differ from `.github/formatter.tsv`, and {len(worse)} of them are worse."),
+        # A short run has too few ticks of 10 ms.
+        (rustfmt > 1000 and native > CPU_LIMIT * rustfmt, f"The CPU time is above {CPU_LIMIT:.0%} of rustfmt."),
+    ) if wrong]
+
+    used = [name for name in SETTINGS if any(name in settings for settings in data["crates"].values())]
+    share = {name: 100 / max(1, sum(count for (other, _), count in totals.items() if other == name)) for name in used}
     lines = [f"# Formatter comparison: {data['selection']}", "",
-             f"rsc `{data['revision'][:12]}`, rustfmt of `{data['toolchain']}`, default settings, both style editions.", "",
+             f"rsc `{data['revision'][:12]}`, rustfmt of `{data['toolchain']}`, both style editions.", "",
+             *([f"- **Failed:** {text}" for text in failures] or ["Passed."]), "",
              "| Crates | Count |", "| --- | ---: |", f"| Selected | {len(data['crates'])} |"]
-    lines += [f"| {status} | {count} |" for status, count in sorted(crates.items())]
-    lines += ["", "| File and style | Count | Share |", "| --- | ---: | ---: |"]
-    for group in ("exact", "rustfmt accepts", "rustfmt edits", *SAFETY):
-        count = totals.get(group, 0)
-        lines.append(f"| {group} | {count} | {100 * count / total if total else 0:.2f}% |")
-    lines += ["", f"Safety failures: {safety}. A safety failure fails this report.",
-              "Rustfmt edits mark a native layout difference. Rustfmt accepts marks a layout where rustfmt has none.", ""]
-    flagged = [row for row in rows if row[3] in SAFETY][:100] + [row for row in rows if row[3] == "rustfmt edits"][:100]
+    statuses = collections.Counter(result["status"] for result in results.values())
+    lines += [f"| {status} | {count} |" for status, count in sorted(statuses.items())]
+    lines += ["", f"| File and style | {' | '.join(used)} |", f"| --- |{' ---: |' * len(used)}"]
+    for group in (*GROUPS, *SAFETY):
+        cells = [f"{totals[name, group]} ({totals[name, group] * share[name]:.2f}%)" for name in used]
+        lines.append(f"| {group} | {' | '.join(cells)} |")
+    time = f"{native / max(1, rustfmt):.0%} of rustfmt, {native / 100:.0f} s of {rustfmt / 100:.0f} s"
+    lines += ["", "Rustfmt edits: the native layout differs. Rustfmt accepts: rustfmt has no layout there.",
+              f"CPU time: {time}.", ""]
+    if changed:
+        lines += ["A row is worse when rustfmt edits more files, or when more rows keep the layout of the source.",
+                  "Correct the formatter, or give the reason in the commit. Then run"
+                  " `python3 -B .github/formatter.py accept` with this report, and commit the table.", "",
+                  "| Crate | Settings | Exact | Accepts | Edits | Kept | Files |", f"|{' --- |' * 7}"]
+        for key, old, new in (worse + [row for row in changed if row not in worse])[:100]:
+            cells = [str(a) if a == b else f"{a} → {b}" for a, b in zip(old, new or ["no result"] * 4)]
+            lines.append(f"| {' | '.join((*key, *cells, suspects(rows[key], old, new) if new else ''))} |")
+        lines.append("")
+    flagged = [(crate, row) for groups in (SAFETY, GROUPS[2:]) for (crate, _), found in rows.items() for row in found
+               if outcome_group(row["outcome"]) in groups][:200]
     if flagged:
-        lines += ["| Crate | Edition | Style | Outcome | Path |", "| --- | --- | --- | --- | --- |"]
-        lines += [f"| {c} | {e} | {s} | {o} | `{p}` |" for c, e, s, _, o, p in flagged]
+        lines += ["| Crate | Settings | Edition | Style | Outcome | Path |", "| --- | --- | --- | --- | --- | --- |"]
+        shown = ("settings", "edition", "style", "outcome")
+        lines += [f"| {crate} | {' | '.join(row[key] for key in shown)} | `{row['path']}` |" for crate, row in flagged]
     summary = "\n".join(lines) + "\n"
     (out / "summary.md").write_text(summary, encoding="utf-8")
     for captures in sorted(parts.glob("part-*/captures")):
@@ -357,30 +413,37 @@ def report(data, parts, out):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
             stream.write(summary)
     print(summary)
-    if missing:
-        print(f"{len(missing)} planned crates have no result, such as {missing[0]}", file=sys.stderr)
-    return 1 if safety or missing else 0
+    return 1 if failures else 0
+
+
+def accept(folder=None):
+    """Copy the counts of the report in FOLDER, or of the newest local report, into the table."""
+    folder = Path(folder) if folder else max((ROOT / "target/formatter").iterdir())
+    new = table(folder / "formatter.tsv")
+    write_table(TABLE, {key: new.get(key, counts) for key, counts in table(TABLE).items()})
 
 
 def main(action, *args):
-    if action == "plan":
+    if action == "accept":
+        accept(*args)
+        return 0
+    if action in ("plan", "local"):
         data = plan(*args)
+    else:
+        data = json.loads(Path("plan.json").read_text(encoding="utf-8"))
+    if action == "plan":
         Path("plan.json").write_text(json.dumps(data), encoding="utf-8")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-            print("jobs=" + json.dumps([job["id"] for job in data["jobs"]]), file=stream)
-        print(f"{len(data['crates'])} crates in {len(data['jobs'])} jobs")
+            print(f"jobs={list(range(data['jobs']))}", file=stream)
+        print(f"{len(data['crates'])} crates in {data['jobs']} jobs")
         return 0
     if action == "local":
-        data = plan(*args)
         out = ROOT / "target/formatter" / time.strftime("%Y%m%d-%H%M%S")
         with tempfile.TemporaryDirectory() as temp:
-            for job in data["jobs"]:
-                worker(data, job, Path(temp), threads=4)
+            worker(data | {"jobs": 1}, 0, Path(temp))
             return report(data, Path(temp), out)
-    data = json.loads(Path("plan.json").read_text(encoding="utf-8"))
     if action == "worker":
-        job, = [job for job in data["jobs"] if job["id"] == args[0]]
-        worker(data, job, Path("parts"))
+        worker(data, int(args[0]), Path("parts"))
         return 0
     if action == "report":
         return report(data, Path("parts"), Path("report"))

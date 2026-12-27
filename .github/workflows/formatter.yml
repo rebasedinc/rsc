@@ -1,18 +1,30 @@
 name: Formatter comparison
 
 # Compare the native formatter with the pinned rustfmt on crates.io packages. `.github/formatter.py` documents the
-# selection, the outcomes and the report. A safety failure fails the report.
+# selection, the outcomes and the report. A push compares the crates of `.github/formatter.tsv` in five jobs.
 on:
+  push:
+    branches: [main]
+    paths:
+      - crates/rsc-fmt/**
+      - crates/rsc-syntax/**
+      - rust-toolchain.toml
+      - .github/formatter.*
+      - .github/workflows/formatter.yml
   workflow_dispatch:
     inputs:
       crates:
-        description: Crates (all, top:N, or a comma list of NAME or NAME@VERSION)
+        description: Crates (all, top:N, or a comma list of NAME or NAME@VERSION). Empty for those of formatter.tsv
         type: string
-        required: true
-        default: top:1000
+        default: ""
 
 permissions:
   contents: read
+
+# A new push ends the run of the push before it. No push ends a run with other crates.
+concurrency:
+  group: formatter-${{ inputs.crates && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   plan:
@@ -44,7 +56,7 @@ jobs:
       matrix:
         job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
+    timeout-minutes: ${{ inputs.crates && 355 || 12 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

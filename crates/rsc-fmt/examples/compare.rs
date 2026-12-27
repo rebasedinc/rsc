@@ -9,10 +9,11 @@ mod review;
 #[path = "compare/snapshot.rs"]
 mod snapshot;
 
-use rsc_fmt::{FormatError, Options, StyleEdition};
-use rsc_syntax::{Edition, SyntaxTree, parse};
+use rsc_fmt::{FormatError, Options, Settings, Value};
+use rsc_syntax::{Edition, Kind, SyntaxTree, lex, parse};
 use snapshot::Run;
 use std::{
+    collections::BTreeSet,
     env, fs,
     path::Path,
     process::{Command, ExitCode, ExitStatus, Stdio},
@@ -32,6 +33,11 @@ struct Counts {
     declined: usize,
     unstable: usize,
     structure: usize,
+    /// The rows without a layout.
+    kept: usize,
+    /// The CPU time of one format of each file, and of the first pass of rustfmt, in ticks.
+    native: u64,
+    rustfmt: u64,
 }
 
 fn main() -> ExitCode {
@@ -50,7 +56,11 @@ fn run() -> Result<()> {
     match options {
         [flag] if flag == "--replay" => return snapshot::replay(Path::new(manifest)),
         [flag, destination] if flag == "--capture" => {
-            return snapshot::capture(Path::new(manifest), Path::new(destination));
+            return snapshot::capture(Path::new(manifest), Path::new(destination), "");
+        }
+        [flag, destination, config] if flag == "--capture" => {
+            let config = snapshot::manifest(Path::new(config))?;
+            return snapshot::capture(Path::new(manifest), Path::new(destination), &config);
         }
         [flag, channel, destination] if flag == "--review" => {
             return review::capture(
@@ -63,13 +73,17 @@ fn run() -> Result<()> {
             return review::changes(Path::new(manifest), Path::new(candidate), &mut std::io::stdout().lock());
         }
         [] => {}
-        _ => return Err("expected --capture DIRECTORY, --replay, --review CHANNEL DIRECTORY or --against FILE".into()),
+        _ => {
+            return Err(
+                "expected --capture DIRECTORY [CONFIG], --replay, --review CHANNEL DIRECTORY or --against FILE".into(),
+            );
+        }
     }
     let rows = snapshot::manifest(Path::new(manifest))?;
     let inputs = projects(&rows, false)?;
     with_workspace(|work| {
         fs::write(work.join("rustfmt.toml"), [])?;
-        compare(&mut Run::Live(work), work, &inputs)
+        compare(&mut Run::Live(work), work, "", &inputs)
     })?
     .report()
 }
@@ -135,19 +149,20 @@ fn with_workspace<T>(compare: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
 struct Reference<'a> {
     project: &'a Project<'a>,
     style: &'static str,
-    style_edition: StyleEdition,
     source: &'a [u8],
     once: &'a [u8],
     twice: &'a [u8],
 }
 
+/// Gives `visit` each file in each style. Returns the CPU time of the first pass of rustfmt.
 fn references(
     run: &mut Run<'_>,
     inputs: &[Project<'_>],
     channel: Option<&str>,
     mut visit: impl FnMut(&mut Run<'_>, Reference<'_>, &SyntaxTree<'_>) -> Result<()>,
-) -> Result<()> {
+) -> Result<u64> {
     let limit = Instant::now();
+    let mut ticks = 0;
     for language in inputs.chunk_by(|a, b| a.year == b.year && a.style == b.style) {
         let Project { year, edition, .. } = language[0];
         for batch in language.chunks(32) {
@@ -159,7 +174,7 @@ fn references(
                 sources.push(run.file(project, "source", fixture.as_deref().unwrap_or(project.path))?);
             }
             let trees: Vec<_> = sources.iter().map(|s| parse(s, edition)).collect();
-            for (style, style_edition) in [("2021", StyleEdition::E2021), ("2024", StyleEdition::E2024)] {
+            for style in ["2021", "2024"] {
                 if language[0].style.is_some_and(|only| only != style) {
                     continue;
                 }
@@ -170,15 +185,21 @@ fn references(
                     for (name, source) in names.iter().zip(&sources) {
                         fs::write(name, source)?;
                     }
+                    let [_, start] = cpu();
                     reference(work, channel, year, style, &names)?;
+                    ticks += cpu()[1] - start;
                 }
                 let first = batch
                     .iter()
                     .zip(&names)
                     .map(|(project, name)| run.file(project, &format!("{style}-first"), name))
                     .collect::<Result<Vec<_>>>()?;
-                if let Some(work) = run.work() {
-                    reference(work, channel, year, style, &names)?;
+                // Rustfmt writes a file that it left unchanged as before.
+                let changed: Vec<_> = (names.iter().zip(&first).zip(&sources))
+                    .filter_map(|((name, once), source)| (once != source).then_some(name))
+                    .collect();
+                if let Some(work) = run.work().filter(|_| !changed.is_empty()) {
+                    reference(work, channel, year, style, &changed)?;
                 }
                 for ((((name, tree), project), once), source) in
                     names.iter().zip(&trees).zip(batch).zip(&first).zip(&sources)
@@ -189,7 +210,6 @@ fn references(
                         Reference {
                             project,
                             style,
-                            style_edition,
                             source,
                             once,
                             twice: &twice,
@@ -200,24 +220,73 @@ fn references(
             }
         }
     }
-    Ok(())
+    Ok(ticks)
 }
 
-/// The scratch directory holds an empty rustfmt configuration. Rustfmt formats each differing native output there.
-fn compare(run: &mut Run<'_>, scratch: &Path, inputs: &[Project<'_>]) -> Result<Counts> {
+/// The CPU time of this process and of its finished children, in ticks. Zero on a host without `/proc`.
+fn cpu() -> [u64; 2] {
+    let stat = fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    // The name of the program ends with the last parenthesis. The first time is the twelfth field after it.
+    let fields = stat.rsplit(") ").next().unwrap_or_default();
+    let mut ticks = (fields.split(' ').skip(11)).map(|field| field.parse().unwrap_or(0));
+    std::array::from_fn(|_| ticks.next().unwrap_or(0) + ticks.next().unwrap_or(0))
+}
+
+/// The options of a `rustfmt.toml` with one `KEY = VALUE` on each row. Nightly rustfmt reads each key.
+fn options(config: &str, edition: Edition, style: &str) -> Result<Options> {
+    let mut settings = Settings::new(true);
+    for row in config.lines().chain([&*format!("style_edition = \"{style}\"")]) {
+        let (key, value) = row.split_once(" = ").ok_or("expected KEY = VALUE on each row")?;
+        let value = match (value.parse(), value.parse()) {
+            (Ok(number), _) => Value::Number(number),
+            (_, Ok(flag)) => Value::Flag(flag),
+            _ => Value::Text(value.trim_matches('"')),
+        };
+        (settings.set(key, value)).map_err(|refusal| format!("`{row}` is refused: {refusal:?}"))?;
+    }
+    Ok(settings.options(edition))
+}
+
+/// The rows that keep the layout of the source. Three more spaces in front of each row that starts outside a comment and
+/// a string change only these rows of the result.
+fn kept(tree: &SyntaxTree<'_>, options: Options, native: &[u8]) -> usize {
+    let (source, edition) = (tree.source(), tree.edition());
+    let mut moved = Vec::with_capacity(2 * source.len());
+    for token in lex(source, edition) {
+        let text = &source[token.range];
+        moved.extend_from_slice(text);
+        if token.kind == Kind::Whitespace && text.contains(&b'\n') {
+            moved.extend_from_slice(b"   ");
+        }
+    }
+    let rows: BTreeSet<_> = native.split(|&byte| byte == b'\n').collect();
+    match comparison::format(&parse(&moved, edition), options) {
+        Ok(layout) => (layout.split(|&byte| byte == b'\n'))
+            .filter(|row| !rows.contains(row))
+            .count(),
+        // The other spaces take the layout from the whole file.
+        Err(_) => rows.len(),
+    }
+}
+
+/// The scratch directory holds `config` as its `rustfmt.toml`. Rustfmt formats each differing native output there.
+fn compare(run: &mut Run<'_>, scratch: &Path, config: &str, inputs: &[Project<'_>]) -> Result<Counts> {
     let mut counts = Counts::default();
     // A capture already recorded its tools. A replay checks the installed rustfmt before the first use.
     let mut verified = run.work().is_some();
-    references(run, inputs, None, |run, case, tree| {
+    let rustfmt = references(run, inputs, None, |run, case, tree| {
         let Reference {
             project,
             style,
-            style_edition,
             source,
             twice,
             ..
         } = case;
-        let (year, options) = (project.year, Options::new(style_edition));
+        let (year, options) = (project.year, options(config, project.edition, style)?);
+        let [start, _] = cpu();
+        drop(comparison::format(&parse(source, project.edition), options));
+        counts.native += cpu()[0] - start;
+        let before = counts.kept;
         let outcome = counts
             .check(tree, options, twice, |native| {
                 if !std::mem::replace(&mut verified, true) {
@@ -229,7 +298,7 @@ fn compare(run: &mut Run<'_>, scratch: &Path, inputs: &[Project<'_>]) -> Result<
                 Ok(pinned::read_limited(&name, 8192)?)
             })
             .map_err(|e| format!("{} ({year}, {style}): {e}", project.path.display()))?;
-        run.outcome(project, style, &outcome);
+        run.outcome(project, style, counts.kept - before, &outcome);
         if outcome != "exact" {
             if let Ok(native) = comparison::format(tree, options) {
                 run.keep(project, &format!("{style}-native"), &native)?;
@@ -244,6 +313,7 @@ fn compare(run: &mut Run<'_>, scratch: &Path, inputs: &[Project<'_>]) -> Result<
         }
         Ok(())
     })?;
+    counts.rustfmt = rustfmt;
     Ok(counts)
 }
 
@@ -273,6 +343,7 @@ impl Counts {
             self.unstable += 1;
             return Ok("unstable".into());
         }
+        self.kept += kept(tree, options, &native);
         let Some(offset) = check.difference else {
             self.exact += 1;
             return Ok("exact".into());
