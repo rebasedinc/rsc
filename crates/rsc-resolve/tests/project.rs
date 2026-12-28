@@ -415,10 +415,6 @@ fn observed_inputs() {
             view.calls().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
             ["env", "concat", "include"]
         );
-        let revised = view
-            .revised("src/lib.rs", b"include!(env!(\"UNKNOWN\"));", || false)
-            .expect("fixed revision");
-        assert_eq!(revised.env_read("UNKNOWN"), Some(Err(Failure::Unsupported)));
     }
     for (directory, source, want) in [
         (Ok(None), Ok(None), Error::Environment("OUT_DIR".into())),
@@ -880,7 +876,7 @@ fn cfg_select_expressions() {
 
 /// Braces delimit the output tokens. Keeping them hides the selected declaration in a nested block.
 /// An earlier false condition can have an unbraced body.
-/// A separate slot per token breaks the proof that an edit only removes the selected suffix.
+/// The tokens of a selected statement have one step. A step per token gives one written operand several origins.
 #[test]
 fn cfg_select_statements() {
     let source = r"
@@ -914,9 +910,6 @@ fn cfg_select_statements() {
     let step = |offset| view.uses("lib.rs", 0, offset).next().expect("copy").step;
     assert_eq!(step(at), step(at + 2));
     assert_eq!(step(at), step(at + 4));
-    let edited = source.replace("n + 0", "n");
-    let candidate = view.revised("lib.rs", edited.as_bytes(), || false).expect("revision");
-    assert!(view.same_except(&candidate, "lib.rs", at + 1..at + 5));
 }
 
 /// A missing option must not select the wildcard. An exhausted list must not erase an item.

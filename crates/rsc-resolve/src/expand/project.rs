@@ -135,16 +135,6 @@ pub(crate) struct Links {
 }
 
 impl Links {
-    pub(super) fn same_revision(&self, other: &Self) -> bool {
-        self.slot == other.slot
-            && self.aliases == other.aliases
-            && self.dependencies.len() == other.dependencies.len()
-            && self
-                .dependencies
-                .iter()
-                .all(|(k, a)| other.dependencies.get(k).is_some_and(|b| Rc::ptr_eq(a, b)))
-    }
-
     pub(crate) fn root(&self, name: &str) -> Option<Address> {
         self.aliases.get(name).copied().map(Address::root)
     }

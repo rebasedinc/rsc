@@ -15,9 +15,7 @@ pub(crate) use project::{Address, Links};
 pub use project::{Binding, Failure, Host, Link, Project, Read, Role, Unit};
 
 use crate::{Crate, Input, Loaded, collect};
-pub use origins::{
-    Anchor, Arena, Call, Capture, Contribution, Definition, Observation, Occurrence, Span, Step, Tokens,
-};
+pub use origins::{Arena, Call, Capture, Contribution, Observation, Occurrence, Span, Step, Tokens};
 use origins::{Caller, File, OUTPUT, Output, Piece, Stream, word};
 use rsc_syntax::stream::{Fragment, Invisible, Spacing};
 use rsc_syntax::{Kind, Literal, NodeKind as N, ParseError, SyntaxNode};
@@ -416,7 +414,6 @@ impl<'s> Expanded<'s> {
             if round.complete() {
                 drop(loaded);
                 (self.gaps, self.macros) = (round.gaps, round.macros);
-                self.invalidate_duplicates();
                 self.open(input.cfg);
                 if cancel() {
                     return Err(Error::Cancelled);
@@ -964,7 +961,6 @@ impl<'s> Expanded<'s> {
             operands,
             observation: matched.observation,
             includes_source: matches!(callee, Callee::Eager("include")),
-            anchor: self.traced.then(|| self.anchor(site, head)),
             site: location,
             definition,
             depth,
@@ -1089,28 +1085,6 @@ impl<'s> Traced<'s> {
         let mut load = load;
         let view = Expanded::new(unit, root, input, true);
         view.expand(|p| Ok(load(p)), None, &(), cancel).map(Self)
-    }
-
-    /// Recompute a candidate from exactly this view. No new host read can enter the comparison.
-    ///
-    /// # Errors
-    /// Return the refusal of the new view or a missing input.
-    pub fn revised<'a>(&'a self, path: &str, bytes: &'a [u8], cancel: impl Fn() -> bool) -> Result<Traced<'a>, Error> {
-        if self.source(path).is_none() {
-            return Err(Error::Missing(path.to_owned()));
-        }
-        let mut next = Expanded::new(&self.unit, &self.root, self.input, true);
-        next.links = self.links.clone();
-        next.env = self.env.clone();
-        next.observed = self.observed;
-        let load = |p: &str| {
-            if p == path {
-                Ok(Some(bytes))
-            } else {
-                self.file_read(p).unwrap_or(Err(Failure::Unsupported))
-            }
-        };
-        next.expand(load, None, &(), cancel).map(Traced)
     }
 }
 

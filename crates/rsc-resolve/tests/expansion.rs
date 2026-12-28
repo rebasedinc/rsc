@@ -623,9 +623,9 @@ fn generated_modules() {
     }
 }
 
-/// A shifted call keeps its key. A duplicate or changed import must never carry an old binding.
+/// The call takes the macro that its scope selects. A wrong choice binds the name to a function that the output lacks.
 #[test]
-fn revisions() {
+fn selected_macro() {
     let base = r#"
         mod a { macro_rules! make {()=>{fn old(){}}} pub(crate) use make; }
         mod b { macro_rules! make {()=>{fn new(){}}} pub(crate) use make; }
@@ -633,11 +633,16 @@ fn revisions() {
         make!();
         fn caller(){ old(); }
     "#;
-    let original = expand(base, Edition::E2024);
-    assert_eq!(original.gaps(), &[]);
-    let call = &original.calls()[0];
-    let key = call.anchor.as_ref().expect("unique");
-    let anchor = |view: &Traced<'_>| {
+    for (source, [bound, free]) in [
+        (base.to_owned(), ["old", "new"]),
+        (base.replace("use a::make", "use b::make"), ["new", "old"]),
+        (
+            base.replace("use a::make;", "use a::make; macro_rules! make {()=>{fn new(){}}}"),
+            ["new", "old"],
+        ),
+    ] {
+        let view = expand(&source, Edition::E2024);
+        assert_eq!(view.gaps(), &[]);
         let facts = view.facts();
         let root = facts.files().next().expect("root").1;
         let caller = root
@@ -645,44 +650,10 @@ fn revisions() {
             .child_nodes()
             .find(|n| n.text().starts_with(b"fn caller"))
             .expect("caller");
-        (
-            facts.definition_anchor(0, caller.range().start).expect("definition"),
-            facts.named(0, caller.range().start, &["old"], true),
-            facts.named(0, caller.range().start, &["new"], true),
-        )
-    };
-    let first = anchor(&original);
-    assert!(matches!(first.1, Some(Named::Local(0, _))));
-    for source in [
-        format!("\n\n{base}"),
-        base.replace("old();", "old(); old();"),
-        base.replace("use a::make", "use b::make"),
-        base.replace("use a::make;", "use a::make; macro_rules! make {()=>{fn new(){}}}"),
-        base.replace("fn old()", "fn new()"),
-    ] {
-        let revised = original
-            .revised("lib.rs", source.as_bytes(), || false)
-            .expect("revision");
-        let fresh = expand(&source, Edition::E2024);
-        assert_eq!(revised.gaps(), &[]);
-        assert_eq!(anchor(&revised), anchor(&fresh));
-        assert_eq!(revised.calls()[0].anchor.as_ref(), Some(key));
-        let (definition, old, new) = anchor(&revised);
-        assert_eq!(first.0, definition);
-        if source.starts_with("\n\n") {
-            assert_eq!(revised.calls()[0].site.range.start, call.site.range.start + 2);
-        } else if !source.contains("old(); old();") {
-            assert_eq!(old, Some(Named::Free));
-            assert!(matches!(new, Some(Named::Local(0, _))));
-        }
+        let named = |name| facts.named(0, caller.range().start, &[name], true);
+        assert!(matches!(named(bound), Some(Named::Local(0, _))), "{source}");
+        assert_eq!(named(free), Some(Named::Free), "{source}");
     }
-    let duplicate = base.replace("make!();", "make!(); make!();");
-    let siblings = expand(&duplicate, Edition::E2024);
-    assert_eq!(
-        siblings.calls().iter().map(|c| &c.anchor).collect::<Vec<_>>(),
-        [&None, &None]
-    );
-    assert_eq!(anchor(&original), first);
 }
 
 /// A generated macro can conflict with an earlier definition. Choosing either loses rustc error E0659.
@@ -937,44 +908,29 @@ fn empty_rows() {
     );
 }
 
-/// A module move preserves its logical owner. A same-named macro in that module cannot replace a $crate helper.
+/// A macro of a module cannot replace a `$crate` helper with the same name.
 #[test]
-fn moved_module() {
-    let mut first = None;
-    for path in ["old.rs", "new.rs"] {
-        let root = format!(
-            r#"#[macro_export] macro_rules! make {{()=>{{fn found(){{}}}}}}
-            macro_rules! wrapper {{()=>{{$crate::make!();}}}}
-            #[path="{path}"] mod storage;"#
-        );
-        let view = Traced::read(
-            "test",
-            "lib.rs",
-            input(Edition::E2024),
-            |p| match p {
-                "lib.rs" => Some(root.as_bytes()),
-                p if p == path => Some(b"macro_rules! make {()=>{fn wrong(){}}} wrapper!();"),
-                _ => None,
-            },
-            || false,
-        )
-        .expect("module");
-        assert_eq!(view.gaps(), &[]);
-        let facts = view.facts();
-        let (source, tree) = facts.files().nth(1).expect("module");
-        assert_eq!(source, path);
-        let item = tree.root().child_nodes().last().expect("generated item");
-        assert!(item.tokens().any(|(_, r)| &item.source()[r] == b"found"));
-        let entry = (
-            view.calls()[0].anchor.clone().expect("wrapper"),
-            view.calls()[1].anchor.clone().expect("helper"),
-            facts.definition_anchor(1, item.range().start).expect("function"),
-        );
-        if let Some(previous) = first {
-            assert_eq!(entry, previous);
-        }
-        first = Some(entry);
-    }
+fn crate_helper() {
+    let root = r#"#[macro_export] macro_rules! make {()=>{fn found(){}}}
+        macro_rules! wrapper {()=>{$crate::make!();}}
+        mod storage;"#;
+    let view = Traced::read(
+        "test",
+        "lib.rs",
+        input(Edition::E2024),
+        |p| match p {
+            "lib.rs" => Some(root.as_bytes()),
+            "storage.rs" => Some(b"macro_rules! make {()=>{fn wrong(){}}} wrapper!();"),
+            _ => None,
+        },
+        || false,
+    )
+    .expect("module");
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let tree = facts.files().nth(1).expect("module").1;
+    let item = tree.root().child_nodes().last().expect("generated item");
+    assert!(item.tokens().any(|(_, r)| &item.source()[r] == b"found"));
 }
 
 /// A long repetition must charge each parsed fragment. Rebuilding every suffix exhausted the unit budget.

@@ -24,17 +24,6 @@ pub struct Span {
     pub edition: Edition,
 }
 
-/// The structural key of an unambiguous call. A change to the selected definition invalidates the result independently.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Anchor {
-    unit: String,
-    owners: Vec<String>,
-    path: String,
-    global: bool,
-    form: Form,
-    parent: Option<(Rc<Anchor>, usize, Vec<usize>)>,
-}
-
 /// One concrete capture in the selected arm.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Capture {
@@ -55,12 +44,10 @@ pub enum Observation {
     Environment(String),
 }
 
-/// An invocation in this view. Indices never identify calls across revisions. Only a [`Traced`] view has the anchor, the
+/// An invocation in this view. Indices never identify calls across revisions. Only a [`Traced`] view has the
 /// captures, the inputs and the operands.
 #[derive(Debug)]
 pub struct Call {
-    /// Logical identity. Equal siblings invalidate the key.
-    pub anchor: Option<Rc<Anchor>>,
     /// Source of the invocation.
     pub site: Span,
     /// Selected definition, absent for a built-in.
@@ -651,39 +638,6 @@ impl Expanded<'_> {
             edition: node.edition(),
         }
     }
-
-    pub(super) fn anchor(&self, site: &Site<'_>, head: &Piece) -> Rc<Anchor> {
-        let parent = head
-            .step
-            .as_ref()
-            .and_then(|s| Some((self.call(s.call)?.anchor.clone()?, s.slot, s.repetition.clone())));
-        Rc::new(Anchor {
-            unit: self.unit.clone(),
-            global: site.global,
-            owners: site.owners.iter().map(|s| (*s).to_owned()).collect(),
-            path: site.parts.join("::"),
-            form: site.form,
-            parent,
-        })
-    }
-
-    pub(super) fn invalidate_duplicates(&mut self) {
-        let mut unique = BTreeSet::new();
-        let mut duplicates = BTreeSet::new();
-        for key in self.calls.iter().filter_map(|c| c.anchor.clone()) {
-            if !unique.insert(key.clone()) {
-                duplicates.insert(key);
-            }
-        }
-        for i in 0..self.calls.len() {
-            let c = &self.calls[i];
-            if c.anchor.as_ref().is_some_and(|a| duplicates.contains(a))
-                || c.parent.is_some_and(|p| self.calls[p].anchor.is_none())
-            {
-                self.calls[i].anchor = None;
-            }
-        }
-    }
 }
 
 impl Traced<'_> {
@@ -812,180 +766,5 @@ impl Expanded<'_> {
     /// The tokens of a file with changes.
     pub fn tokens(&self, path: &str) -> Option<Tokens<'_>> {
         self.streams.get(&self.file(path)?).map(Tokens)
-    }
-}
-
-impl Traced<'_> {
-    /// Compare a fresh candidate after deletion of an argument suffix. The caller must prove the
-    /// semantics of each removed operation. A different transcription or observation blocks the edit.
-    /// Only the default message of an assertion can change its text.
-    pub fn same_except(&self, candidate: &Self, path: &str, deleted: Range<usize>) -> bool {
-        let Some(id) = self.file(path) else { return false };
-        let (Some(before), Some(after)) = (self.source(path), candidate.source(path)) else {
-            return false;
-        };
-        let Some(removed) = before.get(deleted.clone()) else {
-            return false;
-        };
-        if self.unit != candidate.unit
-            || self.env != candidate.env
-            || !self.links.same_revision(&candidate.links)
-            || self.root != candidate.root
-            || self.input.edition != candidate.input.edition
-            || self.input.crates != candidate.input.crates
-            || after.get(..deleted.start) != Some(&before[..deleted.start])
-            || after.get(deleted.start..) != Some(&before[deleted.end..])
-            || self.files.len() != candidate.files.len()
-            || self.files.iter().any(|(name, file)| {
-                candidate.files.get(name).is_none_or(|new| {
-                    file.id != new.id || file.failure != new.failure || name != path && file.source != new.source
-                })
-            })
-            || self.calls.len() != candidate.calls.len()
-            || self.streams.keys().ne(candidate.streams.keys())
-            || self.gaps.len() != candidate.gaps.len()
-        {
-            return false;
-        }
-        let moved = |span: &Span| {
-            let mut s = span.clone();
-            if s.unit == self.links.slot && s.file == id {
-                if s.range.start >= deleted.end {
-                    s.range.start -= deleted.len()
-                }
-                if s.range.end >= deleted.end {
-                    s.range.end -= deleted.len()
-                }
-            }
-            s
-        };
-        let next_line = before[deleted.end..]
-            .iter()
-            .position(|&c| c == b'\n')
-            .map_or(before.len(), |n| deleted.end + n);
-        for (a, b) in self.gaps.iter().zip(&candidate.gaps) {
-            if a.name != b.name || a.reason != b.reason || a.site.as_ref().map(moved) != b.site {
-                return false;
-            }
-            // An opaque invocation can read the edited file or observe a different line or column.
-            if matches!(a.name.as_str(), "include" | "include_bytes" | "include_str") {
-                return false;
-            }
-            if let Some(site) = &a.site
-                && site.unit == self.links.slot
-                && site.file == id
-                && site.range.start >= deleted.end
-                && (removed.contains(&b'\n') || site.range.start <= next_line)
-            {
-                return false;
-            }
-        }
-        for (a, b) in self.calls.iter().zip(&candidate.calls) {
-            if a.name != b.name
-                || a.arm != b.arm
-                || a.form != b.form
-                || a.operands != b.operands
-                || a.observation != b.observation
-                || a.includes_source != b.includes_source
-                || a.imported != b.imported
-                || a.transparency != b.transparency
-                || a.parent != b.parent
-                || moved(&a.site) != b.site
-                || a.definition.as_ref().map(moved) != b.definition
-            {
-                return false;
-            }
-        }
-        for (file, stream) in &self.streams {
-            let mut after = candidate.streams[file].pieces.iter();
-            for p in &stream.pieces {
-                let span = p.span();
-                if span.unit == self.links.slot && span.file == id && deleted.contains(&span.range.start) {
-                    if !matches!(
-                        p.step.as_deref().map(|s| &s.contribution),
-                        Some(Contribution::Capture(_))
-                    ) {
-                        return false;
-                    }
-                    continue;
-                }
-                let Some(q) = after.next() else { return false };
-                let message = p
-                    .step
-                    .as_deref()
-                    .is_some_and(|s| s.contribution == Contribution::Message);
-                if p.text() != q.text() && !message
-                    || p.kind != q.kind
-                    || p.step != q.step
-                    || p.invisible != q.invisible
-                    || moved(&span) != q.span()
-                    || p.spacing != q.spacing && matches!(p.kind, Kind::Punct(_))
-                {
-                    return false;
-                }
-            }
-            if after.next().is_some() {
-                return false;
-            }
-        }
-        true
-    }
-}
-
-/// A named definition in its logical unit and chain of enclosing items.
-/// Neither its current file and byte offsets nor its contents enter the key.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Definition {
-    unit: String,
-    owners: Vec<(String, String)>,
-}
-
-impl crate::Crate<'_> {
-    /// Adapt an item location from this view to a logical definition.
-    /// Unnamed scopes and duplicate active siblings cannot establish continuity.
-    pub fn definition_anchor(&self, mut file: usize, mut start: usize) -> Option<Definition> {
-        use crate::collect::{direct, header};
-        use rsc_syntax::NodeKind as N;
-        let mut owners = Vec::new();
-        let unit = self.expansion()?.unit.clone();
-        for _ in 0..=self.files.len() {
-            let mut at = self.files.get(file)?.1.root();
-            let mut chain = Vec::new();
-            loop {
-                let node = at.child_nodes().find(|n| n.range().contains(&start))?;
-                if node.kind() == N::Item {
-                    let (kind, name) = header(&direct(node));
-                    if name == "_"
-                        || matches!(kind, "" | "impl" | "use")
-                        || self.active(file, &node.range()) != Some(true)
-                    {
-                        return None;
-                    }
-                    if at.child_nodes().any(|s| {
-                        s.kind() == N::Item
-                            && s.range() != node.range()
-                            && header(&direct(s)) == (kind, name)
-                            && self.active(file, &s.range()) != Some(false)
-                    }) {
-                        return None;
-                    }
-                    chain.push((kind.to_owned(), name.to_owned()));
-                    if node.range().start == start {
-                        break;
-                    }
-                } else if node.kind() == N::Block {
-                    return None;
-                }
-                at = node;
-            }
-            owners.extend(chain.into_iter().rev());
-            let Some((parent, decl)) = self.declaration(file) else {
-                owners.reverse();
-                return Some(Definition { unit, owners });
-            };
-            file = parent;
-            start = decl;
-        }
-        None
     }
 }
