@@ -110,7 +110,7 @@ Other macro input must keep its tokens and joint punctuation. The following rule
 | Patterns | The optional first pipe. |
 | Bounds | The optional last `+`. |
 | Match arms | A single tail expression with or without its block and arm comma. |
-| Commas | Optional trailing commas. The comma of a one-element tuple stays. |
+| Commas | Optional trailing commas. The comma of a one-element tuple stays, but the pattern `(..,)` equals `(..)`. |
 | Closures | The optional comma before the closing pipe. Braces around one tail expression of an untyped closure. |
 | Tuple fields | Style 2021 separates adjacent numeric fields with a space. Style 2024 joins them. |
 | Record fields | `S { a: a }` and `S { a }` in an expression. |

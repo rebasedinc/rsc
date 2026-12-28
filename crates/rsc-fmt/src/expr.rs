@@ -908,7 +908,7 @@ impl<'a> Engine<'a> {
     /// its own row from the row of the operator. It keeps the source of a `lost` comment, so that value has its real room.
     pub(crate) fn assign_commented(&mut self, lhs: Text, x: Id, shape: Shape, lo: u32, lost: bool) -> R {
         let hi = self.ast.lo(x);
-        if lo < hi && self.ast.has_comment(lo, hi) {
+        if lo < hi && self.ast.has_comment(lo, hi) && !self.hangs(lo, hi) {
             if self.flat_mode {
                 return None;
             }
@@ -1278,7 +1278,8 @@ impl<'a> Engine<'a> {
         let n = self.ast.get(id);
         if self.ast.has_comment(n.lo, n.a) {
             let end = self.words_in(n.lo, n.a).last().map_or(n.a, |word| word.1);
-            let comment = self.missing_comment(end, n.a, shape);
+            let indent = shape.indent.plus(prefix.len());
+            let comment = self.missing_comment(end, n.a, Shape { indent, ..shape });
             if !comment.is_empty() && !ends_in_line_comment(&comment) {
                 let comment = self.buf.bytes(&comment);
                 prefix = self.buf.cat(&[P::T(prefix), P::T(comment), P::S(" ")]);

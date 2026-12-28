@@ -223,6 +223,7 @@ fn tree_comparison_accepts_only_spellings_without_effect() {
         ("use a::{b as b, c as r#c};", "use a::{b, c};"),
         ("fn f() { S { a: a, #[x] r#b: r#b } }", "fn f() { S { a, #[x] r#b } }"),
         ("fn f() { a(1.0, 2f64, 3_.0e5) }", "fn f() { a(1., 2.0f64, 3_e5) }"),
+        ("fn f() { let (..,) = a; }", "fn f() { let (..) = a; }"),
         (
             "trait A: { type B<'a: >: where Self: 'a; } fn f<T: = u8,>() {}",
             "trait A { type B<'a> where Self: 'a; } fn f<T = u8>() {}",
@@ -285,6 +286,7 @@ fn tree_comparison_accepts_only_spellings_without_effect() {
         ("fn f() { S { a: a::<u8> } }", "fn f() { S { a } }"),
         ("fn f() { S { a: #[x] a } }", "fn f() { S { a } }"),
         ("fn f() { let S { a: a } = b; }", "fn f() { let S { a } = b; }"),
+        ("fn f() { let (a,) = b; }", "fn f() { let (a) = b; }"),
         ("type A = dyn B<C: >;", "type A = dyn B<C>;"),
         ("type A = dyn B<C<'a>: >;", "type A = dyn B<C<'a>>;"),
     ] {

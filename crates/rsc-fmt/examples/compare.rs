@@ -247,16 +247,18 @@ fn options(config: &str, edition: Edition, style: &str) -> Result<Options> {
     Ok(settings.options(edition))
 }
 
-/// The rows that keep the layout of the source. Three more spaces in front of each row that starts outside a comment and
-/// a string change only these rows of the result.
+/// The rows that keep the layout of the source. Three, four or five more spaces in front of each row that starts outside
+/// a comment and a string change only these rows of the result. With one number, a block that moves would not show.
 fn kept(tree: &SyntaxTree<'_>, options: Options, native: &[u8]) -> usize {
     let (source, edition) = (tree.source(), tree.edition());
     let mut moved = Vec::with_capacity(2 * source.len());
+    let mut turn = 0;
     for token in lex(source, edition) {
         let text = &source[token.range];
         moved.extend_from_slice(text);
         if token.kind == Kind::Whitespace && text.contains(&b'\n') {
-            moved.extend_from_slice(b"   ");
+            moved.resize(moved.len() + 3 + turn % 3, b' ');
+            turn += 1;
         }
     }
     let rows: BTreeSet<_> = native.split(|&byte| byte == b'\n').collect();

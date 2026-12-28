@@ -608,6 +608,16 @@ impl<'a> Engine<'a> {
         self.buf.cat(&[P::T(front), sep, P::S(";")])
     }
 
+    /// The column of a comment behind a text. The later rows of a block comment start there too.
+    pub(crate) fn behind(&self, front: Text, shape: Shape) -> Indent {
+        let start = if self.buf.is_multi(front) {
+            0
+        } else {
+            shape.used_width()
+        };
+        Indent::of(start + self.buf.last_width(front) + 1, self.cfg.hard)
+    }
+
     /// Put the comments of `lo..hi` behind a text. Must the next token start a row?
     pub(crate) fn note(&mut self, front: Text, lo: u32, hi: u32, shape: Shape) -> (Text, bool) {
         if !self.ast.has_comment(lo, hi) {
@@ -617,17 +627,10 @@ impl<'a> Engine<'a> {
         let start = s.iter().position(|b| *b == b'/').unwrap_or(0);
         let own_row = s[..start].contains(&b'\n');
         let indent = shape.indent;
-        let column = self.buf.last_width(front)
-            + 1
-            + if self.buf.is_multi(front) {
-                0
-            } else {
-                shape.used_width()
-            };
-        let at = if own_row || self.cfg.e24 {
+        let at = if own_row || self.cfg.e24 && !self.hangs(lo, hi) {
             indent
         } else {
-            Indent::of(column, self.cfg.hard)
+            self.behind(front, shape)
         };
         let comment = rows(s.trim_ascii(), false, Shape::indented(self.cfg.comment, at), self.cfg);
         let row = own_row || ends_in_line_comment(&comment);

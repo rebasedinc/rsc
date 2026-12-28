@@ -605,9 +605,14 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Events<
                     continue;
                 }
                 if kind == Kind::Punct(b',') {
+                    // `(a)` is no tuple, but the pattern `(..)` is one.
+                    let dots = |e| matches!(e, Element::Node(n) if n.text() == b"..");
                     let singleton = !*saw_comma
-                        && matches!(node.kind(), NodeKind::Aggregate | NodeKind::Pattern | NodeKind::Type)
-                        && node.text().starts_with(b"(");
+                        && node.text().starts_with(b"(")
+                        && match node.kind() {
+                            NodeKind::Pattern => !significant(*node).any(dots),
+                            kind => matches!(kind, NodeKind::Aggregate | NodeKind::Type),
+                        };
                     *saw_comma = true;
                     let last = match children.peek() {
                         None => node.kind() == NodeKind::Where,

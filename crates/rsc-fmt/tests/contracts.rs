@@ -183,6 +183,69 @@ fn a_comment_between_two_parts_leaves_the_code_its_layout() {
     check_launch_pairs(source, expected);
 }
 
+/// The later rows of a block comment behind code start in the column of its first row. Between two operands, the comment
+/// has its own row. The rows started at the statement, or they moved in each pass behind `unsafe`.
+#[test]
+fn the_rows_of_a_comment_behind_code_stay_together() {
+    let source = b"fn f() {
+  let a=/* b
+         * c
+         */1;
+  let a=1/* b
+          * c
+          */;
+  let a=b.c( )&&/* d
+                 * e
+                 */ f( );
+  unsafe /* b
+          * c
+          */{ d( ) }
+}
+";
+    let expected = b"fn f() {
+    let a = /* b
+             * c
+             */ 1;
+    let a = 1 /* b
+               * c
+               */;
+    let a = b.c()
+        /* d
+         * e
+         */
+        && f();
+    unsafe /* b
+            * c
+            */ {
+        d()
+    }
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// `(..)` and `(..,)` are the same pattern. A line comment behind the dots needs the comma, and the item kept its source.
+#[test]
+fn a_tuple_pattern_of_two_dots_can_get_a_comma() {
+    let source = b"fn f((.. // a
+): (u8, u8)) {
+  let (.. // b
+  )=c;
+}
+";
+    let expected = b"fn f(
+    (
+        .., // a
+    ): (u8, u8),
+) {
+    let (
+        .., // b
+    ) = c;
+}
+";
+    check_launch_pairs(source, expected);
+}
+
 /// Style 2021 never breaks a slice pattern. A comment in it made rustfmt keep the rows of the complete `match`. The layout
 /// around the comment put the pattern on one row of 159 columns (termwiz). The statement now keeps its rows.
 #[test]

@@ -373,6 +373,7 @@ impl<'a> Engine<'a> {
             let space = ast.text(at, start);
             seen += newlines(space);
             let part = match seen {
+                _ if self.hangs(start, end) => &mut own,
                 0 if all > 0 || end < op => &mut behind,
                 _ if seen == all => &mut front,
                 _ => &mut own,
@@ -405,6 +406,13 @@ impl<'a> Engine<'a> {
             before: self.buf.bytes(&before),
             after: self.buf.bytes(&after),
         }
+    }
+
+    /// Is there a block comment with more than one row behind other code? Its later rows start in the column of the first.
+    pub(crate) fn hangs(&self, lo: u32, hi: u32) -> bool {
+        let first = self.ast.comments.partition_point(|c| c.0 < lo);
+        let mut comments = self.ast.comments[first..].iter().take_while(|c| c.0 < hi);
+        comments.any(|c| self.ast.text(c.0, c.1).contains(&b'\n') && !self.ast.row_front(c.0).trim_ascii().is_empty())
     }
 
     /// The comment in `lo..hi`, or empty.
@@ -573,7 +581,8 @@ impl<'a> Engine<'a> {
         } else {
             shape.indent
         };
-        let comment = self.missing_comment(lo, hi, Shape::indented(self.cfg.max, row));
+        let column = if self.hangs(lo, hi) { shape.start() } else { row };
+        let comment = self.missing_comment(lo, hi, Shape::indented(self.cfg.max, column));
         let behind = self.ast.get(id).hi <= lo;
         let gap = last_line(self.ast.text(lo, hi));
         let ends_row = ends_in_line_comment(&comment) || !behind && gap.trim_ascii().is_empty();
@@ -587,9 +596,11 @@ impl<'a> Engine<'a> {
             };
             return Some(self.buf.cat(&[P::T(comment), P::N(row), P::T(t?)]));
         }
-        let used = self.buf.last_width(comment) + 1;
+        let used = self.buf.trimmed_last_width(comment) + 1;
         if behind {
             let t = rule(self, id, shape.sub_width(used)?)?;
+            let comment = self.missing_comment(lo, hi, Shape::indented(self.cfg.max, self.behind(t, shape)));
+            let comment = self.buf.bytes(&comment);
             Some(self.buf.cat(&[P::T(t), P::S(" "), P::T(comment)]))
         } else {
             let t = rule(self, id, shape.offset_left(used)?)?;
