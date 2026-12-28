@@ -40,8 +40,8 @@ version = "0.1.0"
 
 [[package]]
 name = "rscrypto"
-version = "0.16.0"
-source = "git+https://github.com/loadingalias/rscrypto?branch=main#0d72b4d0f3f1f27e765eaaeac674d44637eaf279"
+version = "0.16.1"
+source = "git+https://github.com/loadingalias/rscrypto?branch=main#a1386ba06868317096021d3705e0c23e4bac52bf"
 
 [[package]]
 name = "xtask"
