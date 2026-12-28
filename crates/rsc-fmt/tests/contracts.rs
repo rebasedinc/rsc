@@ -9426,6 +9426,17 @@ fn predicate_chain() {
     check_launch_pairs(source, source);
 }
 
+/// Contract: the layout keeps each token of the program. A `return`, a `break` or a closure takes the method behind a range
+/// without an end, so it gets parentheses. Catches `return ...next()`, which rustfmt 1.12 writes and rustc rejects. Then the
+/// function kept its source with a warning. Oracle: the parentheses of rustfmt for the closure.
+#[test]
+fn an_open_range_in_front_of_a_method_keeps_its_dots() {
+    let source = b"fn f() {\n    let a = || .. .next();\n    loop { break 1.. .next() }\n    return  .. .next();\n}\n";
+    let expected =
+        b"fn f() {\n    let a = (|| ..).next();\n    loop {\n        (break 1..).next()\n    }\n    (return ..).next();\n}\n";
+    check_launch_pairs(source, expected);
+}
+
 /// A tuple that contains a multiline tuple needs its own argument line.
 /// The formatter stopped at the outer comma.
 #[test]

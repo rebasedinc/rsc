@@ -5,7 +5,7 @@ use crate::shape::Shape;
 use crate::text::{P, Text, first_line, last_line_extendable};
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
-use rsc_syntax::ast::{ANGLE, Id, K};
+use rsc_syntax::ast::{ANGLE, Id, K, NONE};
 
 /// What stands in front of the dot of a tuple field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,15 +86,16 @@ impl<'a> Engine<'a> {
             )
     }
 
-    /// `should_add_parens`: does the text of this parent end with a dot?
+    /// `should_add_parens`: does the text of this parent end with a dot? A closure or a jump takes the postfix behind a range
+    /// without an end. Without the parentheses, rustfmt writes `return ...a()`.
     fn needs_parens(&self, id: Id) -> bool {
-        let last = if self.kind(id) == K::Closure {
-            self.ast.kid(id, 0)
-        } else {
-            id
-        };
-        let n = self.ast.get(last);
-        self.float_ends_in_dot(last) || last != id && n.kind == K::Range && !self.ast.text(n.a, n.b).ends_with(b"=")
+        match self.kind(id) {
+            K::Closure | K::Ret | K::Break | K::Yield | K::Become => {
+                let value = self.ast.kid(id, 0);
+                value != NONE && self.kind(value) == K::Range
+            }
+            _ => self.float_ends_in_dot(id),
+        }
     }
 
     fn links(&self, id: Id) -> (Link, Vec<Link>) {

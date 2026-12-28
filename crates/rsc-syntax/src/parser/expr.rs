@@ -325,13 +325,14 @@ impl Parser<'_> {
         loop {
             let before = self.tree.errors.len();
             let end = self.end;
-            if self.at(b".") && !self.at(b"..") || self.recover && self.at(b"->") {
+            if self.at(b".") && !self.at(b"..") && self.takes_postfix(previous_power) || self.recover && self.at(b"->")
+            {
                 blocklike = self.member_access(m);
                 if !blocklike && self.eat(b"(") {
                     self.call_arguments(m);
                     self.finish(m, N::Postfix);
                 }
-            } else if self.at(b"?") {
+            } else if self.at(b"?") && self.takes_postfix(previous_power) {
                 blocklike = false;
                 let op = self.mark();
                 self.bump();
@@ -490,6 +491,13 @@ impl Parser<'_> {
             }
         }
         blocklike
+    }
+
+    // The operand of an operator takes each postfix, so the expression around the operator takes none. Only a range without
+    // an end leaves one, and rustc rejects `a = .. .b()`. A postfix behind a cast gets a better error.
+    fn takes_postfix(&self, power: u8) -> bool {
+        let last = self.tree.nodes.last();
+        power == CAST_POWER || !last.is_some_and(|n| matches!(n.kind, N::Prefix | N::Binary | N::Let | N::LetChain))
     }
 
     // After a try operator, two values separated by a colon need an if expression.

@@ -761,7 +761,8 @@ fn static_in_an_associated_item_list() {
 }
 
 /// An insertion before trailing comments must preserve the next statement and the comment.
-/// A continuation line can still belong to the same expression.
+/// A continuation line can still belong to the same expression. A postfix behind a range without an end cannot, because
+/// an operator is no receiver. rustc reports "expected one of `;` or `}`" at the same byte.
 #[test]
 fn missing_statement_semicolon() {
     for (source, reason, range) in [
@@ -773,6 +774,9 @@ fn missing_statement_semicolon() {
         ("const N: u8 = 3\n}", ";", 16..17),
         ("fn f(){ run() finish(); }", "semicolon", 14..20),
         ("fn f(){ run()\n, finish(); }", "semicolon", 14..15),
+        ("fn f(){ a = .. .run(); }", "semicolon", 15..16),
+        ("fn f(){ a + 1.. .run(); }", "semicolon", 16..17),
+        ("fn f(){ &..?; }", "semicolon", 11..12),
     ] {
         let tree = parse(source.as_bytes(), Edition::E2024);
         assert_eq!(
