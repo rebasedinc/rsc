@@ -6,12 +6,13 @@ use crate::fill::{fill, trimmed};
 use crate::guard;
 use crate::lists::{Format, Trailing, Wish};
 use crate::overflow::{Delimited, What};
-use crate::shape::Shape;
-use crate::text::{P, Text, last_line, pos};
+use crate::shape::{Indent, Shape};
+use crate::text::{P, Text, pos};
 use crate::tokens::words;
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::ast::{Attr, Id, K, NONE, PAREN, REST, Role};
+use rsc_syntax::{Doc, Kind, lex};
 
 impl<'a> Engine<'a> {
     /// Does a node have `#[rustfmt::skip]`?
@@ -148,37 +149,137 @@ impl<'a> Engine<'a> {
             hi: run[run.len() - 1].hi,
             ..run[0]
         };
-        // rustfmt has no layout for arguments that are no plain list, so a new one changes formatted code. In a macro
-        // definition it moves their rows in each run, until one row is past the limit.
+        // rustfmt moves the rows in a macro definition in each run, until one row is past the limit.
         if a.meta == NONE && self.in_definition {
             return Some(Text::source(a.lo, a.hi));
         }
-        // The row with the closing delimiters stands under the attribute, and the other rows move with it.
-        let last = last_line(self.ast.text(a.lo, a.hi));
-        let closes = last.trim_ascii().iter().all(|b| b")]}".contains(b));
-        let own = if closes { last } else { self.ast.row_front(a.lo) };
-        let source = self.moved_rows(a.lo, a.hi, Some(own), shape.indent);
-        if a.meta == NONE {
-            return Some(source);
+        if a.meta != NONE {
+            let n = self.ast.get(a.meta);
+            if self.skip_attrs.contains(&self.ast.text(n.a, n.b)) {
+                return Some(Text::source(a.lo, a.hi));
+            }
+            let prefix = if a.inner { "#![" } else { "#[" };
+            if a.role == Role::Derive && self.cfg.options.merge_derives {
+                let t = self.derive(run, prefix, shape)?;
+                if self.keeps_comments(a.lo, a.hi, t) {
+                    return Some(t);
+                }
+            } else if !self.ast.has_comment(a.lo, a.hi) {
+                let shape = shape.offset_left(prefix.len())?;
+                if let Some(t) = self.meta_at(a.meta, shape, true) {
+                    let (open, close) = if a.is_unsafe { ("unsafe(", ")]") } else { ("", "]") };
+                    return Some(self.buf.cat(&[P::S(prefix), P::S(open), P::T(t), P::S(close)]));
+                }
+            }
         }
-        let n = self.ast.get(a.meta);
-        if self.skip_attrs.contains(&self.ast.text(n.a, n.b)) {
-            return Some(source);
+        // rustfmt has no layout here, so a new one changes formatted code.
+        Some(self.nested_rows(a, shape.indent))
+    }
+
+    /// The source of an attribute with its row breaks. A row that starts an argument is one level deeper than the row with
+    /// the open bracket, and so is a row that starts with a separator. A row that continues an argument is one level deeper
+    /// than the row where it starts. Adjacent literals and the rows of documentation stand under each other. A row that
+    /// closes a bracket has the level of the row that opens it.
+    ///
+    /// When the source is one row past the limit, each argument of a list that does not fit starts a row. The commas of a
+    /// type or of a closure look the same, so a source with one of them stays.
+    fn nested_rows(&mut self, a: Attr, indent: Indent) -> Text {
+        let s = self.ast.text(a.lo, a.hi);
+        let is_row = !s.contains(&b'\n');
+        let wraps = is_row
+            && a.meta == NONE
+            && indent.width() + self.buf.columns(s) > self.cfg.max
+            && !lex(s, self.edition).any(|t| matches!(&s[t.range], b"<" | b"|"));
+        if is_row && !wraps || !self.skip_macros.is_empty() {
+            return Text::source(a.lo, a.hi);
         }
-        let prefix = if a.inner { "#![" } else { "#[" };
-        if a.role == Role::Derive && self.cfg.options.merge_derives {
-            let t = self.derive(run, prefix, shape)?;
-            return Some(if self.keeps_comments(a.lo, a.hi, t) { t } else { source });
+        let mut lists = if wraps { self.list_columns(s) } else { Vec::new() }.into_iter();
+        let mut out = Vec::with_capacity(s.len() + 64);
+        // For each open bracket: the level of its row, that of the row where its last argument starts, and whether each
+        // argument starts a row.
+        let mut open: Vec<(usize, usize, bool)> = Vec::new();
+        let (mut level, mut column) = (0, indent.width());
+        let (mut gap, mut last, mut last_kind) = (&s[..0], &s[..0], Kind::Whitespace);
+        for token in lex(s, self.edition) {
+            let text = &s[token.range];
+            if token.kind == Kind::Whitespace {
+                gap = text;
+                continue;
+            }
+            let splits_here = matches!(last, b"(" | b"[" | b"{" | b"," | b";");
+            let starts = splits_here
+                || last == b"}"
+                || matches!(text, b"," | b";")
+                || matches!(last_kind, Kind::LineComment(_) | Kind::BlockComment(_))
+                || matches!((last_kind, token.kind), (Kind::Literal(_), Kind::Literal(_)));
+            let closes = matches!(text, b")" | b"]" | b"}");
+            let (outer, argument, splits) = open.last().copied().unwrap_or_default();
+            let breaks = newlines(gap).max(usize::from(splits && (closes || splits_here)));
+            if breaks > 0 {
+                level = match closes {
+                    true => outer,
+                    false if starts => outer + 1,
+                    false => argument + 1,
+                };
+                out.resize(out.len() + breaks - 1, b'\n');
+                row(&mut out, indent.deeper(level * self.cfg.tab), self.cfg);
+                column = indent.width() + level * self.cfg.tab;
+            } else {
+                out.extend_from_slice(gap);
+                column += gap.len();
+            }
+            gap = &s[..0];
+            column += self.buf.columns(text);
+            if matches!(token.kind, Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None)) {
+                let at = Shape::indented(self.cfg.max, indent.deeper(level * self.cfg.tab));
+                match text.contains(&b'\n') {
+                    true => out.extend_from_slice(&rows(text, false, at, self.cfg)),
+                    false => out.extend_from_slice(text.trim_ascii_end()),
+                }
+                continue;
+            }
+            if starts && let Some((_, argument, _)) = open.last_mut() {
+                *argument = level;
+            }
+            if closes {
+                open.pop();
+            } else if matches!(text, b"(" | b"[" | b"{") {
+                let list = lists.next().unwrap_or(0);
+                open.push((level, level, list > 0 && column + list > self.cfg.max));
+            }
+            out.extend_from_slice(text);
+            (last, last_kind) = (text, token.kind);
         }
-        if self.ast.has_comment(a.lo, a.hi) {
-            return Some(source);
+        self.buf.bytes(&out)
+    }
+
+    /// The columns of each list in `s`, in the order of the open brackets. A list without a separator has none, because a
+    /// row for its only argument gains nothing.
+    fn list_columns(&self, s: &[u8]) -> Vec<usize> {
+        let (mut columns, mut lists, mut open) = (0, Vec::new(), Vec::new());
+        for token in lex(s, self.edition) {
+            let text = &s[token.range];
+            let start = columns;
+            columns += self.buf.columns(text);
+            match text {
+                b"(" | b"[" | b"{" => {
+                    open.push((lists.len(), start, false));
+                    lists.push(0);
+                }
+                b")" | b"]" | b"}" => {
+                    if let Some((list, start, true)) = open.pop() {
+                        lists[list] = columns - start;
+                    }
+                }
+                b"," | b";" => {
+                    if let Some((_, _, splits)) = open.last_mut() {
+                        *splits = true;
+                    }
+                }
+                _ => {}
+            }
         }
-        let shape = shape.offset_left(prefix.len())?;
-        let Some(t) = self.meta_at(a.meta, shape, true) else {
-            return Some(source);
-        };
-        let (open, close) = if a.is_unsafe { ("unsafe(", ")]") } else { ("", "]") };
-        Some(self.buf.cat(&[P::S(prefix), P::S(open), P::T(t), P::S(close)]))
+        lists
     }
 
     /// The path of a meta item without spaces.

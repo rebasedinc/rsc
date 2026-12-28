@@ -23,8 +23,12 @@ A comma at the end of a row does not count.
 
 Rows that keep their source move as one block with their first row and lose the spaces at their ends.
 Rustfmt moves only the first row.
-An attribute with an expression in its arguments, such as `#[arg(default_value_t = port())]`, keeps its rows in both tools.
-The row with its closing delimiter stands under it.
+
+An attribute with an expression in its arguments, such as `#[arg(default_value_t = port())]`, keeps its row breaks in both tools.
+Rustfmt also keeps the spaces in front of its rows. The formatter gives each row the indentation of its open brackets.
+
+When such an attribute is one row past the limit, each argument of a list that does not fit starts a row ([issue 3781](https://github.com/rust-lang/rustfmt/issues/3781)).
+The row stays when it has a `<` or a `|`, because its commas can belong to a type or to a closure.
 
 ## When rustfmt measures a row from the wrong column
 

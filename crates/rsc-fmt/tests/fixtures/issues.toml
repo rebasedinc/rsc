@@ -87,6 +87,39 @@ fn is_visible(row: usize, column: usize, status_rows: usize) -> bool {
 '''
 
 [[issue]]
+number = 3781
+defect = "An attribute with an expression stays on one row past the limit"
+source = '''
+enum Refusal {
+    #[error("the hall has {} free seats for {} guests, so {} guests stand", .0.free(), .1, .1 - .0.free())]
+    Full(Hall, u32),
+    #[error(
+      "the hall opens at {}",
+          .0.opens()
+              .hour()
+    )]
+    Closed(Hall),
+}
+'''
+expected = '''
+enum Refusal {
+    #[error(
+        "the hall has {} free seats for {} guests, so {} guests stand",
+        .0.free(),
+        .1,
+        .1 - .0.free()
+    )]
+    Full(Hall, u32),
+    #[error(
+        "the hall opens at {}",
+        .0.opens()
+            .hour()
+    )]
+    Closed(Hall),
+}
+'''
+
+[[issue]]
 number = 3847
 defect = "A comment with more than one row in front of a comma in a list of types needs two runs"
 source = '''

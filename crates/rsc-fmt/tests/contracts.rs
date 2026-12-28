@@ -91,10 +91,17 @@ fn claimed_issues_of_rustfmt_stay_closed() {
                 };
                 settings.set(key, value).expect("a supported option");
             }
-            // A part that keeps its source also keeps three more spaces in front of its rows.
-            let rows = text("source").split_inclusive('\n');
+            // A part that keeps its source also keeps the spaces in front of its rows. The rows get 3, 4 and 5 more in turn,
+            // so they do not move as one block.
+            let rows = text("source").split_inclusive('\n').enumerate();
             let moved: String = rows
-                .map(|row| if row == "\n" { row.into() } else { format!("   {row}") })
+                .map(|(at, row)| {
+                    if row == "\n" {
+                        row.into()
+                    } else {
+                        format!("{:1$}{row}", "", 3 + at % 3)
+                    }
+                })
                 .collect();
             for source in [text("source"), &moved] {
                 check_layout(
@@ -2228,19 +2235,23 @@ fn attribute_lists_keep_their_tokens() {
     formatter_check::input(source);
 }
 
-/// Rustfmt copies the rows of an attribute whose arguments are expressions. They stayed at their old columns when the item
-/// moved. The rows now move together. The row with the closing delimiters stands under the attribute, also when rustfmt
-/// moved only the first row before, as in published files of ratatui-widgets and gungraun-runner.
+/// Rustfmt copies the rows of an attribute whose arguments are no plain list, so each one keeps the column that its author
+/// gave it. The breaks stay, and the open brackets give each row its indentation: one level for a row that starts an
+/// argument, and one more for a row that continues it. A row with a closing bracket stands under the row that opens it.
+/// The strings of `hex!` and the rows of documentation stand under each other.
+/// Rustfmt accepts each of these rows. The rows kept their columns, or moved together, as in published files of
+/// ratatui-widgets and gungraun-runner.
 #[test]
-fn the_rows_of_an_attribute_move_with_it() {
+fn the_brackets_of_an_attribute_indent_its_rows() {
     let source = b"mod a {
   #[arg(long,
         default_value_t = port())]
   struct B;
 #[case(
         [1, 2].iter()
-            .sum(),
-        3 * 1,
+            .sum(), // n
+      // o
+          3 * 1,
     )]
     fn c(#[d(e,
       f() + 1)] g: u8) {
@@ -2252,32 +2263,97 @@ fn the_rows_of_an_attribute_move_with_it() {
         m
       };
     }
+#[p(q = |r| {
+  if r {
+s
+     }
+}, t(
+   /* u
+        v */
+  w = ?x,
+))]
+struct Y;
+#[case(hex!(
+      \"00\"
+   \"01\"
+), /// z
+      /// a2
+ b2
+; \"c2\"
+)]
+struct D2;
 }
 ";
     let expected = b"mod a {
     #[arg(long,
-          default_value_t = port())]
+        default_value_t = port())]
     struct B;
     #[case(
         [1, 2].iter()
-            .sum(),
+            .sum(), // n
+        // o
         3 * 1,
     )]
     fn c(
         #[d(e,
-          f() + 1)]
+            f() + 1)]
         g: u8,
     ) {
         let h = |i| {
             #[j(
-              k + 1
+                k + 1
             )]
             l(i)?;
             m
         };
     }
+    #[p(q = |r| {
+        if r {
+            s
+        }
+    }, t(
+        /* u
+        v */
+        w = ?x,
+    ))]
+    struct Y;
+    #[case(hex!(
+        \"00\"
+        \"01\"
+    ), /// z
+        /// a2
+        b2
+        ; \"c2\"
+    )]
+    struct D2;
 }
 ";
+    check_launch_pairs(source, expected);
+}
+
+/// Rustfmt keeps an attribute on one row past the limit when its arguments are no plain list. Each argument of a list that
+/// does not fit now starts a row, as in the layout of rustfmt for a plain list. A list that fits stays on its row. The
+/// comma of a type is no comma of the list, so a row with a type stays.
+#[test]
+fn a_long_attribute_has_a_row_for_each_argument() {
+    let source =
+        br#"#[path(get, responses((status = 200, body = seat(), about = "The seat with this number"), (status = 404, about = "No seat has it")), tag = TAG.name(),)]
+fn a() {}
+#[arg(value_name = "NAME=VALUE", value_parser = parse_key_val::<String, i32>, long, required = is_required())]
+fn b() {}
+"#;
+    let expected = br#"#[path(
+    get,
+    responses(
+        (status = 200, body = seat(), about = "The seat with this number"),
+        (status = 404, about = "No seat has it")
+    ),
+    tag = TAG.name(),
+)]
+fn a() {}
+#[arg(value_name = "NAME=VALUE", value_parser = parse_key_val::<String, i32>, long, required = is_required())]
+fn b() {}
+"#;
     check_launch_pairs(source, expected);
 }
 
