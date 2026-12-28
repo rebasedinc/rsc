@@ -250,13 +250,10 @@ impl<'a> Engine<'a> {
     }
 
     fn fn_param(&mut self, id: Id, shape: Shape) -> R {
-        if self.kind(id) != K::FnParam {
-            return self.ty(id, shape);
-        }
-        if self.flat_mode && self.ast.has_outer_attr(id) {
-            None
-        } else {
+        if self.kind(id) == K::FnParam {
             self.param(id, shape)
+        } else {
+            self.ty(id, shape)
         }
     }
 

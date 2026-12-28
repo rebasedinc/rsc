@@ -1,7 +1,7 @@
 //! Items: headers, parameters, predicates, fields, variants and implementations.
 
 use crate::expr::{Assign, Rhs};
-use crate::lists::{Format, Item, Tactic, Trailing, Wish};
+use crate::lists::{Format, Item, Tactic, Trailing, Wish, ends_in_line_comment};
 use crate::overflow::{Delimited, What};
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, pos};
@@ -427,8 +427,11 @@ impl<'a> Engine<'a> {
         Some(self.buf.cat(&[P::S("-> "), P::T(t)]))
     }
 
-    /// One parameter of a function item.
+    /// One parameter of a function, a function type or a closure.
     pub(crate) fn param(&mut self, id: Id, shape: Shape) -> R {
+        if self.flat_mode && self.ast.has_outer_attr(id) {
+            return None;
+        }
         let t = self.param_rows(id, shape);
         self.held(id, t)
     }
@@ -489,26 +492,9 @@ impl<'a> Engine<'a> {
         if ty == NONE {
             return Some(front);
         }
-        let (lo, hi) = (self.ast.get(pat).hi, self.ast.get(ty).lo);
-        let mark = self.colon_of(self.buf.src[hi as usize] == b':');
-        let mut colon = self.buf.cat(&[P::S(mark)]);
-        if self.ast.has_comment(lo, hi) {
-            let at = self.after_byte(lo, b':');
-            let before = self.missing_comment(lo, at - 1, shape);
-            let behind = self.missing_comment(at, hi, shape);
-            let (before, behind) = (self.buf.bytes(&before), self.buf.bytes(&behind));
-            colon = self.buf.cat(&[
-                P::S(if before.is_empty() { "" } else { " " }),
-                P::T(before),
-                P::S(mark),
-                P::T(behind),
-                P::S(if behind.is_empty() { "" } else { " " }),
-            ]);
-        }
-        let t = self.buf.cat(&[P::T(front), P::T(colon)]);
-        let room = shape.width.checked_sub(self.buf.last_width(t))?;
-        if let Some(ty) = self.param_type(ty, Shape::legacy(room, shape.indent)) {
-            return Some(self.buf.cat(&[P::T(t), P::T(ty)]));
+        let colon = self.colon_between(self.ast.get(pat).hi, self.ast.get(ty).lo, shape);
+        if let Some(t) = self.typed(&[P::T(front), P::T(colon)], ty, shape) {
+            return Some(t);
         }
         let front = if rows.is_empty() {
             name
@@ -516,10 +502,38 @@ impl<'a> Engine<'a> {
             let rows = self.buf.cat(&[P::T(rows), P::N(shape.indent)]);
             self.combine(rows, name, end, n.lo, shape, !multi)?
         };
-        let t = self.buf.cat(&[P::T(front), P::T(colon)]);
-        let room = shape.width.checked_sub(self.buf.last_width(t))?;
-        let ty = self.param_type(ty, Shape::legacy(room, shape.indent))?;
-        Some(self.buf.cat(&[P::T(t), P::T(ty)]))
+        self.typed(&[P::T(front), P::T(colon)], ty, shape)
+    }
+
+    /// The colon in front of a type at `hi`, with the comments around it. The type or the name takes a line comment.
+    fn colon_between(&mut self, lo: u32, hi: u32, shape: Shape) -> Text {
+        let mark = self.colon_of(self.buf.src[hi as usize] == b':');
+        if !self.ast.has_comment(lo, hi) {
+            return self.buf.cat(&[P::S(mark)]);
+        }
+        let at = self.after_byte(lo, b':');
+        let [before, behind] = [(lo, at - 1), (at, hi)].map(|(lo, hi)| {
+            let t = self.missing_comment(lo, hi, shape);
+            self.buf.bytes(if ends_in_line_comment(&t) { &[] } else { &t })
+        });
+        self.buf.cat(&[
+            P::S(if before.is_empty() { "" } else { " " }),
+            P::T(before),
+            P::S(mark),
+            P::T(behind),
+            P::S(if behind.is_empty() { "" } else { " " }),
+        ])
+    }
+
+    /// The type of a parameter behind its name. rustfmt lays out the rows of the type as if it had no name.
+    fn typed(&mut self, name: &[P], ty: Id, shape: Shape) -> R {
+        let name = self.buf.cat(name);
+        let mut at = shape.offset_left(self.buf.last_width(name))?;
+        if !self.adopted.contains_key(&ty) {
+            at = Shape::legacy(at.width, at.indent);
+        }
+        let ty = self.param_type(ty, at)?;
+        Some(self.buf.cat(&[P::T(name), P::T(ty)]))
     }
 
     fn param_type(&mut self, id: Id, shape: Shape) -> R {
@@ -1435,18 +1449,15 @@ impl<'a> Engine<'a> {
     fn const_rows(&mut self, id: Id, indent: Indent) -> R {
         let it = *self.ast.item_of(id);
         let max = self.cfg.max;
-        let hi = self.ast.get(it.ty).lo;
-        if self.ast.has_comment(it.name.1, hi) {
-            // rustfmt writes a second colon behind the comment.
-            let n = self.ast.get(id);
-            return Some(self.unchanged(n.lo, n.hi, indent));
+        let (mut lo, mut g) = (it.name.1, Text::EMPTY);
+        if it.generics != NONE {
+            lo = self.ast.get(it.generics).hi;
+            g = self
+                .type_generics(&it, Open::None, indent, it.name.1, lo, indent.block)
+                .unwrap_or(g);
         }
-        let g = if it.generics == NONE {
-            Text::EMPTY
-        } else {
-            self.type_generics(&it, Open::None, indent, it.name.1, hi, indent.block)
-                .unwrap_or(Text::EMPTY)
-        };
+        // rustfmt writes a second colon behind a comment.
+        let colon = self.colon_between(lo, self.ast.get(it.ty).lo, Shape::indented(max, indent));
         let words = self.words(&it);
         let front = self.buf.cat(&[
             P::T(words),
@@ -1454,7 +1465,7 @@ impl<'a> Engine<'a> {
             P::S(if it.has(word::MUT) { " mut " } else { " " }),
             P::R(it.name.0, it.name.1),
             P::T(g),
-            P::S(self.cfg.colon),
+            P::T(colon),
         ]);
         let block = indent.block_only();
         let at = Shape::indented(max, block).offset_left(self.buf.last_width(front) + 2)?;
@@ -1497,6 +1508,7 @@ impl<'a> Engine<'a> {
                 let rhs = self.assign_rhs(lhs, Rhs::Type(it.ty), shape.sub_width(1)?, Assign::Default)?;
                 self.buf.cat(&[P::T(lhs), P::T(rhs), P::S(";")])
             }
+            Form::Const => self.const_rows(id, indent)?,
             Form::TypeAlias => self.type_alias(id, indent)?,
             Form::MacroCall => {
                 let t = self.mac(it.value, shape)?;

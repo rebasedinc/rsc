@@ -51,7 +51,7 @@ impl<'a> Engine<'a> {
         };
         let mut texts = Vec::with_capacity(params.len());
         for p in params {
-            let t = self.or_one_row(at, |e, at| e.closure_param(*p, at));
+            let t = self.or_one_row(at, |e, at| e.param(*p, at));
             if self.flat_mode && t.is_none() {
                 return None;
             }
@@ -99,22 +99,6 @@ impl<'a> Engine<'a> {
         let t = self.buf.cat(&parts);
         let extra = self.buf.last_width(t) + 1;
         Some((t, extra))
-    }
-
-    /// One parameter: `pattern: type`.
-    fn closure_param(&mut self, id: Id, shape: Shape) -> R {
-        let [pat, ty] = [self.ast.kid(id, 0), self.ast.kid(id, 1)];
-        if self.ast.has_outer_attr(id) {
-            return if self.flat_mode { None } else { self.param(id, shape) };
-        }
-        let p = self.pat(pat, Shape::legacy(shape.width, shape.indent))?;
-        if ty == NONE {
-            return Some(p);
-        }
-        let used = self.buf.last_width(p) + self.cfg.colon.len();
-        let at = Shape::legacy(shape.width.checked_sub(used)?, shape.indent);
-        let t = self.ty(ty, at)?;
-        Some(self.buf.cat(&[P::T(p), P::S(self.colon(t)), P::T(t)]))
     }
 
     /// `is_block_closure_forced`.
@@ -269,7 +253,7 @@ impl<'a> Engine<'a> {
     pub(crate) fn splits(&self, mut id: Id) -> bool {
         loop {
             let dot = match self.kind(id) {
-                K::MethodCall | K::Field | K::TupleField | K::Await | K::Try => true,
+                K::MethodCall | K::Field | K::TupleField | K::Await | K::Try | K::Ref | K::Unary => true,
                 K::Call | K::Index | K::Binary | K::Cast | K::Assign | K::AssignOp => false,
                 K::Range if self.ast.kid(id, 0) != NONE => false,
                 _ => return false,

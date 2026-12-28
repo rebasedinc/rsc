@@ -85,6 +85,7 @@ In a macro definition, `$a: $a` keeps its value when `$a` can be an integer, as 
 
 `imports_granularity` and `group_imports` work with a stable toolchain too, although only nightly rustfmt reads them.
 Without these keys, no import joins another one, and a blank row ends each group.
+In the braces of one import, the second one of two equal names goes away, unless it has a comment. Rustfmt keeps both.
 
 | Key | Values |
 | --- | --- |

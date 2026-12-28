@@ -114,7 +114,8 @@ impl<'a> Engine<'a> {
         Some(self.buf.since(start))
     }
 
-    /// A comment between the body and its comma keeps its place. rustfmt writes a second comma.
+    /// A comment between the body and its comma keeps its place, or its own row behind the comma. rustfmt writes a second
+    /// comma.
     fn arm_separator(&mut self, text: &mut R, span: &mut (u32, u32), end: u32, shape: Shape) {
         let Some(t) = *text else { return };
         if !self.ast.has_comment(span.1, end) || !self.buf.get(t).ends_with(b",") {
@@ -142,6 +143,7 @@ impl<'a> Engine<'a> {
         let comment = self.buf.bytes(&comment);
         let (sep, end) = (P::N(shape.indent), P::S(","));
         *text = Some(match (own_row, line) {
+            (true, _) if !behind => self.buf.cat(&[P::T(t), sep, P::T(comment)]),
             (true, _) => self.buf.cat(&[P::T(body), sep, P::T(comment), sep, end]),
             (false, true) if only => self.buf.cat(&[P::T(t), P::S(" "), P::T(comment)]),
             (false, true) => self.buf.cat(&[P::T(body), P::S(" "), P::T(comment), sep, end]),

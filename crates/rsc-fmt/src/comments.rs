@@ -512,10 +512,14 @@ impl<'a> Engine<'a> {
     }
 
     /// The nodes that can take the comments of each space, the best one first: the nodes behind it, in front of it and
-    /// around it.
+    /// around it, then the type behind its colon.
     fn takers(&self, item: Id, spaces: &[(u32, u32)]) -> Vec<Vec<Id>> {
         let mut behind = vec![Vec::new(); spaces.len()];
-        let (mut front, mut around) = (behind.clone(), behind.clone());
+        let (mut front, mut around, mut typed) = (behind.clone(), behind.clone(), behind.clone());
+        let type_of = |space: &(u32, u32)| match self.ast.src[space.1 as usize..].strip_prefix(b":") {
+            Some(rest) => space.1 + 1 + pos(rest.len() - rest.trim_ascii_start().len()),
+            None => space.0,
+        };
         for id in self.ast.item_of(item).first..item {
             let (lo, hi, kind) = (self.ast.lo(id), self.ast.get(id).hi, self.kind(id));
             // The rules of these three can do without the tables.
@@ -526,6 +530,9 @@ impl<'a> Engine<'a> {
             if is_written && let Ok(at) = spaces.binary_search_by_key(&hi, |space| space.0) {
                 front[at].insert(0, id);
             }
+            if is_written && let Ok(at) = spaces.binary_search_by_key(&lo, type_of) {
+                typed[at].insert(0, id);
+            }
             let inside = spaces.partition_point(|space| space.0 <= lo)..spaces.partition_point(|space| space.1 < hi);
             for around in around.get_mut(inside).into_iter().flatten() {
                 // The search ends at a row.
@@ -534,8 +541,9 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        for (all, (front, around)) in behind.iter_mut().zip(front.into_iter().zip(around)) {
-            all.extend(front.into_iter().chain(around).filter(|id| *id != NONE));
+        for (at, all) in behind.iter_mut().enumerate() {
+            let rest = [&front[at], &around[at], &typed[at]].into_iter().flatten();
+            all.extend(rest.filter(|id| **id != NONE));
             all.truncate(MOST_TRIES);
         }
         behind

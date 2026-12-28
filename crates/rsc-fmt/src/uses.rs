@@ -29,15 +29,17 @@ struct Name<'a> {
     global: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Seg<'a> {
     Name(Name<'a>),
     Glob,
     List(Vec<Tree<'a>>),
+    /// A list with only comments between these places.
+    Note(u32, u32),
 }
 
 /// One import, or one item in the list of an import.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Tree<'a> {
     path: Vec<Seg<'a>>,
     /// The comments around the item in its list.
@@ -95,7 +97,7 @@ impl Seg<'_> {
                 _ => 3,
             },
             Self::Glob => 4,
-            Self::List(_) => 5,
+            Self::List(_) | Self::Note(..) => 5,
         }
     }
 
@@ -220,19 +222,24 @@ impl<'a> Tree<'a> {
         self.path.len().cmp(&other.path.len())
     }
 
-    /// `UseTree::normalize`: a list with one name joins its path, and the names of a list are sorted.
+    /// `UseTree::normalize`: a list with one name joins its path, and the names of a list are sorted. The second one of two
+    /// equal names has no effect.
     fn normalize(mut self, new: bool) -> Self {
-        while let Some(Seg::List(list)) = self.path.last_mut() {
-            let one = matches!(&list[..], [one] if !one.is_self() && !one.item.is_some_and(|i| i.has_comment()));
-            if one && let Some(one) = list.pop() {
+        if let Some(Seg::List(list)) = self.path.last_mut() {
+            let is_bare = |t: &Self| !t.item.is_some_and(|i| i.has_comment());
+            let mut names: Vec<Self> = core::mem::take(list).into_iter().map(|t| t.normalize(new)).collect();
+            names.sort_by(|a, b| a.order(b, new));
+            names.dedup_by(|b, a| a.path == b.path && is_bare(b));
+            if let [one] = &mut names[..]
+                && !one.is_self()
+                && is_bare(one)
+            {
+                let path = core::mem::take(&mut one.path);
                 self.path.pop();
-                self.path.extend(one.path);
-                continue;
+                self.path.extend(path);
+            } else {
+                *list = names;
             }
-            let mut sorted: Vec<Self> = core::mem::take(list).into_iter().map(|t| t.normalize(new)).collect();
-            sorted.sort_by(|a, b| a.order(b, new));
-            *list = sorted;
-            break;
         }
         self
     }
@@ -256,6 +263,7 @@ impl<'a> Tree<'a> {
                     front.truncate(count);
                     return (!list.is_empty()).then_some(());
                 }
+                Seg::Note(..) => return None,
             }
         }
         let bytes: usize = front.iter().map(|name| name.text.len() + 2).sum();
@@ -502,6 +510,10 @@ impl<'a> Engine<'a> {
                     global: false,
                 }));
             }
+            if trees.is_empty() && ast.has_comment(n.b, n.hi) {
+                path.push(Seg::Note(n.b + 1, n.hi - 1));
+                return Tree { path, item };
+            }
             let spans: Vec<(u32, u32)> = trees.iter().map(|t| (ast.get(*t).lo, ast.get(*t).hi)).collect();
             let texts = vec![Some(Text::EMPTY); trees.len()];
             let items = self.itemize(&spans, &texts, n.b + 1, n.hi, "}", ",");
@@ -532,6 +544,7 @@ impl<'a> Engine<'a> {
                 }
                 Seg::Glob => self.buf.cat(&[P::S("*")]),
                 Seg::List(list) => self.use_list(list, shape.offset_left(1)?.sub_width(1)?)?,
+                Seg::Note(lo, hi) => self.empty_body(*lo, *hi, shape.indent, Text::EMPTY, "{", "}"),
             };
             if i + 1 < tree.path.len() {
                 shape = shape.offset_left(2 + t.len())?;

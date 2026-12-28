@@ -224,6 +224,47 @@ fn the_rows_of_a_comment_behind_code_stay_together() {
     check_launch_pairs(source, expected);
 }
 
+/// A line comment beside a colon hides the type behind it, so the type starts a row one level deeper. A comment in front of
+/// the colon of a parameter goes above the parameter. These items kept their source.
+#[test]
+fn a_line_comment_beside_a_colon_leaves_the_type_its_layout() {
+    let source = b"const A // b
+:u8=1;
+static C: // d
+ Vec< u8 >=e;
+struct F { g // h
+ :u8, i: // j
+ Vec< u8 >, }
+fn k(l // m
+ :u8, n: // o
+ Vec< u8 >) { p(|q: // r
+ u8| s( )); }
+";
+    let expected = b"const A: // b
+    u8 = 1;
+static C: // d
+    Vec<u8> = e;
+struct F {
+    g: // h
+        u8,
+    i: // j
+        Vec<u8>,
+}
+fn k(
+    // m
+    l: u8,
+    n: // o
+        Vec<u8>,
+) {
+    p(
+        |q: // r
+             u8| s(),
+    );
+}
+";
+    check_launch_pairs(source, expected);
+}
+
 /// `(..)` and `(..,)` are the same pattern. A line comment behind the dots needs the comma, and the item kept its source.
 #[test]
 fn a_tuple_pattern_of_two_dots_can_get_a_comma() {
@@ -2087,7 +2128,7 @@ fn match_arm_commas_follow_the_body() {
     formatter_check::input(source);
 }
 
-/// A comment between a match arm and its comma must leave one separator.
+/// A comment between a match arm and its comma must leave one separator. A comment on its own row goes behind the comma.
 /// Pinned rustfmt adds a second comma in these six cases. The compiler then expects another pattern.
 #[test]
 fn match_arm_comment_keeps_one_separator() {
@@ -14153,7 +14194,7 @@ fn e() {
     check_launch_pairs(source, expected);
 }
 
-/// A comment beside a name or a colon stays there. Rustfmt repeats a part of these headers, so its result does not
+/// A comment beside a name or a colon stays in its header. Rustfmt repeats a part of these headers, so its result does not
 /// compile.
 #[test]
 fn comments_in_headers_keep_the_header() {
@@ -14172,13 +14213,12 @@ struct G<const A /* g */: u8 = 1, const B: u8 /* h */ = 2>;
     let expected = b"mod a {
     const A /* a */: u8 = 1;
     static B: /* b */ u8 = 1;
-    static C
-    // c
-    : u8 = 1;
+    static C: // c
+        u8 = 1;
     trait /* d */ D {}
     pub /* e */ trait E: A {}
     trait F<A> /* f */ {}
-    struct G<const A /* g */: u8 = 1, const B: u8 /* h */ = 2>;
+    struct G<const A: /* g */ u8 = 1, const B: u8 /* h */ = 2>;
 }
 ";
     check_launch_pairs(source, expected);
@@ -14188,23 +14228,15 @@ struct G<const A /* g */: u8 = 1, const B: u8 /* h */ = 2>;
 #[test]
 fn kept_rows_lose_their_trailing_spaces() {
     let source = b"mod a {
-fn f() {
-let A { b /* c */: \nd } = e;
-    }
-fn g() {
-    let A { b /* c */: \n    d } = e;
-}
+trait B: C + /* d */ \nE {}
+    trait F: G + /* h */ \n    I {}
 }
 ";
     let expected = b"mod a {
-    fn f() {
-        let A { b /* c */:
-        d } = e;
-    }
-    fn g() {
-        let A { b /* c */:
-        d } = e;
-    }
+    trait B: C + /* d */
+    E {}
+    trait F: G + /* h */
+    I {}
 }
 ";
     check_launch_pairs(source, expected);
@@ -14319,9 +14351,6 @@ macro_rules! define {
             // a
         )]
         struct A;
-        const B
-            // b
-            : u8 = 1;
     };
 }
 }
@@ -14333,9 +14362,6 @@ macro_rules! define {
                 // a
             )]
             struct A;
-            const B
-                // b
-                : u8 = 1;
         };
     }
 }

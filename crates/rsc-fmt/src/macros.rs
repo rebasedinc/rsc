@@ -376,8 +376,10 @@ impl<'a> Engine<'a> {
             let rhs = self.assign_rhs(lhs, Rhs::Expr(value), nested.sub_width(1)?, Assign::Default)?;
             texts.push((lhs, rhs));
         }
+        let (open, close) = self.delimiters(ast.get(id).a);
         let start = self.buf.out.len();
-        self.buf.push(P::S("lazy_static! {"));
+        self.buf.push(P::S("lazy_static!"));
+        self.buf.push(P::S(open));
         for (lhs, rhs) in texts {
             self.buf.push(P::N(nested.indent));
             self.buf.push(P::T(lhs));
@@ -385,19 +387,24 @@ impl<'a> Engine<'a> {
             self.buf.push(P::S(";"));
         }
         self.buf.push(P::N(shape.indent));
-        self.buf.push(P::S("}"));
+        self.buf.push(P::S(close));
         Some(self.buf.since(start))
+    }
+
+    /// The delimiters of a macro call with items. rustfmt writes braces and keeps the semicolon behind them.
+    fn delimiters(&self, open: u32) -> (&'static str, &'static str) {
+        match self.ast.src[open as usize] {
+            b'(' => ("(", ")"),
+            b'[' => ("[", "]"),
+            _ => (" {", "}"),
+        }
     }
 
     /// `format_cfg_select`.
     fn cfg_select(&mut self, id: Id, ident: Text, shape: Shape) -> R {
         let ast = self.ast;
         let n = ast.get(id);
-        let (open, close) = match ast.src[n.a as usize] {
-            b'(' => ("(", ")"),
-            b'[' => ("[", "]"),
-            _ => (" {", "}"),
-        };
+        let (open, close) = self.delimiters(n.a);
         let kids = ast.kids(id);
         if kids.is_empty() {
             return Some(self.empty_body(n.a + 1, n.hi - 1, shape.indent, ident, open, close));

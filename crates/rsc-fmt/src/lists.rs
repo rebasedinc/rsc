@@ -8,7 +8,7 @@ use crate::{Engine, R};
 use alloc::vec::Vec;
 
 /// One item of a list.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Item {
     /// The comment in front of the item.
     pub(crate) pre: Text,
