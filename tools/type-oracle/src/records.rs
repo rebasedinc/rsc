@@ -49,11 +49,14 @@ pub(crate) fn compare(tcx: TyCtxt<'_>, library: &[u8]) -> Result<Report, String>
         }
     }
     let mut paired = HashSet::new();
-    for a in first..own.count() {
+    let all = (first..own.count()).map(|a| (key(&mut own, a), a));
+    let mut all: Vec<(bool, String, D)> = all.map(|(name, a)| (name.contains('?'), name, a)).collect();
+    // An impl with an unknown part takes only what the others leave.
+    all.sort_unstable();
+    for (vague, name, a) in all {
         let krate = &known[&roots[roots.partition_point(|(root, _)| *root <= a) - 1].1];
-        let name = key(&mut own, a);
         let mut same: Vec<D> = keys.get(&name).cloned().unwrap_or_default();
-        if same.is_empty() && name.contains('?') {
+        if same.is_empty() && vague {
             let all = keys.iter().filter(|(theirs, _)| fits(&name, theirs));
             same = all.flat_map(|(_, all)| all.iter().copied()).collect();
         }
@@ -74,6 +77,8 @@ pub(crate) fn compare(tcx: TyCtxt<'_>, library: &[u8]) -> Result<Report, String>
         {
             rest.retain(|other| *other != b);
         }
+        // Nothing shows which impl of rustc has the unknown part.
+        let class = if vague { class.min(PART) } else { class };
         report.add(krate, "items", class, || format!("{name}\t{text}"));
     }
     for b in named.difference(&paired) {
@@ -195,7 +200,13 @@ fn facts(s: &mut Store, d: D) -> Vec<String> {
     let mut terms = vec![("type".to_owned(), def.ty)];
     for (i, [name, flag, default]) in (def.before..).zip(s.list(def.generics).as_chunks().0) {
         let name = if *flag == 2 { "impl" } else { s.names.text(*name) };
-        out.push(format!("parameter {i} {name} {flag}"));
+        // A constant has the number of its type.
+        let kind = if *flag == 1 {
+            "1 ?".into()
+        } else {
+            format!("{} {}", flag & 3, flag >> 2)
+        };
+        out.push(format!("parameter {i} {name} {kind}"));
         // The impl of a derive has the list of its type, and nobody reads a default there.
         terms.extend((def.kind != Kind::Impl).then(|| (format!("default of parameter {i}"), *default)));
     }

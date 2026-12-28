@@ -4,7 +4,11 @@
 
 use std::{fs, io, path::Path};
 
-use rsc_analysis::{SelfKind, Source, Ty, Typed, Types, store::Store, typed};
+use rsc_analysis::{
+    SelfKind, Source, Ty, Typed, Types,
+    store::{NO, Store},
+    typed,
+};
 use rsc_resolve::{Input, expand::Expanded};
 use rsc_syntax::{Edition, NodeKind as N, SyntaxNode};
 
@@ -35,8 +39,7 @@ fn ask_with<T>(
         cfg: &|key, value| Some(key == "target_pointer_width" && value == Some("32")),
     };
     let load = |path: &str| (path == "lib.rs").then_some(source.as_bytes());
-    let expanded =
-        Expanded::read("case", "lib.rs", input, &|path| store.macro_at(path), load, || false).expect("a crate");
+    let expanded = Expanded::read("case", "lib.rs", input, &store, load, || false).expect("a crate");
     let code = expanded.facts();
     let facts = expanded.written(&code);
     let root = facts.files().next().expect("the root file").1.root();
@@ -61,10 +64,15 @@ fn std(name: &'static str, args: &[Ty]) -> Ty {
     Ty::Std(name, args.to_vec())
 }
 
-/// The standard library and the records of these crates. A crate can use the ones before it.
+/// The standard library and the records of these crates. A crate can use the ones before it. One without a source is a
+/// crate of procedural macros.
 fn store_of(crates: &[(&str, &str)]) -> Store {
     let mut store = Store::standard();
     for &(name, source) in crates {
+        if source.is_empty() {
+            store.know(&format!("crate {name}"), NO);
+            continue;
+        }
         let record = check_record::with(source, &store, |_, code| typed::record(name, code, store.clone()));
         let record = record.expect("a complete record");
         let load = &mut |of: &str| (of == name).then(|| record.clone());
@@ -274,12 +282,119 @@ fn types() {
         // The unknown type can have an own method that wins over the one of a trait.
         ("fn f(a: &dependency::Value) { «a.next()»; }", ""),
         ("fn f(a: &mut dependency::Value) { «a.to_string()»; }", ""),
+        // A trait that is not known can have each other trait as a supertrait.
+        ("fn f<T: dependency::B>(a: &T) { «a.clone()»; }", ""),
+        ("trait A: dependency::B {} fn f<T: A>(a: &T) { «a.clone()»; }", ""),
+        ("trait A {} fn f<T: A>(a: &T) { «a.clone()»; }", "&T"),
+        // A bound of `Self` is a supertrait, with its values.
+        (
+            "trait A where Self: Iterator<Item = u8> {} fn f<T: A>(mut a: T) { «a.next()»; }",
+            "Option<u8>",
+        ),
+        // A bound of an associated type holds for each user of the trait.
+        (
+            "trait A where Self::B: Iterator<Item = u8> { type B; fn b(&self) -> Self::B; } \
+             fn f<T: A>(a: T) { «a.b().next()»; }",
+            "Option<u8>",
+        ),
+        // An impl can name its type by an alias that holds an associated type.
+        (
+            "trait A { type B; } struct C<T>(T); impl<T> A for C<T> { type B = T; } \
+             struct D<S: A, T = <S as A>::B>(S, T); type E<T> = D<C<T>>; \
+             trait G { fn g(self) -> u8; } impl<T> G for E<T> { fn g(self) -> u8 { 1 } } \
+             fn f(a: E<bool>) { «a.g()»; }",
+            "u8",
+        ),
+        // The arguments of `...` have their own types.
+        (
+            "unsafe extern \"C\" { fn g(a: u8, ...); } fn f() { unsafe { g(1, «2») }; }",
+            "i32",
+        ),
+        // An argument with a false `cfg` takes no parameter.
+        ("fn g(a: u16) {} fn f() { g(#[cfg(test)] 1, «2»); }", "u16"),
+        (
+            "struct S; impl S { fn g(&self, a: u16) {} } fn f(s: S) { s.g(#[cfg(test)] 1, «2»); }",
+            "u16",
+        ),
+        // An attribute macro can change the types of the items that it reads, and a function without a body needs one.
+        (
+            "#[dependency::bind] extern \"C\" { fn g() -> u8; } fn f() { unsafe { «g()» }; }",
+            "",
+        ),
+        (
+            "unsafe extern \"C\" { fn g() -> u8; } fn f() { unsafe { «g()» }; }",
+            "u8",
+        ),
+        (
+            "struct S; #[dependency::fill] impl S { fn g(&self) -> u8; } fn f(a: S) { «a.g()»; }",
+            "",
+        ),
+        (
+            "struct S; #[dependency::fill] impl S { fn g(&self) -> u8 { 1 } } fn f(a: S) { «a.g()»; }",
+            "u8",
+        ),
+        // The macro of a derive has no relation to a trait of the crate with its name.
+        (
+            "trait Ord {} trait A { fn a(&self) -> u8 { 1 } } impl<T: std::cmp::Ord> A for T {} \
+             #[derive(PartialEq, Eq, PartialOrd, Ord)] struct S; fn f(s: S) { «s.a()»; }",
+            "u8",
+        ),
+        // A clause without a parameter does not hide the impl.
+        (
+            "fn f<T>() where Vec<u8>: IntoIterator { «vec![1u8].into_iter()»; }",
+            "IntoIter<u8>",
+        ),
+        // A value of `!` becomes the expected type in `.await`.
+        (
+            "async fn g() -> ! { loop {} } async fn f() -> Result<u8, ()> { «g().await» }",
+            "Result<u8, ()>",
+        ),
+        // The type behind a `dyn` is known only later.
+        (
+            "fn f(a: &str) -> Result<f64, String> { \
+             a.parse().map_err(|e| { let x: &dyn std::fmt::Display = &e; «e»; String::new() }) }",
+            "ParseFloatError",
+        ),
+        // A macro that is not known can bind the names of its pattern.
+        (
+            "fn f(a: Vec<u8>, b: u8) { dependency::take!(let K { b, .. } = a); «b»; }",
+            "",
+        ),
+        (
+            "fn f(a: Vec<u8>, b: u8) { dependency::take!(let K { b, .. } = a); «a»; }",
+            "Vec<u8>",
+        ),
+        // A function gives another type for other arguments, also in its own body.
+        (
+            "fn g<T>(a: T) -> impl Iterator<Item = u8> { if false { «g(1)»; } std::iter::empty() }",
+            "",
+        ),
+        // Two glob imports give one trait to different code.
+        (
+            "mod a { use crate::b::*; mod c { pub use crate::b::P; } pub use c::*; } pub use a::*; \
+             mod b { pub trait P { fn p(&self) -> u8; } } mod d { use crate::P; pub trait Q: P {} } \
+             fn f<T: d::Q>(a: T) { «a.p()»; }",
+            "u8",
+        ),
+        // The argument of a constant parameter has the type of the parameter.
+        ("type A = i32; fn g<const N: A>() {} fn f() { g::<«{ 3 }»>(); }", "i32"),
+        (
+            "macro_rules! m { ($n:expr) => { g::<{ $n }>(); [0u8; 9][$n] } } fn g<const N: i32>() {} \
+             fn f() { m!(«3 + 1»); }",
+            "",
+        ),
         // The glob import can give the variant.
         (
             "use dependency::*; fn f(a: &Kind) { match a { Small => «Small», _ => loop {} }; }",
             "",
         ),
         ("fn f(a: &u8) { match a { b => «b» }; }", "&u8"),
+        // A macro can name the trait of an impl by a type fragment.
+        (
+            "macro_rules! m { ($t:ty => $($u:ty),*) => { $(impl $t for $u {})* } } m!(A => u16, u32); \
+             trait A { fn a(&self) -> u8 { 1 } } fn f(a: u16) { «a.a()»; }",
+            "u8",
+        ),
         // Code below an attribute macro has its types as written.
         ("#[dependency::main] async fn f(a: Vec<u8>) { «a.len()»; }", "usize"),
         (
@@ -370,6 +485,71 @@ fn types() {
             "use std::cell::Cell; thread_local! { static A: Cell<u8> = const { Cell::new(1) }; static B: u16 = 2; } fn f() { «(A.with(|a| a.get()), &B)»; }",
             "(u8, &LocalKey<u16>)",
         ),
+        // A value that never comes takes the type that the code after it needs.
+        (
+            "fn f(c: Result<!, u8>) -> Result<u8, u8> { let y = «c?»; let z: u8 = y; Ok(z) }",
+            "u8",
+        ),
+        (
+            "async fn g() -> ! { loop {} } async fn f() { let y = «g().await»; let z: u8 = y; }",
+            "u8",
+        ),
+        // No code runs after the loop, because the value of its `break` never comes.
+        (
+            "fn f(c: bool) { let x = «if c { loop { break return; }; } else { 1u8 }»; }",
+            "u8",
+        ),
+        (
+            "#[cfg_attr(not(any()), derive(Clone))] struct A; fn f(a: &A) { «a.clone()»; }",
+            "A",
+        ),
+        (
+            "#[::core::prelude::v1::derive(Clone)] struct A; fn f(a: &A) { «a.clone()»; }",
+            "A",
+        ),
+        ("struct S(#[cfg(any())] u8, u16); fn f(s: S) { «s.0»; }", "u16"),
+        // The attribute removes the whole argument that it precedes.
+        (
+            "struct B; impl B { fn raw(&self) -> *const u8 { loop {} } } fn g(x: *const u8, n: u8) {} fn f(b: &B) { g(#[cfg(any())] b.raw().cast_mut(), «{ b.raw().cast() }», 1); }",
+            "*const u8",
+        ),
+        // A `::` in front of a path starts it at a crate.
+        (
+            "mod core { pub mod mem { pub fn take(x: &mut u8) -> bool { true } } } fn f(x: &mut u8) { «::core::mem::take(x)»; }",
+            "u8",
+        ),
+        (
+            "pub mod p { pub struct M(pub u8); mod own { pub use crate as it; } fn f(m: own::it::p::M) { «m.0»; } }",
+            "u8",
+        ),
+        (
+            "macro_rules! decl { ($n:ident) => { fn $n(x: u8) -> i32; } } unsafe extern \"C\" { decl!(g); } fn f() { «unsafe { g(1) }»; }",
+            "i32",
+        ),
+        // The items of an `extern` block hide the names around the function.
+        (
+            "static G: u8 = 1; fn f() { unsafe extern \"C\" { static G: u32; } «unsafe { G }»; }",
+            "u32",
+        ),
+        // The type of its parameter decides how rustc prints a constant.
+        (
+            "struct R<const C: char>; const A: char = 'S'; fn g() -> R<A> { R } fn f() { «g()»; }",
+            "R<'S'>",
+        ),
+        (
+            "struct R<const N: i8>; fn g() -> R<{ -(3 + 4) }> { R } fn f() { «g()»; }",
+            "R<-7>",
+        ),
+        (
+            "struct R<const B: bool>; fn g() -> R<{ 1 < 2 && 3 != 3 }> { R } fn f() { «g()»; }",
+            "R<false>",
+        ),
+        ("fn f(x: *const u8) { let y = x as *const [u8; «4»]; }", "usize"),
+        // Each clause needs the associated type of the next one.
+        (
+            "trait L<S> { type O; fn l(&self, s: S) -> Self::O; } impl<S, A, B, C, D, E> L<S> for (A, B, C, D, E) where A: L<B::O>, B: L<C::O>, C: L<D::O>, D: L<E::O>, E: L<S> { type O = A::O; fn l(&self, s: S) -> A::O { loop {} } } struct I; impl<S> L<S> for I { type O = S; fn l(&self, s: S) -> S { s } } fn f(a: (I, I, I, I, I)) { «a.l(1u8)»; }",
+            "u8",
+        ),
         // The method decides the type of the parameter before the argument does.
         (
             "trait Same<R: ?Sized = Self> { fn same<'a>(&self, r: &'a R) -> &'a R; } impl<T> Same for [T] { fn same<'a>(&self, r: &'a Self) -> &'a Self { r } } fn f(a: &[u8], b: &[u8; 2]) { «a.same(b)»; }",
@@ -384,6 +564,19 @@ fn types() {
     let array = "fn f(a: [u8; 2]) { «a.into_iter().next()»; }";
     let found = [Edition::E2018, Edition::E2021].map(|edition| shown(edition, array));
     assert_eq!(found, [Some("Option<&u8>".to_owned()), Some("Option<u8>".to_owned())]);
+    // Before the edition 2018, the library is an item of the root.
+    for (source, expected) in [
+        (
+            "mod m { use std; fn f(a: &mut Vec<u8>) { «std::mem::take(a)»; } }",
+            "Vec<u8>",
+        ),
+        (
+            "#![no_std] mod m { use core; fn f(a: &mut u8) { «core::mem::take(a)»; } }",
+            "u8",
+        ),
+    ] {
+        assert_eq!(shown(Edition::E2015, source).as_deref(), Some(expected), "{source}");
+    }
 }
 
 /// Contract: the length of an array is the value that rustc computes, or the array has no type. Defect: a rule takes two
@@ -432,13 +625,25 @@ fn lengths() {
             "8",
         ),
         ("", "200u16 as u8 as usize", "200"),
-        // The length is 44.
-        ("", "300u16 as u8 as usize", ""),
+        // 300 - 256.
+        ("", "300u16 as u8 as usize", "44"),
+        ("", "-1_i8 as u8 as usize", "255"),
+        ("", "u8::MAX.ilog10() as usize + 1", "3"),
+        (
+            "const fn g(a: u32) -> usize { let b = a.div_ceil(8); if b > 2 { b as usize } else { 1 } }",
+            "g(20) + g(16)",
+            "4",
+        ),
+        (
+            "const fn g<const N: u32>() -> usize { (N / 7 + 1) as usize }",
+            "g::<32>()",
+            "5",
+        ),
         ("", &nested, "12"),
         // The compiler gives an error.
         ("const A: usize = B + B; const B: usize = A + A;", "A", ""),
         ("use std::mem;", "size_of::<char>() * mem::size_of::<usize>()", "16"),
-        ("const fn size_of<T>() -> usize { 1 }", "size_of::<char>()", ""),
+        ("const fn size_of<T>() -> usize { 1 }", "size_of::<char>()", "1"),
     ];
     for (items, length, expected) in cases {
         let found = shown(Edition::E2024, &format!("{items} fn f(a: [u8; {length}]) {{ «a»; }}"));
@@ -865,6 +1070,7 @@ fn copies() {
         let (shown, selected) = ask(&source, |_, typed, n| {
             let functions = ["convert::Into::into", "string::String::len", "clone::Clone::clone"];
             let selected = functions.iter().find_map(|path| typed.selected(n, path));
+            assert_eq!(typed.dereferences(n), None, "{source}");
             (typed.ty(n).and_then(|t| typed.display(&t)), selected)
         });
         assert_eq!((shown.as_deref(), selected), (ty, expected), "{source}");
@@ -879,10 +1085,21 @@ fn certainty() {
     let cases = [
         ("fn g<'a>(a: &'a u8) {} fn f() { «g(&1)»; }", true),
         ("fn g<'a>(a: &'a u8) where 'a: 'static {} fn f() { «g(&1)»; }", false),
+        ("fn g<'a: 'static>(a: &'a u8) {} fn f() { «g(&1)»; }", false),
+        // An associated type does not decide a lifetime.
+        (
+            "trait T { type N<'a>; } impl T for u8 { type N<'a> = &'a u8; } fn g<'a>(a: <u8 as T>::N<'a>) -> &'a u8 { a } fn f() { «g(&1)»; }",
+            false,
+        ),
         ("fn g(a: impl Into<u8>) {} fn f() { «g(1_u8)»; }", true),
         ("fn g<'a>(a: impl Into<&'a u8>) {} fn f() { «g(&1)»; }", false),
         ("fn g<T>() {} fn f() { «g::<u8>()»; }", true),
         ("fn g<T>() {} fn f() { «g::<_>()»; }", false),
+        // The type of a local can leave out a lifetime, but no type.
+        ("struct S<'a>(&'a u8); fn f(a: S) { «a»; }", true),
+        ("struct S<T = u8>(T); fn f(a: S) { «a»; }", false),
+        ("struct S<T>(T); type A = S<u8>; fn f(a: A) { «a»; }", true),
+        ("struct S<T>(T); type A<T = u8> = S<T>; fn f(a: A) { «a»; }", false),
     ];
     for (source, expected) in cases {
         assert_eq!(ask(source, |_, typed, n| typed.certain(n)), expected, "{source}");
@@ -890,8 +1107,9 @@ fn certainty() {
 }
 
 /// Contract: a constant expression has the value that the pinned Clippy computes. It computes none for `-128_i8`, for
-/// a `static` or for an overflow. The type drops the bits that a shift moves out. Defect: a rule reports a comparison
-/// that has two results.
+/// a `static` or for an overflow. The type drops the bits that a shift moves out. A constant whose value only the
+/// compiler knows is opaque. Defect: a rule reports a comparison that has two results, or it misses a cast of a
+/// `static`.
 #[test]
 fn constants() {
     let integers = [
@@ -929,6 +1147,14 @@ fn constants() {
     ];
     for (source, expected) in truths {
         assert_eq!(ask(source, |_, typed, n| typed.truth(n)), expected, "{source}");
+    }
+    let opaque = [
+        ("const N: u8 = g(); const fn g() -> u8 { 4 } fn f() { «N + 1»; }", true),
+        ("const N: u8 = 4; fn f() { «N + 1»; }", false),
+        ("static N: u8 = 4; fn f() { «N + 1»; }", false),
+    ];
+    for (source, expected) in opaque {
+        assert_eq!(ask(source, |_, typed, n| typed.opaque(n)), expected, "{source}");
     }
     let limits = |name| ask("fn f() { «1»; }", |_, typed, _| typed.limits(&std(name, &[])));
     assert_eq!(
@@ -1103,11 +1329,70 @@ fn records() {
     // A glob import brings the trait of `use Trait as _` into scope.
     let prelude = "pub mod prelude { pub use crate::Loud as _; } pub trait Loud { fn loud(&self) -> u16; } \
                    impl Loud for u8 { fn loud(&self) -> u16 { 1 } }";
-    let marked = "use used::prelude::*; fn f(a: u8) { «a.loud()»; }";
-    let found = ask_with(store_of(&[("used", prelude)]), Edition::E2024, marked, |_, typed, n| {
-        typed.display(&typed.ty(n)?)
-    });
-    assert_eq!(found.as_deref(), Some("u16"));
+    let loud = "use used::prelude::*; fn f(a: u8) { «a.loud()»; }";
+    // The import gives only a type, so the function `Err` of the prelude keeps its name.
+    let error = "use used::Err; fn f() -> Result<u8, u16> { «Err(1)» }";
+    for (record, marked, expected) in [(prelude, loud, "u16"), ("pub enum Err { A }", error, "Result<u8, u16>")] {
+        let found = ask_with(store_of(&[("used", record)]), Edition::E2024, marked, |_, typed, n| {
+            typed.display(&typed.ty(n)?)
+        });
+        assert_eq!(found.as_deref(), Some(expected), "{marked}");
+    }
+}
+
+/// Contract: a crate of procedural macros has no item, so a glob import of its names hides no name of the prelude, and a
+/// crate that uses it has a complete record. Defect: `Vec` and each bound `T: Clone` are unknown in a file with such an
+/// import, or the record of each crate that uses `serde_derive` stops with a panic.
+#[test]
+fn crates_of_procedural_macros() {
+    let used = "pub use dependency::*; pub fn g() -> Vec<u8> { Vec::new() }";
+    let store = store_of(&[("dependency", ""), ("used", used)]);
+    for marked in [
+        "use dependency::*; fn f(a: Vec<u8>) { «a»; }",
+        "fn f() { «used::g()»; }",
+    ] {
+        let found = ask_with(store.clone(), Edition::E2024, marked, |_, typed, n| {
+            typed.display(&typed.ty(n)?)
+        });
+        assert_eq!(found.as_deref(), Some("Vec<u8>"), "{marked}");
+    }
+}
+
+/// Contract: an attribute macro can remove its item, and a derive gives an impl with bounds that only the macro knows. A
+/// name or an argument that depends on them has no type. Defect: a call has the type of an item that does not exist, or a
+/// derived method has none.
+#[test]
+fn items_of_procedural_macros() {
+    let traits = "pub trait Named { fn named(&self) -> u16; } pub trait Zero<T> { fn zero(&self) -> T; }";
+    let store = store_of(&[("dependency", traits), ("used", "")]);
+    for (marked, expected) in [
+        (
+            "mod a { #[used::gone] pub fn g() -> u8 { 1 } pub fn g() -> u16 { 2 } } fn f() { «a::g()»; }",
+            "u16",
+        ),
+        (
+            "mod a { #[used::one] pub fn g() -> u8 { 1 } #[used::two] pub fn g() -> u16 { 2 } } use a::g; fn f() { «g()»; }",
+            "",
+        ),
+        (
+            "use dependency::Named; #[derive(Named)] struct S<T>(T); struct N; fn f(s: S<N>) { «s.named()»; }",
+            "u16",
+        ),
+        (
+            "use dependency::Zero; #[derive(Zero)] struct S; fn f(s: S) { «s.zero()»; }",
+            "",
+        ),
+        // The derive and the struct have one name in two namespaces.
+        (
+            "mod m { pub struct Own(pub u8); } use m::*; use used::Own; fn f(a: Own) { «a.0»; }",
+            "u8",
+        ),
+    ] {
+        let found = ask_with(store.clone(), Edition::E2024, marked, |_, typed, n| {
+            typed.display(&typed.ty(n)?)
+        });
+        assert_eq!(found.unwrap_or_default(), expected, "{marked}");
+    }
 }
 
 /// Contract: a call of a macro of another crate has the type of its output, and its `$crate` is the crate that defines it.

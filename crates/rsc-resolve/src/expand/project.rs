@@ -294,7 +294,7 @@ impl<'s> Project<'s> {
                     .dependencies
                     .extend(dep.links.dependencies.iter().map(|(&k, v)| (k, v.clone())));
             }
-            let view = view.expand(|path| host.file(key, path), Some(host), &|_| None, &cancel)?;
+            let view = view.expand(|path| host.file(key, path), Some(host), &(), &cancel)?;
             let interface = Rc::new(view.interface());
             project.by_key.insert(key, slot);
             project.units.push((*unit, Traced(view), interface));
@@ -389,7 +389,7 @@ impl Expanded<'_> {
     }
 
     pub(crate) fn link<'t>(&'t self, loaded: &Loaded<'_>, model: &mut Model<'t>) {
-        model.links = Some(&self.links);
+        (model.links, model.macros) = (Some(&self.links), Some(&self.macros));
         for (index, def) in model.defs.iter().enumerate().skip(1) {
             if let DefKind::Macro(kind) = def.kind
                 && kind.transparency == collect::Transparency::Opaque

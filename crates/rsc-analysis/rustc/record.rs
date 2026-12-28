@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use crate::store::{
     AUTO, D, DEFAULT, Def, FREES, HIDDEN, K, Kind, L, LIFETIME, LOCAL, METHOD, NEGATIVE, NO, PRIMS, PUBLIC, SKIP_ARRAY,
-    SKIP_BOXED, Store, T, TUPLE, Terms, UNIT, UNSTABLE,
+    SKIP_BOXED, Store, T, TUPLE, Terms, UNIT, UNSTABLE, constant_flag,
 };
 use rustc_attr_ir::find_attr;
 use rustc_hir::{
@@ -299,6 +299,14 @@ impl<'tcx> Writer<'tcx> {
         self.store.add_list(&out)
     }
 
+    /// The items of a trait or an impl. rustc adds a type without a name for each `impl Trait` in a result.
+    fn members(&mut self, id: DefId) -> Vec<D> {
+        let tcx = self.tcx;
+        let all = tcx.associated_item_def_ids(id).iter();
+        let named = all.filter(|item| tcx.opt_rpitit_info(**item).is_none());
+        named.map(|item| self.def(*item)).collect()
+    }
+
     /// The parameters of a definition: the number of those of the parents, and the list of its own.
     fn generics(&mut self, id: DefId) -> (u32, L) {
         let generics = self.tcx.generics_of(id);
@@ -313,7 +321,9 @@ impl<'tcx> Writer<'tcx> {
                 }
                 GenericParamDefKind::Const { has_default, .. } => {
                     let default = has_default.then(|| self.tcx.const_param_default(p.def_id).skip_binder());
-                    (1, default.map(|c| self.constant(c, id)))
+                    let ty = self.ty(self.tcx.type_of(p.def_id).skip_binder(), id);
+                    let ty = (self.store.t.kind(ty) == K::Prim).then(|| self.store.t.def(ty));
+                    (constant_flag(ty), default.map(|c| self.constant(c, id)))
                 }
             };
             list.extend([self.name(p.name), flag, default.unwrap_or(NO)]);
@@ -343,15 +353,20 @@ impl<'tcx> Writer<'tcx> {
         }
         match kind {
             DefKind::Mod => {
+                let mut names = Vec::new();
                 for child in tcx.module_children(id) {
                     if let Res::Def(kind, target) = child.res
                         && child.vis.is_public()
-                        && !matches!(kind, DefKind::Ctor(..) | DefKind::Use | DefKind::ExternCrate)
+                        && !matches!(kind, DefKind::Use | DefKind::ExternCrate)
                         && !matches!(kind, DefKind::Macro(kinds) if !kinds.contains(MacroKinds::BANG))
                     {
-                        items.extend([self.name(child.ident.name), self.def(target)]);
+                        names.push([self.name(child.ident.name), self.def(target)]);
                     }
                 }
+                // A tuple struct is a type and a value.
+                names.sort_unstable();
+                names.dedup();
+                items.extend(names.as_flattened());
             }
             DefKind::Struct | DefKind::Union => {
                 let fields = tcx.adt_def(id).non_enum_variant();
@@ -373,7 +388,7 @@ impl<'tcx> Writer<'tcx> {
                 };
                 def.ty = self.ty(tcx.type_of(id).skip_binder(), owner);
             }
-            DefKind::TraitAlias => def.bounds = self.clauses(tcx.explicit_super_clauses_of(id).skip_binder(), id),
+            DefKind::TraitAlias => def.bounds = self.clauses(tcx.explicit_implied_clauses_of(id).skip_binder(), id),
             DefKind::Trait => {
                 let of = tcx.trait_def(id);
                 def.flags |= if of.has_auto_impl { AUTO } else { 0 };
@@ -387,8 +402,8 @@ impl<'tcx> Writer<'tcx> {
                 } else {
                     0
                 };
-                def.bounds = self.clauses(tcx.explicit_super_clauses_of(id).skip_binder(), id);
-                items.extend(tcx.associated_item_def_ids(id).iter().map(|i| self.def(*i)));
+                def.bounds = self.clauses(tcx.explicit_implied_clauses_of(id).skip_binder(), id);
+                items.extend(self.members(id));
             }
             DefKind::AssocTy | DefKind::AssocConst { .. } | DefKind::AssocFn => {
                 let item = tcx.associated_item(id);
@@ -419,7 +434,7 @@ impl<'tcx> Writer<'tcx> {
                     let negative = tcx.impl_polarity(id) == ty::ImplPolarity::Negative;
                     def.flags |= if negative { NEGATIVE } else { 0 };
                 }
-                items.extend(tcx.associated_item_def_ids(id).iter().map(|i| self.def(*i)));
+                items.extend(self.members(id));
             }
             _ => {}
         }

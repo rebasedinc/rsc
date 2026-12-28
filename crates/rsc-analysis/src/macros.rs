@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use rsc_resolve::expand::Foreign;
+use rsc_resolve::expand::{Foreign, Outside};
 use rsc_syntax::{Edition, Kind as Token, NodeKind as N, is_identifier_continue};
 
 use crate::{
@@ -83,11 +83,10 @@ impl Source<'_> {
     }
 }
 
-impl Store {
-    /// The macro at a path from the root of another crate, for [`rsc_resolve::expand::Expanded::read`]. The engine knows
-    /// most macros of the standard library by their name, so another path to one gives a call with that name.
-    #[must_use]
-    pub fn macro_at(&self, path: &str) -> Option<Foreign<'_>> {
+impl Outside for Store {
+    /// The engine knows most macros of the standard library by their name, so another path to one gives a call with that
+    /// name.
+    fn macro_at(&self, path: &str) -> Option<Foreign<'_>> {
         let (path, own) = match path {
             "std::thread_local" | "std::prelude::v1::thread_local" => ("std::thread_local", Some(THREAD_LOCAL)),
             "std::pin::pin" | "core::pin::pin" => (path, Some(PIN)),
@@ -101,7 +100,7 @@ impl Store {
         let (rules, edition) = match self.def(d).of {
             _ if let Some(own) = own => (Cow::Borrowed(own), Edition::E2024),
             NO if std != NO && self.krate(std).0 == root => {
-                let rules = format!("{{($($t:tt)*)=>{{::std::{}!{{$($t)*}}}}}}", self.text(d));
+                let rules = format!("{{($($t:tt)*)=>{{::std::{}!($($t)*)}}}}", self.text(d));
                 (Cow::Owned(rules), Edition::E2024)
             }
             NO => return None,
@@ -116,5 +115,9 @@ impl Store {
             edition,
             root: format!("${root}").into(),
         })
+    }
+
+    fn only_macro(&self, path: &str) -> bool {
+        !self.lacks(path) && self.paths(path).iter().all(|d| self.kind(*d) == Kind::Macro)
     }
 }

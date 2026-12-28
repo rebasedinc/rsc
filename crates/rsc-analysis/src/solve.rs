@@ -134,8 +134,10 @@ pub(crate) struct Cx {
     pub(crate) goals: Vec<Goal>,
     /// The where clauses of the current item, with those of the supertraits.
     pub(crate) env: Rc<[T]>,
+    /// Whether a parameter can have more traits than `env` says. See [`VAGUE`].
+    vague: bool,
     env_id: u32,
-    envs: Map<Rc<[T]>, u32>,
+    envs: Map<(Rc<[T]>, bool), u32>,
     pub(crate) closures: Vec<Closure>,
     /// The ground goals and aliases with a final answer, for each environment.
     held: Map<u64, Ans>,
@@ -172,8 +174,9 @@ impl Cx {
             vars: Vec::new(),
             log: Vec::new(),
             goals: Vec::new(),
-            envs: [(env.clone(), 0)].into_iter().collect(),
+            envs: [((env.clone(), false), 0)].into_iter().collect(),
             env,
+            vague: false,
             env_id: 0,
             closures: Vec::new(),
             held: Map::default(),
@@ -309,6 +312,7 @@ impl Cx {
         self.log.clear();
         self.goals.clear();
         self.stack.clear();
+        self.open.clear();
     }
 
     /// Drop each final answer, because a definition has changed.
@@ -564,14 +568,19 @@ impl Cx {
     /// Use the where clauses of an item.
     pub(crate) fn enter(&mut self, d: D) {
         let list = self.scope(d);
+        let mut holders = std::iter::successors(Some(d), |d| Some(self.holder(*d))).take_while(|d| *d != NO);
+        let bound = |c: &T| self.s.t.kind(*c) == K::Is && self.s.flag(self.s.t.def(*c), VAGUE);
+        self.vague = holders.any(|d| self.s.flag(d, VAGUE)) || list.iter().any(bound);
         self.set_env(list.clone());
-        let list = list.iter().map(|c| self.normal(*c)).collect();
-        self.set_env(list);
+        let all: Vec<T> = list.iter().map(|c| self.normal(*c)).collect();
+        // A clause without a parameter says nothing that the impls do not say, and it hides their values.
+        let all = all.into_iter().filter(|c| self.s.t.has(*c, PARAM)).collect();
+        self.set_env(all);
     }
 
     fn set_env(&mut self, list: Rc<[T]>) {
         let next = row(self.envs.len());
-        self.env_id = *self.envs.entry(list.clone()).or_insert(next);
+        self.env_id = *self.envs.entry((list.clone(), self.vague)).or_insert(next);
         self.env = list;
     }
 
@@ -880,16 +889,25 @@ impl Cx {
         self.s.t.has(self.s.def(d).of, ERROR)
     }
 
-    /// Whether a macro or the crate of an unknown type can give the trait or the self type of a goal more impls.
+    /// Whether a macro or the crate of an unknown type can give the trait or the self type of a goal more impls, or an
+    /// unknown bound says that the goal holds.
     fn is_more(&self, goal: T) -> bool {
-        let open = |t: T| self.s.flag(self.s.t.def(t), OPEN);
+        let has = |t: T, flag: u32| self.s.flag(self.s.t.def(t), flag);
         let mut this = self.at(self.s.t.arg(goal, 0));
         while self.s.t.kind(this) == K::Ref {
             this = self.at(self.s.t.arg(this, 0));
         }
-        open(goal)
+        has(goal, OPEN)
             || match self.s.t.kind(this) {
-                K::Adt => open(this),
+                K::Adt => has(this, OPEN),
+                K::Param => self.vague,
+                K::Alias => self.vague || has(this, VAGUE),
+                K::Dyn => self
+                    .s
+                    .t
+                    .args(this)
+                    .iter()
+                    .any(|c| self.s.t.kind(*c) == K::Is && has(*c, VAGUE)),
                 kind => kind == K::Error,
             }
     }
@@ -1138,6 +1156,12 @@ impl Cx {
         let t = self.rebuild(t, Self::normal);
         if self.s.t.kind(t) != K::Alias {
             return t;
+        }
+        let d = self.s.t.def(t);
+        if let Some(&(_, v)) = self.open.iter().find(|(open, _)| *open == d) {
+            // A function that calls itself gets the type that its body gives, for these arguments.
+            let own = self.own_args(d);
+            return if self.s.t.args(t) == own { v } else { Terms::ERROR };
         }
         match self.project(t) {
             Proj::Value(v) => v,

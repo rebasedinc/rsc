@@ -37,7 +37,7 @@ impl From<u128> for Value {
 }
 
 impl Value {
-    fn literal(source: &str) -> Option<Self> {
+    pub(crate) fn literal(source: &str) -> Option<Self> {
         match source.as_bytes().first()? {
             b'0'..=b'9' => match integer(source) {
                 Some((number, suffix)) if suffix.is_empty() || INTEGERS.contains(&suffix) => Some(Self::from(number)),
@@ -199,7 +199,7 @@ impl<'a> Types<'a> {
             }
             (N::Path, _) => self.known(file, expr).or_else(|| {
                 let (d, _) = self.callee(file, &expr.range())?;
-                let (file, item) = self.own_item(d, Kind::Const).filter(|(_, item)| has(*item, "const"))?;
+                let (file, item) = self.own_item(d, Kind::Const)?;
                 self.evaluate(initial(item)?, file, depth)
             }),
             // The pinned evaluation reads only the floats of an array, also when each element has the same value.

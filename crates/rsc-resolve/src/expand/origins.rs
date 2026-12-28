@@ -392,6 +392,19 @@ pub(super) struct Stream {
     pub pieces: Vec<Piece>,
 }
 
+/// The path of the file that an `include!` put at a byte of the file with a number. A token of a macro has none.
+pub(super) fn included<'a>(
+    streams: &'a BTreeMap<usize, Stream>,
+    paths: &'a BTreeMap<usize, String>,
+) -> impl Fn(usize, usize) -> Option<&'a str> {
+    |id, byte| {
+        let Stream { buffer, pieces } = streams.get(&id)?;
+        let piece = pieces.get(buffer.holding(byte, 0)?)?;
+        let path = paths.get(&(piece.file as usize)).filter(|_| piece.context == 0)?;
+        Some(path)
+    }
+}
+
 /// The tokens of a file after the expansion.
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens<'a>(&'a Stream);

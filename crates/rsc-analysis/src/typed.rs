@@ -3,6 +3,7 @@
 use std::{
     cell::{Cell, OnceCell, Ref, RefCell, RefMut},
     collections::{BTreeMap, BTreeSet},
+    iter,
     ops::Range,
 };
 
@@ -374,6 +375,15 @@ impl<'a> Types<'a> {
         self.defs.get(&(number, row(start))).copied().unwrap_or(NO)
     }
 
+    /// The definition that a name of [`Self::facts`] stands for.
+    fn target(&self, named: &Named) -> D {
+        match named {
+            Named::Local(file, start) => self.definition(*file, *start),
+            Named::Foreign(path) => self.store().path(path, false),
+            _ => NO,
+        }
+    }
+
     /// The written item of a definition, with the index of its file.
     fn item(&self, d: D) -> Option<(usize, SyntaxNode<'a>)> {
         let key = self.places.get(&d)?;
@@ -408,15 +418,10 @@ impl<'a> Types<'a> {
         let kind = |count: usize| {
             let names = names.get(..count)?;
             let foreign = global.then(|| Named::Foreign(names.join("::")));
-            let d = match foreign.or_else(|| self.facts.named(file, item, names, false))? {
-                Named::Local(file, start) if self.facts.module_at(file, start).is_some() => {
-                    return Some((NO, Kind::Mod));
-                }
-                Named::Local(file, start) => self.definition(file, start),
-                Named::Foreign(path) => s.path(&path, false),
-                _ => NO,
-            };
-            (d != NO).then(|| (d, s.kind(d)))
+            match foreign.or_else(|| self.facts.named(file, item, names, false))? {
+                Named::Local(file, start) if self.facts.module_at(file, start).is_some() => Some((NO, Kind::Mod)),
+                named => Some(self.target(&named)).filter(|d| *d != NO).map(|d| (d, s.kind(d))),
+            }
         };
         let (last, before) = (names.last()?, names.len() - 1);
         let owner = kind(before)?;
@@ -616,9 +621,11 @@ impl<'a> Typed<'a> {
         let mut blocks = Vec::new();
         for block in body.descendants().filter(|n| n.kind() == N::Block) {
             // A definition of a macro adds no name of a type or a value.
-            let held = block
-                .child_nodes()
-                .filter(|c| c.kind() == N::Item && macro_name(*c).is_none());
+            let is_item = |n: &SyntaxNode<'_>| n.kind() == N::Item && macro_name(*n).is_none();
+            let held = block.child_nodes().filter(is_item).flat_map(|item| {
+                let foreign = item.child_nodes().filter(move |n| is_item(n) && has(item, "extern"));
+                iter::once(item).chain(foreign)
+            });
             let mut held = held.peekable();
             let nested = |i: &Range<usize>| i.start < block.range().start && block.range().end <= i.end;
             if held.peek().is_some() && !inner.iter().any(nested) {
@@ -718,19 +725,22 @@ impl<'a> Typed<'a> {
             .filter(|n| !self.is_inner(&n.range()))
     }
 
-    /// The node of the engine at a range of the function, outside each item of the body.
+    /// The node of the engine at a range of the function, outside each item of the body. Copies of a macro argument with
+    /// different types have none.
     fn read(&self, range: &Range<usize>) -> Option<(u32, Id)> {
-        self.types.find(self.file, range).filter(|_| !self.is_inner(range))
+        let place = self.types.find(self.file, range).filter(|(file, _)| *file != NO);
+        place.filter(|_| !self.is_inner(range))
     }
 
     /// The type of an expression, of a type or of a name that a pattern binds.
     fn term(&self, node: SyntaxNode<'_>) -> Option<T> {
-        match self.read(&node.range()) {
+        let range = node.range();
+        match self.types.find(self.file, &range).filter(|_| !self.is_inner(&range)) {
             Some((NO, _)) => None,
             Some((file, id)) => Some(self.types.answers.ty[file as usize][id as usize]),
             None => self
-                .bound(node.range().start)
-                .filter(|_| node.kind() == N::Path && !self.is_inner(&node.range())),
+                .bound(range.start)
+                .filter(|_| node.kind() == N::Path && !self.is_inner(&range)),
         }
     }
 
@@ -1190,8 +1200,8 @@ impl<'a> Typed<'a> {
     /// Whether a path names a constant of the crate. A local, a static and a const parameter are none.
     #[must_use]
     pub fn constant(&self, path: SyntaxNode<'_>) -> bool {
-        let item = self.callee(path).and_then(|(d, _)| self.types.own_item(d, Kind::Const));
-        item.is_some_and(|(_, item)| has(item, "const"))
+        let named = self.callee(path);
+        named.is_some_and(|(d, _)| self.types.own_item(d, Kind::Const).is_some())
     }
 
     /// The constant or the static of the crate that a name at byte `at` of the file names.
@@ -1199,7 +1209,7 @@ impl<'a> Typed<'a> {
         match self.named(at, &[name], true).filter(|_| self.locals.at(at).is_none())? {
             Named::Local(file, start) => {
                 let d = self.types.definition(file, start);
-                Some(d).filter(|d| *d != NO && self.types.store().kind(*d) == Kind::Const)
+                Some(d).filter(|d| *d != NO && matches!(self.types.store().kind(*d), Kind::Const | Kind::Static))
             }
             _ => None,
         }
@@ -1227,7 +1237,7 @@ impl<'a> Typed<'a> {
     /// type at its top is unknown.
     #[must_use]
     pub fn place(&self, at: usize, name: &str, fields: &[&str]) -> Option<Ty> {
-        let node = self.read(&(at..at + name.len())).filter(|(_, id)| *id != NONE);
+        let node = self.read(&(at..at + name.len()));
         let node = node.map(|(file, id)| self.types.answers.ty[file as usize][id as usize]);
         let local = || {
             let start = if name == "self" {

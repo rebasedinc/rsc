@@ -424,7 +424,7 @@ fn with_checked(
     if !case.ext.is_empty() {
         let input = Input { crates: &[], ..input };
         let load = |path: &str| (path == "lib.rs").then_some(case.ext.as_bytes());
-        let ext = Expanded::read("ext", "lib.rs", input, &|_| None, load, || false).expect("a crate");
+        let ext = Expanded::read("ext", "lib.rs", input, &(), load, || false).expect("a crate");
         let ext = ext.facts();
         let ext = rsc_analysis::Source::new(&ext);
         let record = rsc_analysis::typed::record("ext", &ext, store.clone()).expect("a complete record");
@@ -433,7 +433,7 @@ fn with_checked(
             .expect("a complete record");
         store.know("crate ext", root);
     }
-    let expanded = Expanded::read("case", "lib.rs", input, &|path| store.macro_at(path), load, || false);
+    let expanded = Expanded::read("case", "lib.rs", input, &store, load, || false);
     let expanded = expanded.expect("a crate");
     let code = expanded.facts();
     let facts = expanded.written(&code);

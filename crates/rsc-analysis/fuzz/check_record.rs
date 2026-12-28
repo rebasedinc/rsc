@@ -88,8 +88,7 @@ pub(crate) fn with<T>(source: &str, store: &Store, f: impl FnOnce(&Crate<'_>, &S
         cfg: &|_, _| Some(false),
     };
     let load = |path: &str| (path == "lib.rs").then_some(source.as_bytes());
-    let expanded =
-        Expanded::read("case", "lib.rs", input, &|path| store.macro_at(path), load, || false).expect("a crate");
+    let expanded = Expanded::read("case", "lib.rs", input, store, load, || false).expect("a crate");
     let facts = expanded.facts();
     f(&facts, &Source::new(&facts))
 }

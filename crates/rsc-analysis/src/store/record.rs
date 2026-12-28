@@ -31,7 +31,7 @@ impl fmt::Display for BadRecord {
 impl std::error::Error for BadRecord {}
 
 /// The first word of a record: `rsc`, then the version of the format.
-const FORMAT: u32 = 0x7273_6303;
+const FORMAT: u32 = 0x7273_6304;
 /// The words of the header: the format, then the number of rows in each table.
 const HEADER: usize = 7;
 /// The words of a definition.
@@ -218,7 +218,7 @@ impl Store {
         for (_, root) in self.records.iter().filter(|r| self.known.values().any(|d| *d == r.1)) {
             copy.def(*root);
         }
-        let mut known: Vec<_> = self.known.iter().filter(|(_, d)| **d >= first).collect();
+        let mut known: Vec<_> = self.known.iter().filter(|(_, d)| (first..NO).contains(*d)).collect();
         known.sort_unstable();
         for (name, d) in known {
             let row = (copy.name(*name), copy.public(*d));
@@ -508,7 +508,8 @@ fn check(words: &[u32], names: usize, defs: &[Def], lists: &[u32], known: &[[u32
             && (def.before == up.map_or(0, arity) || def.before == 0 && !holds)
             && generics.is_some_and(|(all, rest)| {
                 let fits = |[name, flag, default]: &[u32; 3]| {
-                    is_name(*name) && *flag < 3 && (*default == NO || is_type(default))
+                    let known = *flag < 3 || flag & 3 == 1 && (flag >> 2) as usize <= PRIMS.len();
+                    is_name(*name) && known && (*default == NO || is_type(default))
                 };
                 rest.is_empty() && all.iter().all(fits)
             })

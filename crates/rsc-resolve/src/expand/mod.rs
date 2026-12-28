@@ -10,7 +10,7 @@ mod observations;
 mod origins;
 mod project;
 
-pub use foreign::{Foreign, Macros};
+pub use foreign::{Foreign, Outside};
 pub(crate) use project::{Address, Links};
 pub use project::{Binding, Failure, Host, Link, Project, Read, Role, Unit};
 
@@ -226,11 +226,15 @@ pub struct Expanded<'s> {
     root: String,
     input: Input<'s>,
     files: BTreeMap<String, File<'s>>,
+    /// The path of each file that an `include!` reads, by its number.
+    included: BTreeMap<usize, String>,
     streams: BTreeMap<usize, Stream>,
     calls: Vec<Call>,
     /// The calls of the running round. A complete view has none.
     round: Arena<Output>,
     gaps: Vec<Gap>,
+    /// The path of each import that names a macro of another crate and nothing else.
+    macros: BTreeSet<String>,
 }
 
 /// An expansion that keeps how each token came from its source. A check does not pay for these chains.
@@ -275,6 +279,7 @@ struct Round {
     files: BTreeMap<String, bool>,
     env: BTreeSet<String>,
     gaps: Vec<Gap>,
+    macros: BTreeSet<String>,
     recursion_limit: usize,
 }
 
@@ -285,7 +290,7 @@ impl Round {
 }
 
 impl<'s> Expanded<'s> {
-    /// Expand the active calls of the macros of the crate and of those that `macros` gives, and each `include!`. Use a
+    /// Expand the active calls of the macros of the crate and of those that `outside` gives, and each `include!`. Use a
     /// distinct unit for each package, target, role and configuration slot. Keep the configuration and source revisions
     /// fixed for the request.
     ///
@@ -295,14 +300,14 @@ impl<'s> Expanded<'s> {
         unit: &str,
         root: &str,
         input: Input<'s>,
-        macros: Macros<'_>,
+        outside: &dyn Outside,
         load: impl FnMut(&str) -> Option<&'s [u8]>,
         cancel: impl Fn() -> bool,
     ) -> Result<Self, Error> {
         let mut load = load;
         let mut view = Self::new(unit, root, input, false);
         view.env.insert("OUT_DIR".into(), Ok(Some(OUT_DIR)));
-        view.expand(|p| Ok(load(p)), None, macros, cancel)
+        view.expand(|p| Ok(load(p)), None, outside, cancel)
     }
 
     fn new(unit: &str, root: &str, input: Input<'s>, traced: bool) -> Self {
@@ -315,10 +320,12 @@ impl<'s> Expanded<'s> {
             root: root.to_owned(),
             input,
             files: BTreeMap::new(),
+            included: BTreeMap::new(),
             streams: BTreeMap::new(),
             calls: Vec::new(),
             round: Arena::default(),
             gaps: Vec::new(),
+            macros: BTreeSet::new(),
         }
     }
 
@@ -326,7 +333,7 @@ impl<'s> Expanded<'s> {
         mut self,
         mut load: impl FnMut(&str) -> Read<&'s [u8]>,
         host: Option<&dyn Host<'s>>,
-        macros: Macros<'_>,
+        outside: &dyn Outside,
         cancel: impl Fn() -> bool,
     ) -> Result<Self, Error> {
         // Each distinct option comes from this unit's bounded source or output.
@@ -360,9 +367,9 @@ impl<'s> Expanded<'s> {
             if cancel() {
                 return Err(Error::Cancelled);
             }
-            let mut included = BTreeSet::new();
+            let mut modules = BTreeSet::new();
             let mut duplicate = None;
-            let loaded = Loaded::read(&self.root, &input, !self.observed, |path| {
+            let tree = |path: &str| {
                 let id = self.files.len();
                 let file = self
                     .files
@@ -371,12 +378,12 @@ impl<'s> Expanded<'s> {
                 if let Some(error) = file.failure {
                     return Err(error);
                 }
-                if file.source.is_some() && !included.insert(file.id) {
+                if file.source.is_some() && !modules.insert(file.id) {
                     duplicate = Some(path.to_owned());
                     return Ok(None);
                 }
                 if let Some(stream) = self.streams.get(&file.id) {
-                    return Ok(stream.buffer.tree());
+                    return Ok(stream.buffer.tree().map(|tree| (file.id, tree)));
                 }
                 let Some(source) = file.source else { return Ok(None) };
                 if !file.counted {
@@ -393,8 +400,10 @@ impl<'s> Expanded<'s> {
                     budget.sources += tree.root().tokens().count();
                     file.counted = true;
                 }
-                Ok(Some(tree))
-            });
+                Ok(Some((file.id, tree)))
+            };
+            let included = origins::included(&self.streams, &self.included);
+            let loaded = Loaded::read(&self.root, &input, !self.observed, tree, included);
             if source_bytes > 64 << 20 {
                 return Err(Error::Limit);
             }
@@ -403,10 +412,10 @@ impl<'s> Expanded<'s> {
             }
             // The definitions of the crate change with each round.
             definitions.retain(|address: &Address, _| address.unit == foreign::UNIT);
-            let round = self.round(&loaded, &input, macros, &mut definitions, &mut budget)?;
+            let round = self.round(&loaded, &input, outside, &mut definitions, &mut budget)?;
             if round.complete() {
                 drop(loaded);
-                self.gaps = round.gaps;
+                (self.gaps, self.macros) = (round.gaps, round.macros);
                 self.invalidate_duplicates();
                 self.open(input.cfg);
                 if cancel() {
@@ -440,6 +449,7 @@ impl<'s> Expanded<'s> {
                     }
                     if rust {
                         budget.sources += rsc_syntax::lex(bytes, input.edition).count();
+                        self.included.insert(id, path.clone());
                     }
                     file.counted = true;
                 }
@@ -612,7 +622,7 @@ impl<'s> Expanded<'s> {
         &self,
         loaded: &Loaded<'_>,
         input: &Input<'_>,
-        macros: Macros<'_>,
+        outside: &dyn Outside,
         definitions: &mut Definitions,
         budget: &mut Budget,
     ) -> Result<Round, Error> {
@@ -664,7 +674,7 @@ impl<'s> Expanded<'s> {
             collector.model.settle(site.textual);
             let features = &collector.model.features;
             let output = self
-                .callee(loaded, &collector.model, &mut site, macros, definitions, budget)
+                .callee(loaded, &collector.model, &mut site, outside, definitions, budget)
                 .and_then(|callee| self.invoke((id, &site), &callee, input, features, budget, &mut round));
             match output {
                 Ok(output) => {
@@ -694,6 +704,7 @@ impl<'s> Expanded<'s> {
             return Ok(round);
         }
         let model = collector.finish();
+        round.macros = model.outside_names().filter(|path| outside.only_macro(path)).collect();
         // A later expansion can discard a captured item. Only the final configured tree owns its gate.
         for (file, (path, tree)) in loaded.files.iter().enumerate() {
             let mut conditions = None;
@@ -761,7 +772,7 @@ impl<'s> Expanded<'s> {
         loaded: &Loaded<'_>,
         model: &'a collect::Model<'t>,
         site: &mut Site<'t>,
-        macros: Macros<'_>,
+        outside: &dyn Outside,
         definitions: &'a mut Definitions,
         budget: &mut Budget,
     ) -> Result<Callee<'a>, Error> {
@@ -773,7 +784,7 @@ impl<'s> Expanded<'s> {
             if let Err(Error::Unresolved(_)) = resolved {
                 let (scope, _) = self.lookup(model, id, site.path.clone(), site.scope)?;
                 let paths = model.outside(scope, &site.parts, site.global);
-                foreign = paths.iter().find_map(|path| macros(path));
+                foreign = paths.iter().find_map(|path| outside.macro_at(path));
                 resolved = foreign.as_ref().map(Foreign::address).map_or(resolved, Ok);
             }
             let operation = match &resolved {
@@ -996,18 +1007,22 @@ impl<'s> Expanded<'s> {
 
     // The files after the expansion, or as the source writes them.
     fn loaded(&self, written: bool) -> Loaded<'_> {
-        Loaded::read(&self.root, &self.input, written || !self.observed, |path| {
+        let tree = |path: &str| {
             let Some(file) = self.files.get(path) else {
                 return Ok(None);
             };
             if let Some(error) = file.failure {
                 return Err(error);
             }
-            Ok(match self.streams.get(&file.id).filter(|_| !written) {
+            let tree = match self.streams.get(&file.id).filter(|_| !written) {
                 Some(stream) => stream.buffer.tree(),
                 None => file.tree.clone(),
-            })
-        })
+            };
+            Ok(tree.map(|tree| (file.id, tree)))
+        };
+        let included = origins::included(&self.streams, &self.included);
+        let included = |id, byte| included(id, byte).filter(|_| !written);
+        Loaded::read(&self.root, &self.input, written || !self.observed, tree, included)
     }
 
     /// Resolve the final token streams with the existing module owner. [`Expanded::written`] gives the effective
@@ -1073,7 +1088,7 @@ impl<'s> Traced<'s> {
     ) -> Result<Self, Error> {
         let mut load = load;
         let view = Expanded::new(unit, root, input, true);
-        view.expand(|p| Ok(load(p)), None, &|_| None, cancel).map(Self)
+        view.expand(|p| Ok(load(p)), None, &(), cancel).map(Self)
     }
 
     /// Recompute a candidate from exactly this view. No new host read can enter the comparison.
@@ -1095,7 +1110,7 @@ impl<'s> Traced<'s> {
                 self.file_read(p).unwrap_or(Err(Failure::Unsupported))
             }
         };
-        next.expand(load, None, &|_| None, cancel).map(Traced)
+        next.expand(load, None, &(), cancel).map(Traced)
     }
 }
 

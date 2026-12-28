@@ -209,11 +209,14 @@ struct Loaded<'s> {
 }
 
 impl<'s> Loaded<'s> {
-    fn read(
+    /// `load` gives the tree of a file with its number. `included` gives the path of the file that an `include!` put at a
+    /// byte of the tree with a number.
+    fn read<'p>(
         root: &str,
         input: &Input<'_>,
         structural: bool,
-        mut load: impl FnMut(&str) -> expand::Read<SyntaxTree<'s>>,
+        mut load: impl FnMut(&str) -> expand::Read<(usize, SyntaxTree<'s>)>,
+        included: impl Fn(usize, usize) -> Option<&'p str>,
     ) -> Self {
         let mut files: Vec<(String, SyntaxTree<'s>)> = Vec::new();
         let mut links = BTreeMap::new();
@@ -223,42 +226,42 @@ impl<'s> Loaded<'s> {
         let mut queue = Vec::new();
         let mut declared = vec![None];
         let mut missing = BTreeMap::new();
-        if let Ok(Some(tree)) = load(root) {
+        if let Ok(Some((id, tree))) = load(root) {
             files.push((root.to_owned(), tree));
             let dir = directory(root).to_owned();
-            queue.push((0, [dir.clone(), dir]));
+            queue.push((0, id, [dir.clone(), dir, String::new()]));
         } else {
             missing.insert((0, 0), vec![root.to_owned()]);
             partial = Some("module file");
         }
         // Each queued tree is new, so the queue holds at most `FILES` entries.
-        while let Some((file, [own, base])) = queue.pop() {
+        while let Some((file, id, places)) = queue.pop() {
             let (name, tree) = &files[file];
             if tree.diagnostics().iter().any(|d| d.rejects_parse()) {
                 partial = Some("syntax");
             }
-            let mut found = Vec::new();
-            collect::declarations(
+            let mut declared_here = collect::Declared {
                 tree,
-                tree.root(),
-                input.cfg,
-                [&own, &base],
+                cfg: input.cfg,
                 structural,
-                &mut found,
-                &mut partial,
-            );
-            let name = name.clone();
+                included: &|byte| included(id, byte),
+                found: Vec::new(),
+                partial,
+            };
+            declared_here.read(tree.root(), places.each_ref().map(String::as_str));
+            partial = declared_here.partial;
+            let (name, found) = (name.clone(), declared_here.found);
             for (start, next) in found {
                 if files.len() >= FILES {
                     partial = Some("module file");
                     break;
                 }
-                let (path, tree, dirs) = match next {
+                let (path, (id, tree), places) = match next {
                     collect::Next::Empty => {
                         removed.insert((file, start));
                         continue;
                     }
-                    collect::Next::Branch(tree, dirs) => (name.clone(), tree, dirs),
+                    collect::Next::Branch(tree, places) => (name.clone(), (id, tree), places),
                     collect::Next::Module(candidates, attribute) => {
                         // A denied candidate cannot establish that another path is the module.
                         let selected = candidates.iter().find_map(|p| Some((load(p).transpose()?, p.clone())));
@@ -278,16 +281,16 @@ impl<'s> Loaded<'s> {
                             }
                             _ => dir.clone(),
                         };
-                        if collect::removed(&tree, input.cfg) {
+                        if collect::removed(&tree.1, input.cfg) {
                             removed.insert((file, start));
                             continue;
                         }
-                        (path, tree, [dir, children])
+                        (path, tree, [dir, children, String::new()])
                     }
                 };
                 links.insert((file, start), files.len());
                 declared.push(Some((file, start)));
-                queue.push((files.len(), dirs));
+                queue.push((files.len(), id, places));
                 files.push((path, tree));
             }
         }
@@ -332,9 +335,8 @@ impl<'s> Crate<'s> {
     /// A path is relative to the base of the loader and uses `/` between components.
     /// Each tree holds the arguments of the standard macros ([`SyntaxTree::open`]).
     pub fn read(root: &str, input: &Input<'_>, load: &mut dyn FnMut(&str) -> Option<&'s [u8]>) -> Self {
-        let loaded = Loaded::read(root, input, true, |path| {
-            Ok(load(path).map(|bytes| parse(bytes, input.edition)))
-        });
+        let mut tree = |path: &str| Ok(load(path).map(|bytes| (0, parse(bytes, input.edition))));
+        let loaded = Loaded::read(root, input, true, &mut tree, |_, _| None);
         Self::from_loaded(loaded, input, None, |_| &[])
     }
 
@@ -503,7 +505,21 @@ impl<'s> Crate<'s> {
                 continue;
             }
             let value = value && i + 1 == path.len();
-            let bound = match *part {
+            // A `::` in front of a path starts it at a crate, or in Rust 2015 at the root of this one.
+            let (part, global) = part
+                .strip_prefix("::")
+                .map_or((*part, false), |name| (name.trim_start(), true));
+            let bound = match part {
+                name if global => {
+                    let old = self
+                        .files
+                        .first()
+                        .is_some_and(|(_, tree)| tree.edition() == Edition::E2015);
+                    self.names
+                        .first()
+                        .filter(|_| old)
+                        .and_then(|names| names.get(name, value))
+                }
                 "crate" if i == 0 => {
                     scope = 0;
                     continue;
@@ -555,7 +571,7 @@ impl<'s> Crate<'s> {
                 }
                 Some(_) => return None,
                 None if i == 0
-                    && let Some(name) = self.crates.get(*part) =>
+                    && let Some(name) = self.crates.get(part) =>
                 {
                     match &**name {
                         "self" => scope = 0,
@@ -563,7 +579,7 @@ impl<'s> Crate<'s> {
                     }
                 }
                 // A macro of another crate wrote the path.
-                None if i == 0 && part.starts_with('$') => foreign = Some((*part).to_owned()),
+                None if i == 0 && part.starts_with('$') => foreign = Some(part.to_owned()),
                 None if path.len() == 1 => return Some(open.map_or(Named::Free, Named::Glob)),
                 None => return None,
             }
@@ -722,10 +738,10 @@ impl<'s> Crate<'s> {
         self.modules.iter().map(|(module, (name, _))| (*module, &**name))
     }
 
-    /// The module that the `mod` item at `start` of file `file` declares.
+    /// The module that the `mod` item at `start` of file `file` declares, or the root for a name of the crate itself.
     pub fn module_at(&self, file: usize, start: usize) -> Option<usize> {
         let scope = self.opened.get(&(file, start))?;
-        self.modules.contains_key(scope).then_some(*scope)
+        (*scope == 0 || self.modules.contains_key(scope)).then_some(*scope)
     }
 
     /// The facts of an item, member, field or variant node in the file with this index. Inactive code has none.
@@ -831,9 +847,8 @@ fn directory(path: &str) -> &str {
 
 /// Join a directory and a relative path.
 fn join(dir: &str, path: &str) -> String {
-    if dir.is_empty() {
-        path.to_owned()
-    } else {
-        format!("{dir}/{path}")
+    match (dir, path) {
+        ("", one) | (one, "") => one.to_owned(),
+        _ => format!("{dir}/{path}"),
     }
 }

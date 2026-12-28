@@ -76,9 +76,15 @@ impl<'a> Typed<'a> {
             let Some(path) = path.filter(|p| text(*p) != "Self" && child(*p, N::Generics).is_none()) else {
                 return text(ty) != "_";
             };
-            let (s, t) = (self.types.store(), self.term(path));
-            t.filter(|t| matches!(s.t.kind(*t), K::Adt | K::Alias))
-                .is_none_or(|t| free(&s, s.t.def(t)))
+            let s = self.types.store();
+            let named = spelled(path).and_then(|(names, _)| self.named(path.range().start, &names, false));
+            // An alias has its own parameters, and its type has the ones of the definition behind it.
+            let alias = named.map(|named| self.types.target(&named));
+            let alias = alias.filter(|d| *d != NO && s.kind(*d) == Kind::Type);
+            let held = || self.term(path).filter(|t| matches!(s.t.kind(*t), K::Adt | K::Alias));
+            // The path of a type can leave out a lifetime.
+            let d = alias.or_else(|| held().map(|t| s.t.def(t)));
+            d.is_none_or(|d| s.arity(d) == s.def(d).before as usize)
         };
         node.descendants().filter(|n| n.kind() == N::Type).all(closed)
     }
@@ -105,7 +111,7 @@ impl<'a> Typed<'a> {
             (Kind::Fn, Some(Kind::Trait)) => stated(true),
             (Kind::Fn | Kind::Struct | Kind::Union, _) => free(&s, d) || stated(true),
             (Kind::Variant, _) => up.is_some_and(|up| free(&s, up)) || stated(true) || stated(false),
-            (Kind::Const, up) => up != Some(Kind::Trait),
+            (Kind::Const | Kind::Static, up) => up != Some(Kind::Trait),
             _ => false,
         }
     }
@@ -125,8 +131,14 @@ impl<'a> Typed<'a> {
         let mut w = self.world();
         let (sig, params, holder) = (w.cx.declared(d), w.cx.own_args(d), w.cx.holder(d));
         let s = &w.cx.s;
-        let typed =
-            |d: D| s.lifetimes(d) == 0 && s.list(s.def(d).generics).as_chunks::<3>().0.iter().all(|p| p[1] != 1);
+        let typed = |d: D| {
+            s.lifetimes(d) == 0
+                && s.list(s.def(d).generics)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .all(|p| p[1] & 3 != 1)
+        };
         let given = |p: &T| s.t.args(sig)[1..].iter().any(|t| contains(&s.t, *t, *p));
         sig != NO && typed(d) && (holder == NO || typed(holder)) && params.iter().all(given)
     }

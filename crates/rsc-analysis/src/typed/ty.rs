@@ -364,7 +364,7 @@ pub(crate) fn text(w: &mut World<'_>, t: T, by: Print<'_>) -> Option<String> {
                 }
             }
             let args = given(w, t);
-            let args = texts(w, &args, by)?;
+            let args = arguments(w, d, &args, by)?;
             name + &listed(w, d, args)?
         }
         K::FnPtr if matches!(by, Print::Editor) => {
@@ -383,6 +383,16 @@ pub(crate) fn text(w: &mut World<'_>, t: T, by: Print<'_>) -> Option<String> {
 
 fn texts(w: &mut World<'_>, all: &[T], by: Print<'_>) -> Option<Vec<String>> {
     all.iter().map(|t| text(w, *t, by)).collect()
+}
+
+/// The arguments for the own parameters of a type or a trait. The type of its parameter decides the text of a constant.
+fn arguments(w: &mut World<'_>, d: D, all: &[T], by: Print<'_>) -> Option<Vec<String>> {
+    let parameters = w.cx.s.list(w.cx.s.def(d).generics).as_chunks::<3>().0.to_vec();
+    let one = |(t, [_, flag, _]): (&T, [u32; 3])| match w.cx.s.t.number_of(*t) {
+        Some(n) => w.printed(n, constant_type(flag)?),
+        None => text(w, *t, by),
+    };
+    all.iter().zip(parameters).map(one).collect()
 }
 
 /// The inputs and the output of a function.
@@ -429,7 +439,7 @@ fn bounds(w: &mut World<'_>, (clauses, dynamic): (&[T], bool), by: Print<'_>) ->
             out.push((false, name + &called(&texts(w, &inputs, by)?, &text(w, output, by)?)));
             continue;
         }
-        let mut parts = texts(w, &args[1..], by)?;
+        let mut parts = arguments(w, of, &args[1..], by)?;
         for &(d, value) in &values {
             if w.cx.s.def(d).parent == of {
                 let value = text(w, value, by)?;

@@ -752,9 +752,29 @@ fn coverage() {
     assert_eq!(view.facts().partial(), Some("cfg"));
 }
 
+/// Contract: the `path` attribute of an inline module starts at the directory of its file, also in a file that is no
+/// `mod.rs`. Defect: each item below such a module is missing, as in the generated code of `opentelemetry-proto`.
+#[test]
+fn inline_modules_with_a_path() {
+    let load = |path: &str| {
+        let text = match path {
+            "src/lib.rs" => "mod plain;",
+            "src/plain.rs" => {
+                r#"#[path = "made"] mod a { #[path = ""] mod b { #[path = "one.rs"] mod c; mod d; } } mod e { mod f; }"#
+            }
+            "src/made/one.rs" | "src/made/d.rs" | "src/plain/e/f.rs" => "fn right() {}",
+            _ => return None,
+        };
+        Some(text.as_bytes())
+    };
+    let facts = Crate::read("src/lib.rs", &input(Edition::E2024), &mut { load });
+    let files: Vec<_> = facts.files().skip(2).map(|(path, _)| path).collect();
+    assert_eq!(files, ["src/made/one.rs", "src/made/d.rs", "src/plain/e/f.rs"]);
+}
+
 /// Contract: `include!` adds the source of a file, and each token keeps its place there. The path starts at the file of
-/// the outermost call, or at `$OUT_DIR` for a file of the build script. Defect: the crate lacks the items of a generated
-/// file, or it has those of another one.
+/// the outermost call, or at `$OUT_DIR` for a file of the build script. A module of that file has its own file beside it.
+/// Defect: the crate lacks the items of a generated file, or it has those of another one.
 #[test]
 fn included_files() {
     let load = |path: &str| {
@@ -770,21 +790,25 @@ fn included_files() {
             }
             "src/sub/mod.rs" => "macro_rules! add { ($file:literal) => { include!($file); } }",
             "src/near.rs" => " fn near() {}",
-            "src/sub/near.rs" | "src/module.rs" => "fn other() {}",
+            "src/sub/near.rs" | "src/module.rs" | "src/group/inner.rs" => "fn other() {}",
             "$OUT_DIR/made.rs" => " fn made() {}",
             "src/value.rs" => " 1",
-            // The file of this module is `src/deep/module.rs`.
-            "src/deep/all.rs" => "mod module;",
+            "src/deep/all.rs" => "mod module; mod group { mod inner; }",
+            "src/deep/module.rs" | "src/deep/group/inner.rs" => "fn below() {}",
             _ => return None,
         };
         Some(text.as_bytes())
     };
-    let view = Expanded::read("test", "src/lib.rs", input(Edition::E2024), &|_| None, load, || false);
+    let view = Expanded::read("test", "src/lib.rs", input(Edition::E2024), &(), load, || false);
     let view = view.expect("bounded crate");
-    let gap = view.gaps().first().map(|g| (g.name.as_str(), &g.reason));
-    assert_eq!(gap, Some(("include", &Error::Unsupported("module file".into()))));
+    assert_eq!(view.gaps(), &[]);
     let facts = view.facts();
-    assert_eq!(facts.partial(), Some("include"));
+    assert_eq!(facts.partial(), None);
+    let modules: Vec<_> = facts.files().skip(1).map(|(path, _)| path).collect();
+    assert_eq!(
+        modules,
+        ["src/sub/mod.rs", "src/deep/module.rs", "src/deep/group/inner.rs"]
+    );
     let root = facts.files().next().expect("root").1;
     let tokens = view.tokens("src/lib.rs").expect("the tokens of the root");
     for (text, path) in [
@@ -1306,6 +1330,18 @@ fn outside_items_behind_globs() {
     assert_eq!(facts.globs(0, outer).count(), 0);
 }
 
+/// Contract: when two glob imports give one item, each place that one of them reaches has the name. Catches a public
+/// trait of the pinned `arrow-array` that had no name outside its module, because a private import came first.
+/// Oracle: the pinned compiler accepts `Item` in `f`.
+#[test]
+fn glob_imports_of_one_item() {
+    let src = "mod a { use crate::b::*; pub use c::*; mod c { pub use crate::b::Item; } } use a::*; \
+               mod b { pub struct Item; } fn f() {}";
+    let facts = Crate::read("lib.rs", &input(Edition::E2024), &mut |_| Some(src.as_bytes()));
+    let [item, f] = ["pub struct Item", "fn f"].map(|text| src.find(text).expect("item"));
+    assert_eq!(facts.named(0, f, &["Item"], false), Some(Named::Local(0, item)));
+}
+
 /// Contract: a local name of an outside item gives its path from the name of its crate.
 /// Catches a crate that `extern crate` renames, a renamed module behind `self` or `crate`, an item with the name of its
 /// crate and a name of the prelude. Each of them hid an item of a pinned package.
@@ -1345,6 +1381,18 @@ fn renamed_outside_items() {
     let local = source.find("pub struct Local").expect("local type");
     assert_eq!(named(&["own", "item", "Local"]), Some(Named::Local(0, local)));
     assert_eq!(facts.globs(0, probe).collect::<Vec<_>>(), ["alloc::string"]);
+}
+
+/// Contract: `self` starts at the module of an import in each edition. Catches a module of Rust 2015 that renames a crate,
+/// as in the pinned `brotli`: each item behind that name was unknown.
+/// Oracle: the Rust reference (Use declarations; Paths).
+#[test]
+fn renamed_crate_in_a_module_of_rust_2015() {
+    let src = "mod m { extern crate dependency as heap; use self::heap::Item; fn f() {} }";
+    let facts = Crate::read("lib.rs", &input(Edition::E2015), &mut |_| Some(src.as_bytes()));
+    let f = src.find("fn f").expect("function");
+    let item = Some(Named::Foreign("dependency::Item".to_owned()));
+    assert_eq!(facts.named(0, f, &["Item"], false), item);
 }
 
 /// Contract: an inner `#![macro_use]` has the effect of the attribute on the `mod` item.

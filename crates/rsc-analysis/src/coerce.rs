@@ -91,6 +91,12 @@ impl Cx {
             })
     }
 
+    /// Whether a goal says that a variable stands for a type with a size.
+    fn is_sized(&self, var: T) -> bool {
+        let sized = |c: T| self.s.t.def(c) == self.k.sized && self.at(self.s.t.arg(c, 0)) == var;
+        self.goals.iter().any(|g| sized(g.clause))
+    }
+
     fn unsize_inner(&mut self, x: T, y: T) -> bool {
         let (x, y) = (self.at(x), self.at(y));
         let t = &self.s.t;
@@ -102,6 +108,14 @@ impl Cx {
                     let c = self.s.t.this_is(c, x);
                     has.iter().any(|h| self.equate(*h, c))
                 })
+            }
+            // Only a type with a size becomes a trait object.
+            (K::Var, K::Dyn) if self.is_sized(x) => {
+                for c in self.s.t.args(y).to_vec() {
+                    let c = self.s.t.this_is(c, x);
+                    self.goal(c);
+                }
+                true
             }
             (K::Var | K::Error | K::Slice, _) => false,
             (_, K::Dyn) if t.number(x) != Some(STR) => {

@@ -55,7 +55,7 @@ cfg_if::cfg_if! { if #[cfg(all())] { fn chosen() { 1; } } }
             "block.rs" => Some(&b"{ impl Copy for Unit {} }"[..]),
             _ => None,
         };
-        let expanded = Expanded::read("case", "lib.rs", input, &|_| None, load, || false).expect("a crate");
+        let expanded = Expanded::read("case", "lib.rs", input, &(), load, || false).expect("a crate");
         let code = expanded.facts();
         let facts = expanded.written(&code);
         Source::new(&code)

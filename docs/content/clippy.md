@@ -356,7 +356,7 @@ Code below an attribute macro, such as `#[tokio::main]`, has the types that it h
 | A name of the prelude, such as `Vec`, below a glob import of such a crate | The import can hide the name. |
 | A name of an item whose `cfg` the host cannot decide | The name can also come from the prelude or from another crate. |
 | The output of a procedural macro, or of a macro of a crate without a record | The expansion does not have its rules. |
-| A constant between angle brackets, such as the `3` in `s.as_chunks::<3>()` | The analysis reads its value, but not its type. |
+| An array whose length only the compiler computes, such as `size_of` of a struct | The analysis evaluates numbers, and it knows the size of a primitive type only. |
 
 [`Store::standard()`](../../crates/rsc-analysis/src/standard.rs) holds the definitions of the standard library for `x86_64-unknown-linux-gnu`. Each host gives the same findings.
 [`cargo xtask std-types`](../../xtask/src/compare.rs) writes this record from the pinned compiler. `typed::record` makes the record of another crate from its source.

@@ -1,7 +1,7 @@
 //! Eager built-ins consume classified arguments after their nested calls resolve.
 //! Only the request host can supply files and environment variables.
 use super::{Budget, Caller, Contribution, Error, Expanded, Form, OUT_DIR, Piece, Round, matcher, origins};
-use crate::{collect, directory, join};
+use crate::{directory, join};
 use rsc_syntax::stream::Spacing;
 use rsc_syntax::{Kind, Literal, parse, parse_expression};
 use std::rc::Rc;
@@ -129,12 +129,6 @@ impl Expanded<'_> {
                     };
                     if let Some(d) = tree.diagnostics().iter().find(|d| d.rejects_parse()) {
                         return Err(Error::Syntax(d.reason));
-                    }
-                    // The loader looks for the file of a module beside the file of the call, and rustc beside this file.
-                    let (mut modules, cfg) = (Vec::new(), self.input.cfg);
-                    collect::declarations(&tree, tree.root(), cfg, [""; 2], false, &mut modules, &mut None);
-                    if !modules.is_empty() {
-                        return Err(Error::Unsupported("module file".into()));
                     }
                     output = origins::physical(self.slot(), file, tree.root())?;
                     for (slot, p) in output.iter_mut().enumerate() {

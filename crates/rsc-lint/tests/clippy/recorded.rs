@@ -28,7 +28,7 @@ fn findings(probe: &Probe) -> Result<Findings, String> {
         cfg: &|key: &str, value: Option<&str>| Some(key == "target_pointer_width" && value == Some("64")),
     };
     let load = |path: &str| (path == "lib.rs").then_some(probe.source.as_bytes());
-    let expanded = Expanded::read("probe", "lib.rs", input, &|_| None, load, || false).map_err(|e| format!("{e:?}"))?;
+    let expanded = Expanded::read("probe", "lib.rs", input, &(), load, || false).map_err(|e| format!("{e:?}"))?;
     let code = expanded.facts();
     let facts = expanded.written(&code);
     let settings = probe.path.with_file_name("clippy.toml");

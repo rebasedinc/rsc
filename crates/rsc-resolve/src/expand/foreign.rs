@@ -1,12 +1,29 @@
-//! The macros of other crates, as the records of these crates hold them.
+//! What the records of other crates hold.
 
 use super::{Address, Error, RuleSource, Span, origins};
 use crate::collect::{Features, Macro, Transparency};
 use rsc_syntax::{Edition, Kind};
 use std::{borrow::Cow, rc::Rc};
 
-/// Finds a macro of another crate by its path from the name of that crate, such as `log::info`.
-pub type Macros<'a> = &'a dyn Fn(&str) -> Option<Foreign<'a>>;
+/// The records of other crates. A path starts with the name of its crate, such as `log::info`.
+pub trait Outside {
+    /// The `macro_rules!` at a path.
+    fn macro_at(&self, path: &str) -> Option<Foreign<'_>>;
+
+    /// Whether a path names a macro and nothing else. Its name can stand beside an item of that name.
+    fn only_macro(&self, path: &str) -> bool;
+}
+
+/// No records.
+impl Outside for () {
+    fn macro_at(&self, _: &str) -> Option<Foreign<'_>> {
+        None
+    }
+
+    fn only_macro(&self, _: &str) -> bool {
+        false
+    }
+}
 
 /// A `macro_rules!` of another crate.
 #[derive(Clone, Debug)]

@@ -25,7 +25,8 @@ mod records;
 
 use std::{
     collections::BTreeMap,
-    env, fs,
+    env::{self, consts::DLL_EXTENSION},
+    fs,
     io::Write as _,
     path::{Path, PathBuf},
 };
@@ -48,8 +49,11 @@ use rustc_hir::{
     intravisit::{self, Visitor},
 };
 use rustc_interface::interface::Compiler;
-use rustc_middle::ty::{self, TyCtxt};
-use rustc_span::{BytePos, FileName, Span, Symbol, edition};
+use rustc_middle::{
+    hir::nested_filter::OnlyBodies,
+    ty::{self, TyCtxt},
+};
+use rustc_span::{BytePos, ExpnKind, FileName, MacroKind, Span, Symbol, edition};
 use rustc_structures::CrateType;
 
 const RUN: &str = "TYPE_ORACLE";
@@ -167,11 +171,14 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
     }
     let mut store = Store::read(&library).map_err(|e| e.to_string())?;
     for (name, entry) in tcx.sess.opts.externs.iter() {
-        let path = entry.files().and_then(|mut files| files.next());
-        let path = path.map(|p| p.canonicalized().with_extension("types"));
+        let Some(path) = entry.files().and_then(|mut files| files.next()) else {
+            continue;
+        };
+        let record = path.canonicalized().with_extension("types");
+        let root = store.load(&record.to_string_lossy(), &mut |p| fs::read(p).ok());
+        let macros = path.canonicalized().extension().is_some_and(|e| e == DLL_EXTENSION);
         // A crate of procedural macros has no record.
-        let root = path.map(|p| store.load(&p.to_string_lossy(), &mut |p| fs::read(p).ok()));
-        if let Some(Ok(root)) = root {
+        if let Some(root) = root.ok().or(macros.then_some(NO)) {
             store.know(&format!("crate {name}"), root);
         }
     }
@@ -184,7 +191,7 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
         };
         Some(&*fs::read(path).ok()?.leak())
     };
-    let expanded = Expanded::read("crate", file, input, &|path| store.macro_at(path), &mut load, || false);
+    let expanded = Expanded::read("crate", file, input, &store, &mut load, || false);
     let code = expanded.as_ref().ok().map(Expanded::facts);
     let facts = match (&expanded, &code) {
         (Ok(expanded), Some(code)) => expanded.written(code),
@@ -206,20 +213,32 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
     }
     let types = Types::new(&facts, &source, store);
 
-    let mut rows = Rows::new();
-    // A derive gives its code the places of the fields.
-    let written =
-        |d: DefId| !tcx.is_typeck_child(d) && !tcx.opt_parent(d).is_some_and(|up| tcx.is_automatically_derived(up));
+    let (mut rows, mut patterns) = (Rows::new(), Vec::new());
+    // The code of a derive or an attribute macro has the places of the names and the types that it reads.
+    let written = |d: DefId| {
+        let kind = tcx.def_span(d).ctxt().outer_expn_data().kind;
+        !tcx.is_typeck_child(d) && !matches!(kind, ExpnKind::Macro(MacroKind::Derive | MacroKind::Attr, _))
+    };
     for owner in tcx.hir_body_owners().filter(|d| written(d.to_def_id())) {
         let mut body = Body {
             tcx,
             owner: owner.to_def_id(),
             types: tcx.typeck(owner),
             rows: &mut rows,
+            patterns: &mut patterns,
             around: None,
         };
         body.visit_body(tcx.hir_body_owned_by(owner));
     }
+    for (path, at, copy) in patterns {
+        if let Some(row) = rows.get_mut(&path).and_then(|rows| rows.get_mut(&at))
+            && !row.types.contains(&copy)
+        {
+            row.types.push(copy);
+        }
+    }
+    let mut named = Named { tcx, rows: &mut rows };
+    tcx.hir_visit_all_item_likes_in_crate(&mut named);
     let mut report = Report::default();
     for (path, rows) in &rows {
         let (dir, path) = match path.strip_prefix(&made) {
@@ -350,12 +369,37 @@ fn verdict((own, a): (&Store, T), (rustc, b): (&Store, T)) -> usize {
     pairs.map(|(a, b)| verdict((own, a), (rustc, b))).max().unwrap_or(EXACT)
 }
 
+/// Drops each expression at the place of a type. A macro can write one there, for example the constructor of a struct.
+struct Named<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    rows: &'a mut Rows<'tcx>,
+}
+
+impl<'tcx> Visitor<'tcx> for Named<'_, 'tcx> {
+    type NestedFilter = OnlyBodies;
+
+    fn maybe_tcx(&mut self) -> TyCtxt<'tcx> {
+        self.tcx
+    }
+
+    fn visit_ty(&mut self, ty: &'tcx hir::Ty<'tcx, hir::AmbigArg>) {
+        if let Some((path, (lo, hi))) = place(self.tcx, ty.span)
+            && let Some(rows) = self.rows.get_mut(&path)
+        {
+            rows.remove(&(lo, hi, false));
+        }
+        intravisit::walk_ty(self, ty);
+    }
+}
+
 /// Collects the types and the methods of one body.
 struct Body<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     owner: DefId,
     types: &'tcx ty::TypeckResults<'tcx>,
     rows: &'a mut Rows<'tcx>,
+    /// The place and the type of each literal pattern. A macro can write an expression there too.
+    patterns: &'a mut Vec<(PathBuf, (usize, usize, bool), (DefId, [ty::Ty<'tcx>; 2]))>,
     /// The place of the expression around the current one.
     around: Option<(PathBuf, (usize, usize))>,
 }
@@ -402,6 +446,15 @@ impl<'tcx> Visitor<'tcx> for Body<'_, 'tcx> {
         intravisit::walk_pat(self, p);
     }
 
+    fn visit_pat_expr(&mut self, e: &'tcx hir::PatExpr<'tcx>) {
+        if let Some((path, (lo, hi))) = place(self.tcx, e.span)
+            && let Some(ty) = self.types.node_type_opt(e.hir_id)
+        {
+            self.patterns.push((path, (lo, hi, false), (self.owner, [ty; 2])));
+        }
+        intravisit::walk_pat_expr(self, e);
+    }
+
     fn visit_expr(&mut self, e: &'tcx hir::Expr<'tcx>) {
         // `(a, b) = c` gives an assignment of a new name to `a` at the place of `a`.
         if let hir::ExprKind::Assign(to, ..) = e.kind
@@ -422,6 +475,8 @@ impl<'tcx> Visitor<'tcx> for Body<'_, 'tcx> {
                 tail.is_some_and(|tail| !e.span.contains(tail))
             }
             hir::ExprKind::Call(..) => !text().ends_with(')'),
+            // The `val` of a `?` has the place of the `?`, and `(a?)` gives the parentheses to the `match` around it.
+            hir::ExprKind::Path(hir::QPath::Resolved(_, path)) => path.segments[0].ident.span.is_dummy(),
             _ => false,
         };
         // `$name::new` can start at the `$` in the rules of the macro.

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rsc_syntax::{Edition, Element, Kind, NodeKind as N, ParseError, SyntaxNode, SyntaxTree, list_member};
 
 use crate::{
-    Input, Rewritten, Visibility,
+    Input, Rewritten, Visibility, directory,
     expand::{Form, Site},
     join,
 };
@@ -320,6 +320,8 @@ pub(crate) struct Model<'t> {
     /// Names introduced by opaque templates cannot replace names in the enclosing scope.
     pub(crate) marked: BTreeMap<(usize, usize, Ns, &'t str), usize>,
     pub(crate) links: Option<&'t crate::expand::Links>,
+    /// The path of each import that names a macro of another crate and nothing else.
+    pub(crate) macros: Option<&'t BTreeSet<String>>,
     pub(crate) unavailable: BTreeMap<usize, crate::expand::Error>,
     pub(crate) sites: Vec<Site<'t>>,
     pub(crate) attributes: Vec<(usize, SyntaxNode<'t>, &'t str)>,
@@ -597,12 +599,28 @@ pub type Condition = (std::ops::Range<usize>, Option<bool>);
 
 /// The inactive parts of each node of `tree`.
 pub fn conditions(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> Vec<Condition> {
+    // The outermost call, field or index with the start of the current one.
+    let mut whole = 0..0;
     let nodes = tree.root().descendants();
     nodes
-        .flat_map(|n| match n.kind() {
-            N::Attribute => conditional(n, cfg).into_iter().collect(),
-            _ if attributed(n) => inactive(n, cfg),
-            _ => Vec::new(),
+        .flat_map(|n| {
+            if n.kind() == N::Postfix && n.range().start != whole.start {
+                whole = n.range();
+            }
+            match n.kind() {
+                N::Attribute => conditional(n, cfg).into_iter().collect(),
+                _ if attributed(n) => {
+                    let mut parts = inactive(n, cfg);
+                    // An attribute in front of a call, a field or an index decides the whole expression.
+                    if let Some((part, _)) = parts.first_mut().filter(|(part, _)| *part == n.range())
+                        && part.start == whole.start
+                    {
+                        part.end = part.end.max(whole.end);
+                    }
+                    parts
+                }
+                _ => Vec::new(),
+            }
         })
         .collect()
 }
@@ -844,66 +862,83 @@ impl<'t> Attrs<'t> {
 pub(crate) enum Next<'s> {
     /// An external module: its candidate paths, and whether a `path` attribute names them.
     Module(Vec<String>, bool),
-    /// The selected branch of a `cfg_if!` or `cfg_select!` call with the directories of its module.
-    Branch(SyntaxTree<'s>, [String; 2]),
+    /// The selected branch of a `cfg_if!` or `cfg_select!` call with the places of its module.
+    Branch(SyntaxTree<'s>, [String; 3]),
     /// No branch was active in the structural view.
     Empty,
 }
 
-/// Find the trees that one module body of `tree` adds: each active external module and each selected macro branch.
-/// `dirs` holds the directory of a `path` attribute and the directory of child modules. An inline module sets both.
-pub(crate) fn declarations<'s>(
-    tree: &SyntaxTree<'s>,
-    body: SyntaxNode<'_>,
-    cfg: Cfg<'_>,
-    dirs: [&str; 2],
-    structural: bool,
-    found: &mut Vec<(usize, Next<'s>)>,
-    partial: &mut Option<&'static str>,
-) {
-    let [own, base] = dirs;
-    for item in body.child_nodes().filter(|c| c.kind() == N::Item) {
-        let mut words = direct_tokens(item).peekable();
-        let call = match words.next().map(|t| t.0) {
-            Some("!") => true,
-            Some("mod") => false,
-            _ => continue,
-        };
-        let attrs = Attrs::read(item, cfg, false);
-        match attrs.active {
-            Some(true) => {}
-            Some(false) => continue,
-            None => {
-                *partial = Some("cfg");
+/// The trees that one tree adds to its crate: each active external module and each selected macro branch.
+pub(crate) struct Declared<'a, 's> {
+    pub(crate) tree: &'a SyntaxTree<'s>,
+    pub(crate) cfg: Cfg<'a>,
+    /// Predict the branch of a `cfg_if!` or `cfg_select!` call. A project resolves the actual macro first.
+    pub(crate) structural: bool,
+    /// The path of the file that an `include!` put at a byte of the tree.
+    pub(crate) included: &'a dyn Fn(usize) -> Option<&'a str>,
+    /// Each tree with the start of its item.
+    pub(crate) found: Vec<(usize, Next<'s>)>,
+    pub(crate) partial: Option<&'static str>,
+}
+
+impl Declared<'_, '_> {
+    /// Read one module body. `places` holds the directory of a `path` attribute, the directory of child modules, and the
+    /// path of the included file that has the body.
+    pub(crate) fn read(&mut self, body: SyntaxNode<'_>, places: [&str; 3]) {
+        for item in body.child_nodes().filter(|c| c.kind() == N::Item) {
+            let mut words = direct_tokens(item).peekable();
+            let call = match words.next().map(|t| t.0) {
+                Some("!") => true,
+                Some("mod") => false,
+                _ => continue,
+            };
+            let attrs = Attrs::read(item, self.cfg, false);
+            match attrs.active {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    self.partial = Some("cfg");
+                    continue;
+                }
+            }
+            let start = item.range().start;
+            // rustc looks for the modules of an included file beside that file.
+            let [own, base, within] = match (self.included)(start) {
+                Some(path) if path != places[2] => [directory(path), directory(path), path],
+                _ => places,
+            };
+            if call {
+                if self.structural
+                    && let Some(branch) = select(item, self.cfg)
+                {
+                    let next = match branch {
+                        Some(n) => {
+                            let Some(items) = self.tree.parse_items(n) else {
+                                continue;
+                            };
+                            Next::Branch(items, [own, base, within].map(str::to_owned))
+                        }
+                        None => Next::Empty,
+                    };
+                    self.found.push((start, next));
+                }
                 continue;
             }
-        }
-        if call {
-            // Only the structural loader predicts branches. A project resolves the actual macro first.
-            if structural && let Some(branch) = select(item, cfg) {
-                let next = match branch {
-                    Some(n) => {
-                        let Some(items) = tree.parse_items(n) else { continue };
-                        Next::Branch(items, [own.to_owned(), base.to_owned()])
-                    }
-                    None => Next::Empty,
-                };
-                found.push((item.range().start, next));
-            }
-            continue;
-        }
-        let Some(&(name, _)) = words.peek() else {
-            continue;
-        };
-        if words.any(|t| t.0 == "{") {
-            let dir = join(base, attrs.path.unwrap_or(name));
-            declarations(tree, item, cfg, [&dir, &dir], structural, found, partial);
-        } else {
-            let candidates = match attrs.path {
-                Some(path) => vec![join(own, path)],
-                None => vec![join(base, &format!("{name}.rs")), join(base, &format!("{name}/mod.rs"))],
+            let Some(&(name, _)) = words.peek() else {
+                continue;
             };
-            found.push((item.range().start, Next::Module(candidates, attrs.path.is_some())));
+            let named = attrs.path.map(|path| join(own, path));
+            if words.any(|t| t.0 == "{") {
+                let dir = named.unwrap_or_else(|| join(base, name));
+                self.read(item, [&dir, &dir, within]);
+            } else {
+                let attribute = named.is_some();
+                let candidates = named.map_or_else(
+                    || vec![join(base, &format!("{name}.rs")), join(base, &format!("{name}/mod.rs"))],
+                    |path| vec![path],
+                );
+                self.found.push((start, Next::Module(candidates, attribute)));
+            }
         }
     }
 }
@@ -1079,6 +1114,7 @@ pub(crate) fn collect<'t, 'c>(
             definitions: BTreeMap::new(),
             marked: BTreeMap::new(),
             links: None,
+            macros: None,
             unavailable: BTreeMap::new(),
             sites: Vec::new(),
             attributes: Vec::new(),
@@ -1153,19 +1189,30 @@ impl<'t> Collector<'t, '_> {
     }
 
     /// Add a definition and bind its name in its scope. Two items of one name in one namespace and one scope exist
-    /// only when a macro rewrites one of them, such as `#[wasm_bindgen]` or `#[rustversion::since]`.
+    /// only when a macro rewrites one of them, such as `#[wasm_bindgen]` or `#[rustversion::since]`. The other one keeps
+    /// the name.
     fn add(&mut self, def: Def<'t>, binding: Option<(&'t str, Ns)>) -> usize {
         let d = self.model.defs.len();
         if let Some((name, ns)) = binding.filter(|(name, _)| *name != "_") {
             if let Some(mark) = self.name_mark(def.file, def.node, name) {
                 self.model.marked.insert((def.scope, mark, ns, name), d);
-            } else if let Some(Decl::Def(lost)) = self.model.scopes[def.scope]
-                .names
-                .insert(Key { name, ns, anon: 0 }, Decl::Def(d))
-            {
-                self.model.lost.push(lost);
-                // An attribute macro that is not known keeps one of the two.
-                self.model.undecided.push((def.scope, name));
+            } else {
+                let (names, key) = (&mut self.model.scopes[def.scope].names, Key { name, ns, anon: 0 });
+                let unknown = |def: &Def<'_>| (self.model.rewritten).contains_key(&(def.file, def.node.range().start));
+                match names.insert(key, Decl::Def(d)) {
+                    Some(Decl::Def(other)) if unknown(&def) && !unknown(&self.model.defs[other]) => {
+                        names.insert(key, Decl::Def(other));
+                        self.model.lost.push(d);
+                    }
+                    Some(Decl::Def(lost)) => {
+                        self.model.lost.push(lost);
+                        if unknown(&def) || !unknown(&self.model.defs[lost]) {
+                            // An attribute macro that is not known keeps one of the two.
+                            self.model.undecided.push((def.scope, name));
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         if let Some(owner) = def.owner {
@@ -1844,6 +1891,9 @@ impl<'t> Collector<'t, '_> {
                 }
             }
             let words = direct(member);
+            if self.call(file, member, &words, scope, None) {
+                continue;
+            }
             let (kind, ns, keyword) = match words
                 .iter()
                 .map(|t| t.0)

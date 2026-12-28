@@ -210,7 +210,7 @@ fn check_outlines(files: [&[u8]; 2]) {
             "b.rs" => Some(files[1]),
             _ => None,
         };
-        let view = Expanded::read("fuzz", "lib.rs", input, &|_| None, load, || false).ok()?;
+        let view = Expanded::read("fuzz", "lib.rs", input, &(), load, || false).ok()?;
         let expanded = view.facts();
         let facts = view.written(&expanded);
         let config = rsc_lint::clippy::config::ClippyConfig::default();

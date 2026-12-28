@@ -373,7 +373,7 @@ impl<'a> Drafts<'a> {
     #[must_use]
     pub fn new(source: &'a Source<'a>, store: Store, cfg: &'a dyn Fn(&str, Option<&str>) -> Option<bool>) -> Self {
         let mut world = World::new(store, source);
-        world.types = Vec::new();
+        (world.types, world.consts) = (Vec::new(), Vec::new());
         let (mut places, mut near) = (Map::default(), 0);
         for (file, ast) in (0..).zip(&*source.files) {
             for id in (0..pos(ast.nodes.len())).filter(|id| ast.get(*id).kind == A::StItem) {
@@ -443,6 +443,7 @@ impl<'a> Drafts<'a> {
         let answer = ask(&mut world, &answers, At { file, start, d }, &tree);
         world.cx.clear();
         world.types.clear();
+        world.consts.clear();
         self.world = Some(world.over(self.source));
         Some(answer)
     }

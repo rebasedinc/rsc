@@ -87,8 +87,7 @@ fn read<T>(name: &str, text: &[u8], crates: &[&str], store: &Store, ask: impl Fn
         "more.rs" => Some(MORE.as_bytes()),
         _ => None,
     };
-    let expanded =
-        Expanded::read(name, "lib.rs", input, &|path| store.macro_at(path), load, || false).expect("a crate");
+    let expanded = Expanded::read(name, "lib.rs", input, store, load, || false).expect("a crate");
     ask(&Source::new(&expanded.facts()))
 }
 

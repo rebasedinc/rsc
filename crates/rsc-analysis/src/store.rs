@@ -316,6 +316,19 @@ pub(crate) fn primitive(name: &str) -> Option<u32> {
     PRIMS.iter().position(|p| *p == name).map(row)
 }
 
+/// The flag of a constant parameter in [`Def::generics`], with the number of its type.
+pub const fn constant_flag(ty: Option<u32>) -> u32 {
+    match ty {
+        Some(ty) => 1 | (ty + 1) << 2,
+        None => 1,
+    }
+}
+
+/// The type of a constant parameter with a flag.
+pub(crate) fn constant_type(flag: u32) -> Option<u32> {
+    (flag >> 2).checked_sub(1)
+}
+
 /// The terms. The first ones are the primitive types, in their order, then `ERROR`, `UNIT` and `THIS`, so their places
 /// are known.
 #[derive(Clone, Debug)]
@@ -680,6 +693,8 @@ pub const LIFETIME: u32 = 1 << 14;
 pub const FREES: u32 = 1 << 16;
 /// `#[doc(hidden)]`: only the code of a macro names the definition.
 pub const HIDDEN: u32 = 1 << 17;
+/// The definition has a bound whose trait is not known, so its parameters, or its type, can have more traits.
+pub(crate) const VAGUE: u32 = 1 << 18;
 
 /// Some words of the lists of a store: the first one and their number.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -704,7 +719,7 @@ pub struct Def {
     pub place: u32,
     /// The number of generic parameters of the parents.
     pub before: u32,
-    /// For each parameter: its name, 1 for a constant or 2 for an `impl Trait`, and its default.
+    /// For each parameter: its name, 2 for an `impl Trait` or the [flag of a constant](constant_flag), and its default.
     pub generics: L,
     /// The where clauses.
     pub clauses: L,
@@ -815,10 +830,10 @@ impl Store {
         L(self.lists.extend(words), row(words.len()))
     }
 
-    /// Change the default of a generic parameter of a definition.
-    pub(crate) fn set_default(&mut self, d: D, i: usize, default: T) {
+    /// Change the flag of a generic parameter of a definition, which is `part` 1, or the default, which is `part` 2.
+    pub(crate) fn set_generic(&mut self, d: D, i: usize, part: usize, value: u32) {
         let l = self.def(d).generics;
-        self.lists[l.0 as usize + i * 3 + 2] = default;
+        self.lists[l.0 as usize + i * 3 + part] = value;
     }
 
     /// Add a definition.
@@ -878,6 +893,21 @@ impl Store {
     pub fn know(&mut self, name: &str, d: D) {
         let name = self.names.add(name);
         self.known.entry(name).or_insert(d);
+    }
+
+    /// Whether a path leads into a crate that [`Self::know`] has without a definition: a crate of procedural macros.
+    pub(crate) fn is_empty(&self, path: &str) -> bool {
+        let name = path.split("::").next().unwrap_or(path);
+        let name = self.names.find(&format!("crate {name}"));
+        name.and_then(|name| self.known.get(&name)) == Some(&NO)
+    }
+
+    /// Whether a crate is not known, or can have more items than its record. A path starts with its name.
+    pub(crate) fn lacks(&self, path: &str) -> bool {
+        match self.path(path.split("::").next().unwrap_or(path), false) {
+            NO => !self.is_empty(path),
+            root => self.flag(root, OPEN),
+        }
     }
 
     /// The definitions of the crate itself start here.
@@ -956,6 +986,20 @@ impl Store {
         }
         found.retain(|d| *d != NO);
         found
+    }
+
+    /// The namespace of a definition: 0 for a type, 1 for a value, 2 for a macro.
+    pub(crate) fn space(&self, d: D) -> u8 {
+        match self.kind(d) {
+            Kind::Fn | Kind::Const | Kind::Static => 1,
+            Kind::Macro => 2,
+            _ => 0,
+        }
+    }
+
+    /// Whether the name of a definition is also the one of a value: that of a constructor, a function or a constant.
+    pub(crate) fn is_value(&self, d: D) -> bool {
+        self.space(d) == 1 || self.kind(d) == Kind::Variant || self.flag(d, TUPLE | UNIT)
     }
 
     pub(crate) fn child(&self, at: D, name: &str, value: bool) -> D {
@@ -1062,15 +1106,17 @@ impl Store {
                 Kind::Mod => {
                     for pair_ in self.list(def.items).to_vec().as_chunks().0 {
                         let [name, item] = *pair_;
-                        let of = *self.def(item);
-                        if of.kind == Kind::Macro {
+                        let (of, space) = (*self.def(item), self.space(item));
+                        if space == 2 {
                             continue;
                         }
                         let slot = self.own.children.entry(pair(d, name)).or_insert([NO; 2]);
                         match of.kind {
-                            Kind::Fn | Kind::Const | Kind::Static => slot[1] = item,
-                            Kind::Struct | Kind::Variant if of.flags & (TUPLE | UNIT) != 0 => *slot = [item; 2],
-                            _ => slot[0] = item,
+                            // Another item with the name leaves only the type or the value.
+                            Kind::Struct | Kind::Variant if of.flags & (TUPLE | UNIT) != 0 => {
+                                slot.iter_mut().filter(|d| **d == NO).for_each(|d| *d = item);
+                            }
+                            _ => slot[usize::from(space)] = item,
                         }
                     }
                 }

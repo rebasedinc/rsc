@@ -156,23 +156,34 @@ pub(crate) fn infer(w: &mut World<'_>) -> Answers {
     out
 }
 
-/// Infer the body of a definition.
+/// Infer the body of a definition, then each constant argument that the code names.
 pub(crate) fn infer_one(w: &mut World<'_>, site: Site, out: &mut Answers) {
     let kind = w.cx.s.kind(site.d);
-    if matches!(kind, Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait) {
-        return;
+    if !matches!(kind, Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait) {
+        let Site { d, file, start, .. } = site;
+        infer_body(w, At { file, start, d }, out, |body| body.read(site, kind));
     }
+    while let Some((at, id, ty)) = w.consts.pop() {
+        // The head of a changed item is in the file before the change, which has no answers.
+        let answers = out.ty.get(at.file as usize);
+        if answers.and_then(|answers| answers.get(id as usize)) == Some(&NO) {
+            infer_body(w, at, out, |body| {
+                body.expect(id, ty);
+            });
+        }
+    }
+}
+
+fn infer_body<'a>(w: &mut World<'a>, at: At, out: &mut Answers, read: impl FnOnce(&mut Body<'_, 'a>)) {
     w.infer = true;
+    w.cx.clear();
+    w.enter(at.d);
     let mut body = Body {
         closures: w.cx.closures.len(),
+        traits: w.in_scope(at).0,
         w,
         out,
-        at: At {
-            file: site.file,
-            start: site.start,
-            d: site.d,
-        },
-        traits: Rc::new([]),
+        at,
         locals: Vec::new(),
         bound: Vec::new(),
         frames: Vec::new(),
@@ -190,7 +201,7 @@ pub(crate) fn infer_one(w: &mut World<'_>, site: Site, out: &mut Answers) {
         merged: Vec::new(),
         borrows: Vec::new(),
     };
-    body.read(site, kind);
+    read(&mut body);
     body.finish();
     w.infer = false;
 }
@@ -275,19 +286,12 @@ impl<'a> Body<'_, 'a> {
         // A field has no item.
         let it = (ast.get(site.id).kind != N::FieldDef).then(|| ast.item_of(site.id));
         let (body, value) = it.map_or((NONE, NONE), |it| (it.body, it.value));
-        self.w.cx.clear();
-        self.w.enter(site.d);
-        self.traits = self.w.in_scope(self.at).0;
-        self.lengths(&it.map_or([NONE; 2], |it| [it.ty, it.of]));
         let ty = self.w.cx.s.def(site.d).ty;
         match kind {
-            Kind::Fn => {
-                self.lengths(ast.kids(site.id));
-                if body != NONE && ty != NO {
-                    self.function(site, body, ty, it.is_some_and(|it| it.has(word::ASYNC)));
-                }
+            Kind::Fn if body != NONE && ty != NO => {
+                self.function(site, body, ty, it.is_some_and(|it| it.has(word::ASYNC)));
             }
-            Kind::Const if ty != NO && value != NONE => {
+            Kind::Const | Kind::Static if ty != NO && value != NONE => {
                 let ty = self.w.cx.normal(ty);
                 self.expect(value, ty);
             }
@@ -296,7 +300,6 @@ impl<'a> Body<'_, 'a> {
                 let repr = up.and_then(|up| self.w.src.repr(up.file, up.id));
                 self.expect(value, repr.unwrap_or(Terms::prim(ISIZE)));
             }
-            Kind::Field => self.lengths(ast.kids(site.id)),
             _ => {}
         }
     }
@@ -306,8 +309,10 @@ impl<'a> Body<'_, 'a> {
         let is_param =
             |p: &&Id| matches!(ast.get(**p).kind, N::SelfParam | N::FnParam) && self.w.src.on(site.file, **p);
         let params: Vec<Id> = ast.kids(site.id).iter().filter(is_param).copied().collect();
-        for (i, p) in params.into_iter().enumerate() {
-            let (n, t) = (ast.get(p), self.w.cx.s.t.arg(sig, i + 1));
+        // The parameter of `...` has no type in the signature.
+        let types = self.args(sig).into_iter().skip(1).chain([Terms::ERROR]);
+        for (p, t) in params.into_iter().zip(types) {
+            let n = ast.get(p);
             if n.kind == N::SelfParam {
                 let at = ast.text(n.lo, n.hi).windows(4).position(|w| w == b"self").unwrap_or(0);
                 self.names.push((n.lo + pos(at), t));
@@ -316,27 +321,18 @@ impl<'a> Body<'_, 'a> {
                 self.top_pattern(ast.kid(p, 0), t);
             }
         }
-        let mut out = self.w.cx.s.t.arg(sig, 0);
-        if is_async {
-            out = self.w.cx.assoc(self.w.cx.k.future_output, &[out]);
-        }
+        let given = self.w.cx.s.t.arg(sig, 0);
+        let out = if is_async {
+            self.w.cx.assoc(self.w.cx.k.future_output, &[given])
+        } else {
+            given
+        };
         let out = self.w.cx.reveal(out, site.d);
         self.returns.push(Merge::new(out));
         self.expect(body, out);
-    }
-
-    /// The lengths of the arrays in a type are bodies too.
-    fn lengths(&mut self, list: &[Id]) {
-        let ast = self.ast();
-        for &id in list.iter().filter(|id| **id != NONE) {
-            match ast.get(id).kind {
-                N::TyArray => {
-                    self.lengths(&[ast.kid(id, 0)]);
-                    self.expect(ast.kid(id, 1), Terms::prim(USIZE));
-                }
-                N::ConstArg | N::Block => {}
-                _ => self.lengths(ast.kids(id)),
-            }
+        if is_async && self.kind(given) == K::Alias {
+            // The block that the compiler puts around the body changes the type. `async_trait` writes a `let` with it.
+            self.adjusted.retain(|(id, ..)| *id != body);
         }
     }
 
@@ -682,26 +678,28 @@ impl<'a> Body<'_, 'a> {
                 self.adjusted.push((kids[0], on, false));
                 field
             }
-            N::Await => {
+            N::Await | N::Try => {
                 let t = self.check(kids[0], Want::Any);
-                self.resolved(t);
-                self.w.cx.assoc(self.w.cx.k.into_future_output, &[t])
-            }
-            N::Try => {
-                let t = self.check(kids[0], Want::Any);
-                let out = self.question(t);
-                // The compiler makes a `match` with an arm for the value, so a coercion can change it, and with an arm
-                // that never gives one.
-                if self.w.cx.unknown(out) {
-                    self.w.cx.diverge(self.now(out));
-                }
-                match self.branch(want) {
-                    Want::Is(to) if to != Terms::UNIT => {
-                        self.coerce(id, out, to);
-                        to
-                    }
+                let out = if n.kind == N::Await {
+                    self.resolved(t);
+                    self.w.cx.assoc(self.w.cx.k.into_future_output, &[t])
+                } else {
+                    self.question(t)
+                };
+                // The compiler makes a `match` with an arm for the value, so a coercion can change it. The one of `?` has
+                // an arm that never gives a value, and the one of `.await` has a `loop`.
+                let stops = self.number(out) == Some(NEVER);
+                let to = match self.branch(want) {
+                    Want::Is(to) if n.kind == N::Await || to != Terms::UNIT => to,
+                    _ if stops => self.var(),
                     _ => out,
+                };
+                self.coerce(id, out, to);
+                if n.kind == N::Try && self.w.cx.unknown(to) {
+                    self.w.cx.diverge(self.now(to));
                 }
+                self.diverges |= stops;
+                to
             }
             N::MethodCall => self.method_call(id, want),
             N::Call => self.call(kids, want),
@@ -729,7 +727,7 @@ impl<'a> Body<'_, 'a> {
                     None => self.check(kids[0], Want::Any),
                 };
                 self.expect(kids[1], Terms::prim(USIZE));
-                let len = self.w.constant(self.at, kids[1]);
+                let len = self.w.constant(self.at, kids[1], Terms::prim(USIZE));
                 self.make(K::Array, &[], &[t, len])
             }
             N::Struct => self.structure(kids, want),
@@ -786,11 +784,11 @@ impl<'a> Body<'_, 'a> {
                 let label = self.w.src.text(self.at.file, (n.a, n.b));
                 let target = |f: &Frame<'_>| if label.is_empty() { f.is_loop } else { f.label == label };
                 if let Some(i) = self.frames.iter().rposition(target) {
-                    self.frames[i].breaks = true;
                     if let Some(mut m) = self.frames[i].merge {
                         self.leave(&mut m, kids[0]);
                         self.frames[i].merge = Some(m);
                     }
+                    self.frames[i].breaks |= !self.diverges;
                 }
                 Terms::prim(NEVER)
             }
@@ -1161,7 +1159,12 @@ impl<'a> Body<'_, 'a> {
         let (mut step, i) = (Some(b), self.now(i));
         while let Some(t) = step {
             let t = self.resolved(t);
-            if self.w.cx.unknown(t) || self.kind(t) == K::Error {
+            let of = if self.kind(t) == K::Ref {
+                self.now(self.arg(t, 0))
+            } else {
+                t
+            };
+            if self.w.cx.unknown(t) || self.kind(of) == K::Error {
                 break;
             }
             let element = matches!(self.kind(t), K::Array | K::Slice).then(|| self.w.cx.s.t.arg(t, 0));
@@ -1212,9 +1215,6 @@ impl<'a> Body<'_, 'a> {
         let (n, segs) = (ast.get(id), ast.kids(id));
         let names = self.w.names(self.at.file, id);
         let none = (Terms::ERROR, None);
-        if segs.iter().any(|s| ast.get(*s).flags & a::ANGLE != 0) {
-            self.lengths(segs);
-        }
         if n.a != NONE {
             let i = n.b as usize;
             let Some((seg, before)) = segs.split_last().filter(|(_, before)| before.len() >= i) else {
@@ -1531,6 +1531,7 @@ impl<'a> Body<'_, 'a> {
     }
 
     fn call(&mut self, kids: &[Id], want: Want) -> T {
+        let kids = self.live(kids);
         let (f, k) = (self.check(kids[0], Want::Any), self.w.cx.k);
         let mut step = Some(f);
         while let Some(t) = step {
@@ -1554,12 +1555,15 @@ impl<'a> Body<'_, 'a> {
             let all = self.w.tuple(&inputs);
             let goal = self.w.cx.is(k.fn_once, &[t, all]);
             if self.w.cx.can(goal) != Ans::No {
-                let by = [k.fn_, k.fn_mut].into_iter().find(|of| {
-                    let goal = self.w.cx.is(*of, &[t, all]);
-                    self.w.cx.can(goal) != Ans::No
+                let by = [k.fn_, k.fn_mut].into_iter().find_map(|of| {
+                    let goal = self.w.cx.is(of, &[t, all]);
+                    match self.w.cx.can(goal) {
+                        Ans::No => None,
+                        Ans::Maybe if self.w.cx.unsure(goal) => Some(Terms::ERROR),
+                        _ => Some(self.reference(of == k.fn_mut, t)),
+                    }
                 });
-                let by = by.map_or(t, |of| self.reference(of == k.fn_mut, t));
-                self.adjust(kids[0], by);
+                self.adjust(kids[0], by.unwrap_or(t));
                 self.w.cx.goal(goal);
                 let output = self.w.cx.assoc(k.fn_output, &[t, all]);
                 self.w.cx.run(0);
@@ -1590,7 +1594,7 @@ impl<'a> Body<'_, 'a> {
     }
 
     fn method_call(&mut self, id: Id, want: Want) -> T {
-        let kids = self.ast().kids(id);
+        let kids = self.live(self.ast().kids(id));
         let recv = self.check(kids[0], Want::Any);
         let Some((item, args, this)) = self.select(kids[0], recv, self.name(kids[1])) else {
             self.w.cx.spoil(recv);
@@ -1750,9 +1754,9 @@ impl<'a> Body<'_, 'a> {
             self.at.start = start;
             self.traits = self.w.in_scope(self.at).0;
             // A function or a constant of the block hides an outer local in the whole block.
-            for &k in kids {
-                let item = (ast.get(k).kind == N::StItem && self.on(k)).then(|| ast.item_of(k));
-                if let Some(it) = item.filter(|it| matches!(it.form, Form::Fn | Form::Const)) {
+            for k in self.w.src.items(at.file, kids) {
+                let it = ast.item_of(k);
+                if matches!(it.form, Form::Fn | Form::Const) {
                     self.locals.push((self.w.src.text(at.file, it.name), NO, NO));
                 }
             }
@@ -1838,7 +1842,6 @@ impl<'a> Body<'_, 'a> {
     /// Bind the names of a pattern. A pattern that takes each value can give the type of an array.
     fn declare(&mut self, pat: Id, ty: Id, value: Id, total: bool) {
         let t = if ty == NONE { self.var() } else { self.w.ty(self.at, ty) };
-        self.lengths(&[ty]);
         self.taken(value, Self::refs(self.ast(), pat), t);
         if total && let Some(len) = self.whole(pat) {
             let open = self.resolved(t);
@@ -2324,6 +2327,11 @@ impl<'a> Body<'_, 'a> {
                     f.merge = f.merge.map(|m| Merge { got: error, ..m });
                 }
             }
+        }
+        // `munge!(let A { b } = c)` can bind each name of the pattern.
+        for pattern in text.split("let ").skip(1).filter_map(|rest| rest.split('=').next()) {
+            let words = pattern.split(|c: char| !c.is_alphanumeric() && c != '_');
+            self.locals.extend(words.map(|word| (word, NO, NO)));
         }
         self.opaque = id;
         error

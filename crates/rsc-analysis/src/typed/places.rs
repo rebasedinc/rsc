@@ -351,7 +351,7 @@ impl<'a> Typed<'a> {
     /// compiler adjusts no argument, and the function is not `unsafe`. `None` when a fact that decides is unknown.
     #[must_use]
     pub fn reducible(&self, call: SyntaxNode<'_>) -> Option<bool> {
-        let (file, id) = self.read(&call.range()).filter(|(_, id)| *id != NONE)?;
+        let (file, id) = self.read(&call.range())?;
         let [function, argument] = *self.types.source.ast(file).kids(id) else {
             return None;
         };
@@ -381,7 +381,7 @@ impl<'a> Typed<'a> {
     /// The type of a value at its place, after the adjustments of the compiler.
     #[must_use]
     pub fn placed(&self, expr: SyntaxNode<'_>) -> Option<Ty> {
-        let (file, id) = self.read(&expr.range()).filter(|(_, id)| *id != NONE)?;
+        let (file, id) = self.read(&expr.range())?;
         let answers = &self.types.answers;
         let own = answers.ty[file as usize][id as usize];
         let to = answers.adjusted.get(&pair(file, id)).copied().unwrap_or(own);
@@ -392,7 +392,7 @@ impl<'a> Typed<'a> {
     /// `&mut` again. `None` for a value that it does not adjust, and when an unknown type can decide the number.
     #[must_use]
     pub fn dereferences(&self, expr: SyntaxNode<'_>) -> Option<(usize, bool)> {
-        let (file, id) = self.read(&expr.range()).filter(|(_, id)| *id != NONE)?;
+        let (file, id) = self.read(&expr.range())?;
         let (w, answers) = (self.world(), &self.types.answers);
         let own = answers.ty[file as usize][id as usize];
         let to = *answers.adjusted.get(&pair(file, id))?;
@@ -431,7 +431,7 @@ impl<'a> Typed<'a> {
     /// adjustment. `None` when a type that decides is unknown.
     #[must_use]
     pub fn coerces(&self, expr: SyntaxNode<'_>) -> Option<bool> {
-        let (file, id) = self.read(&expr.range()).filter(|(_, id)| *id != NONE)?;
+        let (file, id) = self.read(&expr.range())?;
         self.coerced(&mut self.world(), file, id)
     }
 
