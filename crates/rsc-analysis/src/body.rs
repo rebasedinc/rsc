@@ -107,8 +107,6 @@ pub(crate) struct Answers {
 struct Body<'w, 'a> {
     w: &'w mut World<'a>,
     out: &'w mut Answers,
-    /// The names of the macros of the crate.
-    macros: &'w [&'a str],
     at: At,
     traits: Rc<[D]>,
     /// Each local in scope with the place of its name. `self` has no place, and an item of a block no type.
@@ -150,17 +148,16 @@ pub(crate) fn infer(w: &mut World<'_>) -> Answers {
     for (file, id, t) in mem::take(&mut w.types) {
         out.ty[file as usize][id as usize] = t;
     }
-    let macros = src.macros();
     for i in 0..w.sites.len() {
         if w.sites[i].id != NONE {
-            infer_one(w, w.sites[i], &macros, &mut out);
+            infer_one(w, w.sites[i], &mut out);
         }
     }
     out
 }
 
 /// Infer the body of a definition.
-pub(crate) fn infer_one<'a>(w: &mut World<'a>, site: Site, macros: &[&'a str], out: &mut Answers) {
+pub(crate) fn infer_one(w: &mut World<'_>, site: Site, out: &mut Answers) {
     let kind = w.cx.s.kind(site.d);
     if matches!(kind, Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait) {
         return;
@@ -170,7 +167,6 @@ pub(crate) fn infer_one<'a>(w: &mut World<'a>, site: Site, macros: &[&'a str], o
         closures: w.cx.closures.len(),
         w,
         out,
-        macros,
         at: At {
             file: site.file,
             start: site.start,
@@ -405,10 +401,11 @@ impl<'a> Body<'_, 'a> {
             let t = self.w.cx.settle(t);
             self.out.names.insert((file, at), t);
         }
-        // A comparison borrows both sides. An assignment borrows the left one. Numbers need no borrow.
+        // A comparison borrows both sides. An assignment borrows the left one. Numbers need no borrow, unless a side
+        // becomes a number only at its place.
         for (sides, assign) in mem::take(&mut self.borrows) {
-            let open = sides.iter().filter(|(_, t)| !self.scalar(*t));
-            let kinds: Vec<K> = open.map(|(_, t)| self.kind(*t)).collect();
+            let own = sides.iter().map(|(id, _)| self.out.ty[file as usize][*id as usize]);
+            let kinds: Vec<K> = own.filter(|t| !self.scalar(*t)).map(|t| self.kind(t)).collect();
             for &(id, t) in &sides[..if assign { 1 } else { 2 }] {
                 if kinds.iter().any(|k| *k != K::Error) {
                     let by = self.reference(assign, t);
@@ -444,14 +441,15 @@ impl<'a> Body<'_, 'a> {
     fn scalar(&self, t: T) -> bool {
         self.number(t).is_some_and(|n| n <= F128)
             || matches!(self.w.cx.is_free(t), Some(Free::Int | Free::Float))
-            || matches!(self.kind(t), K::Ptr | K::FnPtr)
+            || matches!(self.kind(t), K::Ptr | K::FnPtr | K::FnDef)
     }
 
     /// The place is written or borrowed as mutable, so each overloaded `Deref` and `Index` in it is too. An unknown
     /// method can borrow it both ways, so it is not `sure`.
     fn mutable(&mut self, mut id: Id, sure: bool) {
         let ast = self.ast();
-        loop {
+        // The part of a tuple that an assignment takes apart has no expression.
+        while id != NONE {
             let n = ast.get(id);
             let kid = ast.kids(id).first().copied().unwrap_or(NONE);
             let overloads = n.kind == N::Index || n.kind == N::Unary && ast.text(n.a, n.b) == b"*";
@@ -484,6 +482,10 @@ impl<'a> Body<'_, 'a> {
         if same || self.w.cx.attempt(|cx| cx.fits(from, to)) {
             if again || !same {
                 self.adjusted.push((id, to, again));
+            }
+            // A mutable borrow makes each overloaded `Deref` of the place mutable.
+            if self.kind(x) == K::Ref && matches!(self.kind(y), K::Ref | K::Ptr) && self.def(y) == 1 {
+                self.mutable(id, true);
             }
         } else {
             self.w.cx.spoil(from);
@@ -539,6 +541,9 @@ impl<'a> Body<'_, 'a> {
         } else if self.w.cx.attempt(|cx| cx.fits(new, old)) {
             let again = [old, new].iter().all(|t| self.kind(*t) == K::Ref && self.def(*t) == 1);
             self.adjusted.push((id, old, again));
+            if again {
+                self.mutable(id, true);
+            }
         } else if self.w.cx.attempt(|cx| cx.fits(old, new)) {
             self.widen(m, new);
         } else {
@@ -1211,22 +1216,25 @@ impl<'a> Body<'_, 'a> {
             self.lengths(segs);
         }
         if n.a != NONE {
-            let (this, i) = (self.w.ty(self.at, n.a), n.b as usize);
-            if i == 0 {
-                return if let [seg] = segs {
-                    self.relative(this, *seg)
-                } else {
-                    none
-                };
+            let i = n.b as usize;
+            let Some((seg, before)) = segs.split_last().filter(|(_, before)| before.len() >= i) else {
+                return none;
+            };
+            if i == 0 || before.len() > i {
+                let t = self.w.prefix_ty(self.at, id, before.len());
+                // Only a trait can have the item of `<_>::name`.
+                let open = before.is_empty() && ast.get(n.a).kind == N::TyInfer;
+                return self.relative(t, *seg, open);
             }
             let (Res::Def(of), used) = self.w.resolve(self.at, &names[..i], false) else {
                 return none;
             };
-            if used < i || self.w.cx.s.kind(of) != Kind::Trait || segs.len() != i + 1 {
+            if used < i || self.w.cx.s.kind(of) != Kind::Trait {
                 return none;
             }
+            let this = self.w.ty(self.at, n.a);
             let args = self.w.args(self.at, of, segs[i - 1], vec![this], false);
-            return self.trait_value(of, args, segs[i]);
+            return self.trait_value(of, args, *seg);
         }
         if let [name] = names[..]
             && let Some(t) = self.local(name, n.lo)
@@ -1234,13 +1242,12 @@ impl<'a> Body<'_, 'a> {
             return (t, None);
         }
         match self.w.resolve(self.at, &names, true) {
-            (Res::Type(t), 1) => match (segs, self.kind(t)) {
+            (Res::Type(t), used) => match (segs, self.kind(t)) {
                 ([_], K::Param) => (self.constant_param(names[0]), None),
                 ([_], K::Adt) => self.item(self.def(t), &self.args(t)),
-                ([_, seg], _) => self.relative(t, *seg),
-                ([_, item, seg], _) => {
-                    let t = self.w.member(self.at, t, *item, names[0] == "Self");
-                    self.relative(t, *seg)
+                ([before @ .., seg], _) if used <= before.len() => {
+                    let t = self.w.prefix_ty(self.at, id, before.len());
+                    self.relative(t, *seg, false)
                 }
                 _ => none,
             },
@@ -1278,7 +1285,7 @@ impl<'a> Body<'_, 'a> {
                 if let [item] = item {
                     t = self.w.member(self.at, t, *item, false);
                 }
-                self.relative(t, *seg)
+                self.relative(t, *seg, false)
             }
             _ => (Terms::ERROR, None),
         }
@@ -1304,10 +1311,11 @@ impl<'a> Body<'_, 'a> {
         self.item(item, &args)
     }
 
-    /// `T::name`.
-    fn relative(&mut self, t: T, seg: Id) -> (T, Option<(D, T)>) {
+    /// `T::name`. The type can be unknown with `open`.
+    fn relative(&mut self, t: T, seg: Id, open: bool) -> (T, Option<(D, T)>) {
         let (t, traits) = (self.resolved(t), self.traits.clone());
         let name = self.w.cx.s.names.find(self.name(seg));
+        let name = name.filter(|_| open || !self.w.is_unknown(t));
         let Some((item, mut args)) = name.and_then(|name| self.w.associated(self.at, t, name, &traits)) else {
             return (Terms::ERROR, None);
         };
@@ -2150,7 +2158,7 @@ impl<'a> Body<'_, 'a> {
         };
         let args: &[Id] = if n.flags & a::PARSED != 0 { ast.kids(id) } else { &[] };
         match (name, args) {
-            _ if self.macros.contains(&name) => {
+            _ if self.w.src.krate.defines_macro(name.as_bytes()) => {
                 self.given(args);
                 self.unknown_macro(id)
             }

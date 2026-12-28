@@ -41,8 +41,8 @@ The comparator verifies source coverage, acceptance, and the first error range. 
 The local gate compares the committed parser seeds in all four editions.
 
 Compare types with `cargo xtask compare-types DIRECTORY...`. Each directory holds a Cargo workspace. The gate compares this one.
-The table counts the exact, partial, missing and wrong types of each crate.
-A wrong type gives a warning at its expression and fails the command.
+The table counts the exact, partial, missing and wrong answers of each crate. Its rows are the types of expressions, the types of names, the methods of calls and the public items.
+A wrong type or method gives a warning at its expression. One wrong answer fails the command.
 Add the reduced case to the [type tests](crates/rsc-analysis/tests/inferred.rs) with the type that rustc prints.
 
 After a change of the pin, run `cargo xtask std-types` and `cargo xtask std-stability`. They write the facts of the standard library for [`rsc-analysis`](docs/content/clippy.md#types-of-the-crate).

@@ -311,6 +311,13 @@ impl Cx {
         self.stack.clear();
     }
 
+    /// Drop each final answer, because a definition has changed.
+    pub(crate) fn forget(&mut self) {
+        self.held.clear();
+        self.values.clear();
+        self.bounds.clear();
+    }
+
     fn occurs(&self, var: T, t: T) -> bool {
         let t = self.at(t);
         if let Some(closure) = self.closure(t) {
@@ -1348,6 +1355,18 @@ impl Cx {
     /// Whether a clause gives the value of an alias with these arguments.
     fn gives(&mut self, clause: T, args: &[T]) -> bool {
         (0..args.len()).all(|i| self.unify(self.s.t.arg(clause, i + 1), args[i]))
+    }
+
+    /// The item that the impl of a clause has for an item of the trait, or the item itself when that impl has none.
+    pub(crate) fn item_of(&mut self, clause: T, item: D) -> Option<D> {
+        let m = self.mark();
+        let found = self.select(clause);
+        self.undo(m);
+        let Sel::One(Cand::Impl(d)) = found else {
+            return None;
+        };
+        let own = self.s.items(d).iter().copied().find(|i| self.s.def(*i).of == item);
+        Some(own.unwrap_or(item))
     }
 
     /// `<this as Trait>::Item`, when the trait holds.

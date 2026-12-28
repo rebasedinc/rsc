@@ -36,7 +36,10 @@ const ITEMS: &str = "
     impl Of<bool> { fn truth(&self) {} }
     fn takes(size: u8, s: S) {}
     macro_rules! own { ($($t:tt)*) => {} }
+    include!(\"more.rs\");
 ";
+/// The file that the crate includes.
+const MORE: &str = "fn more(size: u8) {}";
 
 /// The crate `other`, which the cases can name.
 const OTHER: &str = "
@@ -72,14 +75,18 @@ fn drafted(text: &str, cursor: Range<usize>) -> Draft {
     Draft::read("lib.rs", text, cursor, EDITION, &cfg, |draft, _| draft.clone()).expect("a draft")
 }
 
-/// Read a crate from its only file. It takes the macros of other crates from `store`.
+/// Read a crate from its root file. It takes the macros of other crates from `store`.
 fn read<T>(name: &str, text: &[u8], crates: &[&str], store: &Store, ask: impl FnOnce(&Source<'_>) -> T) -> T {
     let input = Input {
         edition: EDITION,
         crates,
         cfg: &cfg,
     };
-    let load = |path: &str| (path == "lib.rs").then_some(text);
+    let load = |path: &str| match path {
+        "lib.rs" => Some(text),
+        "more.rs" => Some(MORE.as_bytes()),
+        _ => None,
+    };
     let expanded =
         Expanded::read(name, "lib.rs", input, &|path| store.macro_at(path), load, || false).expect("a crate");
     ask(&Source::new(&expanded.facts()))
@@ -587,6 +594,7 @@ fn calls() {
         ),
         ("\"\".rfind(«»)", Some(("core::str::<impl str>::rfind", true, 0))),
         ("own!(takes(1, «»))", Some(("crate::takes", false, 1))),
+        ("more(«»)", Some(("crate::more", false, 0))),
         // A closure is no item.
         ("let unknown = |x: u8| x; unknown(«»)", Some(("unknown", false, 0))),
         ("S::unknown(1, «»)", Some(("unknown", false, 1))),
@@ -614,8 +622,13 @@ fn calls() {
         let name = path.rsplit("::").next();
         assert_eq!(saved.get(called.name), name, "{body}");
         if let Some((file, at)) = called.callee.and_then(|callee| callee.place) {
-            assert_eq!(file, "lib.rs", "{body}");
-            assert!(outline[at..].starts_with(name.unwrap_or("?").as_bytes()), "{body}");
+            let own = if name == Some("more") {
+                ("more.rs", MORE.as_bytes())
+            } else {
+                ("lib.rs", &outline[..])
+            };
+            assert_eq!(file, own.0, "{body}");
+            assert!(own.1[at..].starts_with(name.unwrap_or("?").as_bytes()), "{body}");
         }
     }
 }

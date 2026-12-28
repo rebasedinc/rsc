@@ -1,7 +1,7 @@
 //! Whole-crate controls for the local expansion and import fixed point.
 use rsc_resolve::{
     Crate, Input, Named, Visibility,
-    expand::{Contribution, Error, Traced},
+    expand::{Contribution, Error, Expanded, Traced},
 };
 use rsc_syntax::{Edition, NodeKind as N};
 
@@ -750,6 +750,59 @@ fn coverage() {
         ]
     );
     assert_eq!(view.facts().partial(), Some("cfg"));
+}
+
+/// Contract: `include!` adds the source of a file, and each token keeps its place there. The path starts at the file of
+/// the outermost call, or at `$OUT_DIR` for a file of the build script. Defect: the crate lacks the items of a generated
+/// file, or it has those of another one.
+#[test]
+fn included_files() {
+    let load = |path: &str| {
+        let text = match path {
+            "src/lib.rs" => {
+                r#"
+                #[macro_use] mod sub;
+                add!("near.rs");
+                include!(concat!(env!("OUT_DIR"), concat!("/", "made.rs")));
+                const VALUE: u8 = include!("value.rs");
+                include!("deep/all.rs");
+                "#
+            }
+            "src/sub/mod.rs" => "macro_rules! add { ($file:literal) => { include!($file); } }",
+            "src/near.rs" => " fn near() {}",
+            "src/sub/near.rs" | "src/module.rs" => "fn other() {}",
+            "$OUT_DIR/made.rs" => " fn made() {}",
+            "src/value.rs" => " 1",
+            // The file of this module is `src/deep/module.rs`.
+            "src/deep/all.rs" => "mod module;",
+            _ => return None,
+        };
+        Some(text.as_bytes())
+    };
+    let view = Expanded::read("test", "src/lib.rs", input(Edition::E2024), &|_| None, load, || false);
+    let view = view.expect("bounded crate");
+    let gap = view.gaps().first().map(|g| (g.name.as_str(), &g.reason));
+    assert_eq!(gap, Some(("include", &Error::Unsupported("module file".into()))));
+    let facts = view.facts();
+    assert_eq!(facts.partial(), Some("include"));
+    let root = facts.files().next().expect("root").1;
+    let tokens = view.tokens("src/lib.rs").expect("the tokens of the root");
+    for (text, path) in [
+        ("fn near() {}", "src/near.rs"),
+        ("fn made() {}", "$OUT_DIR/made.rs"),
+        ("1", "src/value.rs"),
+    ] {
+        let at = root
+            .source()
+            .windows(text.len())
+            .position(|part| part == text.as_bytes());
+        let (_, _, place) = tokens.at(at.expect(text), 0).expect(text);
+        assert_eq!(
+            (Some(place.file), place.range.start, place.context),
+            (view.file(path), 1, 0),
+            "{text}"
+        );
+    }
 }
 
 /// Forwarded fragments hide their spelling. A transparent name, lifetime or joint operator still matches literally.

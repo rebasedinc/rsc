@@ -174,7 +174,7 @@ impl<'a> Types<'a> {
         let depth = depth.checked_sub(1)?;
         let next = |n| self.evaluate(n, file, depth);
         let number = || {
-            let (f, id) = self.find(file, &expr.range()).filter(|(_, id)| *id != NONE)?;
+            let (f, id) = self.find(file, &expr.range()).filter(|(file, _)| *file != NO)?;
             self.number(self.answers.ty[f as usize][id as usize])
         };
         let limits = || self.limits(number()?);

@@ -81,8 +81,6 @@ pub struct Types<'a> {
     places: Map<D, (usize, usize)>,
     /// The definitions of the standard types and variants that the rules name.
     standard: Map<D, &'static str>,
-    /// The names of the macros that the crate defines.
-    macros: BTreeSet<&'a str>,
     /// The parent of each node of each file that the engine reads.
     parents: Vec<OnceCell<Vec<u32>>>,
     /// How many paths in the code after the expansion name each definition.
@@ -110,7 +108,7 @@ impl<'a> Types<'a> {
                 source.written(file, lo, hi, &mut near)
             }
         };
-        let mut nodes = Map::default();
+        let (mut nodes, mut several) = (Map::default(), 0);
         for (file, ast) in (0..).zip(&*source.files) {
             for (id, n) in (0..).zip(&ast.nodes) {
                 let ty = answers.ty[file as usize][id as usize];
@@ -128,12 +126,22 @@ impl<'a> Types<'a> {
                     // `x.0.0` has one token for both fields, so the outer node replaces the inner one.
                     if f == file && ast.kids(id).contains(&i) {
                         *node = (file, id);
-                    } else if i != NONE && answers.ty[f as usize][i as usize] != ty {
-                        *node = (NO, NONE);
-                    } else if i != NONE && answers.adjusted.get(&pair(f, i)) != answers.adjusted.get(&pair(file, id)) {
-                        // Each copy of a macro argument has its own adjustment.
-                        answers.adjusted.insert(pair(f, i), Terms::ERROR);
+                        continue;
                     }
+                    // Each copy of a macro argument has its own type and adjustment, and it can select another function.
+                    let [mut old, new] = [pair(f, i), pair(file, id)];
+                    let [a, b] = [old, new].map(|copy| answers.callee.get(&copy).copied());
+                    if f != NO && answers.ty[f as usize][i as usize] != ty {
+                        *node = (NO, several);
+                        old = pair(NO, several);
+                        several += 1;
+                    } else if answers.adjusted.get(&old) != answers.adjusted.get(&new) {
+                        answers.adjusted.insert(old, Terms::ERROR);
+                    }
+                    answers.callee.remove(&old);
+                    let same = a.zip(b).filter(|(a, b)| a.0 == b.0);
+                    let same = same.map(|(a, b)| (a.0, if a.1 == b.1 { a.1 } else { Terms::ERROR }));
+                    answers.callee.extend(same.map(|same| (old, same)));
                 }
             }
         }
@@ -175,7 +183,6 @@ impl<'a> Types<'a> {
             items: BTreeMap::new(),
             defs,
             places: Map::default(),
-            macros: BTreeSet::new(),
             parents: vec![OnceCell::new(); source.files.len()],
             uses: OnceCell::new(),
             paths: OnceCell::new(),
@@ -184,7 +191,6 @@ impl<'a> Types<'a> {
             for item in tree.root().descendants().filter(|n| n.kind() == N::Item) {
                 let start = item.range().start;
                 types.items.insert((file, start), item);
-                types.macros.extend(macro_name(item));
                 let d = types.definition(file, start);
                 if d != NO {
                     types.places.entry(d).or_insert((file, start));
@@ -215,6 +221,19 @@ impl<'a> Types<'a> {
         let t = self.answers.ty.get(file as usize)?[id as usize];
         let adjusted = self.answers.adjusted.get(&pair(file, id));
         Some([t, adjusted.copied().unwrap_or(t)])
+    }
+
+    /// The type of the name that a pattern binds at a byte of a source file.
+    #[must_use]
+    pub fn binding(&self, path: &str, at: u32) -> Option<T> {
+        self.names.get(&(self.source.number(path)?, at)).copied()
+    }
+
+    /// The method that the call at a range of a source file selects, with its arguments as a tuple.
+    #[must_use]
+    pub fn selection(&self, path: &str, lo: u32, hi: u32) -> Option<(D, T)> {
+        let (file, id) = self.nodes.get(&(self.source.number(path)?, lo, hi))?;
+        self.answers.callee.get(&pair(*file, *id)).copied()
     }
 
     /// The definitions and the types of the crate.
@@ -250,7 +269,7 @@ impl<'a> Types<'a> {
         file: usize,
         range: &Range<usize>,
     ) -> impl Iterator<Item = (usize, SyntaxNode<'a>)> + use<'a, 's> {
-        let place = self.find(file, range).filter(|(_, id)| *id != NONE);
+        let place = self.find(file, range).filter(|(file, _)| *file != NO);
         let place = place.and_then(|(file, id)| {
             let (_, tree) = self.source.krate.files().nth(file as usize)?;
             let parents = self.parents[file as usize].get_or_init(|| tree.parents());
@@ -416,10 +435,10 @@ impl<'a> Types<'a> {
         Some((count, counted, lifetimes))
     }
 
-    /// Whether the crate defines a `macro_rules!` macro with this name.
+    /// Whether the active code of the crate defines a macro with this name.
     #[must_use]
     pub fn defines_macro(&self, name: &str) -> bool {
-        self.macros.contains(name)
+        self.source.krate.defines_macro(name.as_bytes())
     }
 
     /// The item of a type of the crate, with the index of its file.
@@ -707,7 +726,7 @@ impl<'a> Typed<'a> {
     /// The type of an expression, of a type or of a name that a pattern binds.
     fn term(&self, node: SyntaxNode<'_>) -> Option<T> {
         match self.read(&node.range()) {
-            Some((_, NONE)) => None,
+            Some((NO, _)) => None,
             Some((file, id)) => Some(self.types.answers.ty[file as usize][id as usize]),
             None => self
                 .bound(node.range().start)

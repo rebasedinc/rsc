@@ -12,6 +12,27 @@ use crate::{
     typed::syntax::{child, words},
 };
 
+/// The items of a `thread_local!` call. The rules of the library also give the storage, which depends on the platform and
+/// which no code can name.
+const THREAD_LOCAL: &str = "{
+    () => {};
+    ($(#[$($a:tt)*])* $v:vis static $n:ident: $t:ty = const $i:block $(; $($rest:tt)*)?) => {
+        $(#[$($a)*])* $v const $n: ::std::thread::LocalKey<$t> = loop { const _: $t = $i; };
+        $(::std::thread_local! { $($rest)* })?
+    };
+    ($(#[$($a:tt)*])* $v:vis static $n:ident: $t:ty = $i:expr $(; $($rest:tt)*)?) => {
+        $(#[$($a)*])* $v const $n: ::std::thread::LocalKey<$t> = loop { fn _init() -> $t { $i } };
+        $(::std::thread_local! { $($rest)* })?
+    };
+}";
+/// The value of a `pin!` call. The library keeps its value in a `super let`.
+const PIN: &str = "{ ($e:expr $(,)?) => { unsafe { ::core::pin::Pin::new_unchecked(&mut { $e }) } }; }";
+/// The value of a `ready!` call.
+const READY: &str = "{ ($e:expr) => { match $e {
+    ::core::task::Poll::Ready(t) => t,
+    ::core::task::Poll::Pending => return ::core::task::Poll::Pending,
+} }; }";
+
 impl Source<'_> {
     /// The rules of a macro of the crate: its group without comments, with one space where the source has a gap. `None` for
     /// a `macro` item, and for rules that have the `$crate` of a macro of another crate.
@@ -64,16 +85,21 @@ impl Source<'_> {
 
 impl Store {
     /// The macro at a path from the root of another crate, for [`rsc_resolve::expand::Expanded::read`]. The engine knows
-    /// each macro of the standard library by its name, so another path to one gives a call with that name.
+    /// most macros of the standard library by their name, so another path to one gives a call with that name.
     #[must_use]
     pub fn macro_at(&self, path: &str) -> Option<Foreign<'_>> {
-        if matches!(path.split("::").next(), Some("std" | "core" | "alloc")) {
-            return None;
-        }
+        let (path, own) = match path {
+            "std::thread_local" | "std::prelude::v1::thread_local" => ("std::thread_local", Some(THREAD_LOCAL)),
+            "std::pin::pin" | "core::pin::pin" => (path, Some(PIN)),
+            "std::task::ready" | "core::task::ready" => (path, Some(READY)),
+            _ if matches!(path.split("::").next(), Some("std" | "core" | "alloc")) => return None,
+            _ => (path, None),
+        };
         let d = self.paths(path).into_iter().find(|d| self.kind(*d) == Kind::Macro)?;
         let ((root, _), std) = (self.krate(d), self.known("crate std"));
         let editions = [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024];
         let (rules, edition) = match self.def(d).of {
+            _ if let Some(own) = own => (Cow::Borrowed(own), Edition::E2024),
             NO if std != NO && self.krate(std).0 == root => {
                 let rules = format!("{{($($t:tt)*)=>{{::std::{}!{{$($t)*}}}}}}", self.text(d));
                 (Cow::Owned(rules), Edition::E2024)

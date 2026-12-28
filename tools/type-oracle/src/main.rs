@@ -3,10 +3,11 @@
 //! and each crate that they use. `TYPE_ORACLE` names a directory for the results of this run.
 //!
 //! The first crate gives `library.types`, the record of the standard library. Each other library writes its record
-//! beside its metadata. rsc-analysis makes it from the source, as it does for a user.
+//! beside its metadata. rsc-analysis makes it from the source, as it does for a user. The last crate has the name
+//! `records` and uses each of these libraries. There, rustc judges each definition of each record.
 //!
-//! Each wrong type is a warning at its expression. `rows.tsv` gets one row for each crate of the workspace: its name, then
-//! the number of expressions with an exact type, a type with an unknown part, no type and a wrong type.
+//! `rows.tsv` gets rows with the name of a crate, the subject, and the number of answers in each [class](CLASSES).
+//! `gaps.tsv` gets a line for each answer that is not exact. A wrong type is also a warning at its expression.
 
 #![feature(rustc_private)]
 
@@ -20,6 +21,7 @@ extern crate rustc_structures;
 
 #[path = "../../../crates/rsc-analysis/rustc/record.rs"]
 mod record;
+mod records;
 
 use std::{
     collections::BTreeMap,
@@ -30,32 +32,79 @@ use std::{
 
 use record::Writer;
 use rsc_analysis::{
-    store::{self, K, NO, Store, T},
+    store::{self, D, K, NO, Store, T},
     typed::{Source, Types, record},
 };
-use rsc_resolve::{Crate, Input, expand::Expanded};
+use rsc_resolve::{
+    Crate, Input,
+    expand::{Expanded, OUT_DIR},
+};
 use rsc_syntax::Edition;
 use rustc_driver::{Callbacks, Compilation};
 use rustc_hir::{
     self as hir,
+    def::Res,
     def_id::{DefId, LOCAL_CRATE},
     intravisit::{self, Visitor},
 };
 use rustc_interface::interface::Compiler;
 use rustc_middle::ty::{self, TyCtxt};
-use rustc_span::{FileName, Span, Symbol, edition};
+use rustc_span::{BytePos, FileName, Span, Symbol, edition};
 use rustc_structures::CrateType;
 
 const RUN: &str = "TYPE_ORACLE";
 
-/// The expressions of each file by their first and their last byte, with the types that rustc gives to their copies, each
-/// before and after its adjustments.
-type Rows<'tcx> = BTreeMap<PathBuf, BTreeMap<(usize, usize), Row<'tcx>>>;
+/// The names of the classes: rustc gives the same answer, the answer has an unknown part, there is none, or it is wrong.
+const CLASSES: [&str; 4] = ["exact", "part", "none", "wrong"];
+const EXACT: usize = 0;
+const PART: usize = 1;
+const NONE: usize = 2;
+const WRONG: usize = 3;
 
+/// The number of answers in each class for each crate and subject, and a line for each answer that is not exact.
+#[derive(Default)]
+struct Report {
+    rows: BTreeMap<(String, &'static str), [usize; 4]>,
+    gaps: String,
+}
+
+impl Report {
+    fn add(&mut self, krate: &str, subject: &'static str, class: usize, text: impl FnOnce() -> String) {
+        self.rows.entry((krate.to_owned(), subject)).or_default()[class] += 1;
+        if class != EXACT {
+            self.gaps += &format!("{subject}\t{}\t{krate}\t{}\n", CLASSES[class], text());
+        }
+    }
+
+    fn write(&self, run: &Path) -> Result<(), String> {
+        let rows = self.rows.iter().map(|((krate, subject), counts)| {
+            let counts = counts.map(|n| n.to_string()).join("\t");
+            format!("{krate}\t{subject}\t{counts}\n")
+        });
+        append(&run.join("rows.tsv"), &rows.collect::<String>())?;
+        append(&run.join("gaps.tsv"), &self.gaps)
+    }
+}
+
+/// Add text to a file. Several crates do this at one time.
+fn append(to: &Path, text: &str) -> Result<(), String> {
+    let file = fs::File::options().create(true).append(true).open(to);
+    file.and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// The expressions and the bound names of each file by their first and their last byte.
+type Rows<'tcx> = BTreeMap<PathBuf, BTreeMap<(usize, usize, bool), Row<'tcx>>>;
+
+/// What rustc gives to the copies of an expression, or of a name that a pattern binds. The expansions of a macro can give
+/// one place several types, each with the generics of its own item.
 struct Row<'tcx> {
+    node: hir::HirId,
     span: Span,
-    /// The expansions of a macro can give one place several types, each with the generics of its own item.
+    /// Each type before and after its adjustments.
     types: Vec<(DefId, [ty::Ty<'tcx>; 2])>,
+    /// The method that a call selects. The call has no parentheses around it.
+    methods: Vec<(DefId, (usize, usize), DefId, ty::GenericArgs<'tcx>)>,
 }
 
 struct Oracle;
@@ -93,7 +142,7 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
         .as_ref()
         .and_then(|f| f.local_path())
         .ok_or("the crate has no file")?;
-    let (Some(base), Some(name)) = (root.parent(), root.file_name().and_then(|n| n.to_str())) else {
+    let (Some(base), Some(file)) = (root.parent(), root.file_name().and_then(|n| n.to_str())) else {
         return Err("the crate has no file name".into());
     };
     let cfg = |name: &str, value: Option<&str>| {
@@ -112,6 +161,10 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
         cfg: &cfg,
     };
     let library = fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+    let name = tcx.crate_name(LOCAL_CRATE);
+    if name.as_str() == "records" {
+        return records::compare(tcx, &library)?.write(run);
+    }
     let mut store = Store::read(&library).map_err(|e| e.to_string())?;
     for (name, entry) in tcx.sess.opts.externs.iter() {
         let path = entry.files().and_then(|mut files| files.next());
@@ -122,21 +175,31 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
             store.know(&format!("crate {name}"), root);
         }
     }
-    let mut load = |path: &str| Some(&*fs::read(base.join(path)).ok()?.leak());
-    let expanded = Expanded::read("crate", name, input, &|path| store.macro_at(path), &mut load, || false);
+    // The files of the build script have another name in rsc-analysis.
+    let made = env::var_os(&OUT_DIR[1..]).unwrap_or_default();
+    let mut load = |path: &str| {
+        let path = match path.strip_prefix(OUT_DIR) {
+            Some(rest) => PathBuf::from(made.clone()).join(rest.trim_start_matches('/')),
+            None => base.join(path),
+        };
+        Some(&*fs::read(path).ok()?.leak())
+    };
+    let expanded = Expanded::read("crate", file, input, &|path| store.macro_at(path), &mut load, || false);
     let code = expanded.as_ref().ok().map(Expanded::facts);
     let facts = match (&expanded, &code) {
         (Ok(expanded), Some(code)) => expanded.written(code),
-        _ => Crate::read(name, &input, &mut load),
+        _ => Crate::read(file, &input, &mut load),
     };
     let source = Source::new(code.as_ref().unwrap_or(&facts));
-    let name = tcx.crate_name(LOCAL_CRATE);
-    if tcx.crate_types().contains(&CrateType::Rlib)
-        && let Some(out) = &tcx.sess.io.output_dir
-    {
-        let bytes = record(name.as_str(), &source, store.clone()).map_err(|e| e.to_string())?;
-        let file = format!("lib{name}{}.types", tcx.sess.opts.cg.extra_filename);
-        write(&out.join(file), bytes)?;
+    if let Some(out) = &tcx.sess.io.output_dir {
+        let file = out.join(format!("lib{name}{}.types", tcx.sess.opts.cg.extra_filename));
+        if tcx.crate_types().contains(&CrateType::Rlib) {
+            write(
+                &file,
+                record(name.as_str(), &source, store.clone()).map_err(|e| e.to_string())?,
+            )?;
+        }
+        append(&run.join("records"), &format!("{}\n", file.display()))?;
     }
     if env::var_os("CARGO_PRIMARY_PACKAGE").is_none() {
         return Ok(());
@@ -157,48 +220,101 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
         };
         body.visit_body(tcx.hir_body_owned_by(owner));
     }
-    let mut counts = [0; 4];
+    let mut report = Report::default();
     for (path, rows) in &rows {
-        let path = path.strip_prefix(base).unwrap_or(path);
-        let path = path
-            .iter()
-            .map(|part| part.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        for (&(lo, hi), row) in rows {
-            let own = types.at(&path, lo as u32, hi as u32).filter(|[t, _]| *t != NO);
-            let Some(own) = own else {
-                counts[2] += 1;
-                continue;
+        let (dir, path) = match path.strip_prefix(&made) {
+            Ok(rest) if !made.is_empty() => (Some(OUT_DIR.into()), rest),
+            _ => (None, path.strip_prefix(base).unwrap_or(path)),
+        };
+        let parts = dir.into_iter().chain(path.iter().map(|part| part.to_string_lossy()));
+        let path = parts.collect::<Vec<_>>().join("/");
+        for (&(lo, hi, binding), row) in rows {
+            let (store, lo, hi) = (types.store(), lo as u32, hi as u32);
+            let text = || format!("{path}\t{lo}\t{hi}\t{}", what(tcx, row));
+            let own = if binding {
+                types.binding(&path, lo).map(|t| [t; 2])
+            } else {
+                types.at(&path, lo, hi)
             };
-            let store = types.store();
-            let mut class = 0;
-            let types = (row.types.iter()).flat_map(|&(owner, types)| types.map(|t| (owner, t)));
-            for (i, (own, (owner, t))) in own.into_iter().cycle().zip(types).enumerate() {
+            let own = own.filter(|[t, _]| *t != NO && store.t.kind(*t) != K::Error);
+            // Only copies with one type or one method have an answer.
+            let first = row.types.first().map(|(owner, [t, _])| writer.ty(*t, *owner));
+            let several = row
+                .types
+                .iter()
+                .any(|(owner, [t, _])| Some(writer.ty(*t, *owner)) != first);
+            let mut class = if own.is_some() || several { EXACT } else { NONE };
+            let copies = row.types.iter().flat_map(|(owner, types)| types.map(|t| (*owner, t)));
+            for (i, (own, (owner, t))) in own.into_iter().flatten().cycle().zip(copies).enumerate() {
                 let rustc = writer.ty(t, owner);
-                match verdict((&store, own), (&writer.store, rustc)) {
-                    Some(exact) if i % 2 == 0 => class = class.max(usize::from(!exact)),
-                    None if class < 3 => {
-                        let own = store.show(own, &|d| store.path_of(d));
-                        let after = if i % 2 == 0 { "" } else { " after its adjustment" };
-                        let text = format!("rsc-analysis gives `{own}`{after}, and rustc `{t}`");
-                        tcx.dcx().span_warn(row.span, text);
-                        class = 3;
-                    }
-                    _ => {}
+                let new = verdict((&store, own), (&writer.store, rustc));
+                let after = if i % 2 == 0 { "" } else { " after its adjustment" };
+                if new == WRONG && class < WRONG {
+                    let own = store.show(own, &|d| store.path_of(d));
+                    let text = format!("rsc-analysis gives `{own}`{after}, and rustc `{t}`");
+                    tcx.dcx().span_warn(row.span, text);
                 }
+                class = class.max(if new == WRONG || after.is_empty() { new } else { EXACT });
             }
-            counts[if store.t.kind(own[0]) == K::Error { 2 } else { class }] += 1;
+            report.add(name.as_str(), if binding { "names" } else { "types" }, class, text);
+            let mut class = EXACT;
+            let copies = row.methods.iter().map(|&(owner, _, method, given)| {
+                let args = writer.args(given.iter(), owner);
+                (writer.def(method), writer.store.t.make(K::Tuple, &[], &args))
+            });
+            let copies: Vec<(D, T)> = copies.collect();
+            let several = |part: fn(&(D, T)) -> u32| copies.iter().any(|copy| part(copy) != part(&copies[0]));
+            let several = [several(|copy| copy.0), several(|copy| copy.1)];
+            for (&(_, (lo, hi), method, given), &(rustc, args)) in row.methods.iter().zip(&copies) {
+                let Some((d, own)) = types.selection(&path, lo as u32, hi as u32) else {
+                    class = class.max(if several[0] { EXACT } else { NONE });
+                    continue;
+                };
+                let same = store.path_of(d) == writer.store.path_of(rustc);
+                let new = match verdict((&store, own), (&writer.store, args)) {
+                    _ if !same => WRONG,
+                    PART if several[1] => EXACT,
+                    new => new,
+                };
+                if new == WRONG && class < WRONG {
+                    let own = store.path_of(d) + " with " + &store.show(own, &|d| store.path_of(d));
+                    let theirs = tcx.def_path_str_with_args(method, given);
+                    tcx.dcx()
+                        .span_warn(row.span, format!("rsc-analysis selects `{own}`, and rustc `{theirs}`"));
+                }
+                class = class.max(new);
+            }
+            if !row.methods.is_empty() {
+                report.add(name.as_str(), "methods", class, text);
+            }
         }
     }
-    let mut out = fs::File::options()
-        .create(true)
-        .append(true)
-        .open(run.join("rows.tsv"))
-        .map_err(|e| e.to_string())?;
-    let counts = counts.map(|n: usize| n.to_string()).join("\t");
-    out.write_all(format!("{name}\t{counts}\n").as_bytes())
-        .map_err(|e| e.to_string())
+    report.write(run)
+}
+
+/// What stands at a place, for the search of the cause of a gap.
+fn what(tcx: TyCtxt<'_>, row: &Row<'_>) -> String {
+    let (hir::Node::Expr(e), Some((owner, _))) = (tcx.hir_node(row.node), row.types.first()) else {
+        return "binding".into();
+    };
+    let types = tcx.typeck(owner.expect_local());
+    let named = |d| tcx.def_path_str(d);
+    match e.kind {
+        hir::ExprKind::MethodCall(..) => format!(
+            "method {}",
+            types.type_dependent_def_id(e.hir_id).map_or_else(String::new, named)
+        ),
+        hir::ExprKind::Path(ref path) => match types.qpath_res(path, e.hir_id) {
+            Res::Local(id) => format!("local {}", place(tcx, tcx.hir_span(id)).map_or(0, |(_, (lo, _))| lo)),
+            Res::Def(kind, d) => format!("{} {}", kind.descr(d), named(d)),
+            other => format!("{other:?}"),
+        },
+        hir::ExprKind::Field(_, name) => format!("field {name}"),
+        hir::ExprKind::Call(..) => "call".into(),
+        hir::ExprKind::Closure(_) => "closure".into(),
+        hir::ExprKind::Lit(_) => "literal".into(),
+        _ => "other".into(),
+    }
 }
 
 /// The file, the first and the last byte of code that the source writes. Code from a macro has none.
@@ -212,10 +328,10 @@ fn place(tcx: TyCtxt<'_>, span: Span) -> Option<(PathBuf, (usize, usize))> {
     Some((name.local_path()?.to_owned(), (at(span.lo()), at(span.hi()))))
 }
 
-/// Whether an answer is the type of rustc in full. An answer with an unknown part gives false, a wrong one none.
-fn verdict((own, a): (&Store, T), (rustc, b): (&Store, T)) -> Option<bool> {
+/// The class of an answer against the term of rustc.
+fn verdict((own, a): (&Store, T), (rustc, b): (&Store, T)) -> usize {
     if own.t.kind(a) == K::Error {
-        return Some(false);
+        return PART;
     }
     let head = |s: &Store, t: T| s.head(t, &|d| s.path_of(d));
     // The clauses of a `dyn` type have the order of their definitions, which differs between the stores.
@@ -227,14 +343,14 @@ fn verdict((own, a): (&Store, T), (rustc, b): (&Store, T)) -> Option<bool> {
         parts
     };
     let (x, y) = (parts(own, a), parts(rustc, b));
-    let same = own.t.kind(a) == rustc.t.kind(b) && x.len() == y.len() && head(own, a) == head(rustc, b);
-    let mut pairs = x.into_iter().zip(y);
-    pairs.try_fold(same.then_some(true)?, |exact, (a, b)| {
-        Some(verdict((own, a), (rustc, b))? && exact)
-    })
+    if own.t.kind(a) != rustc.t.kind(b) || x.len() != y.len() || head(own, a) != head(rustc, b) {
+        return WRONG;
+    }
+    let pairs = x.into_iter().zip(y);
+    pairs.map(|(a, b)| verdict((own, a), (rustc, b))).max().unwrap_or(EXACT)
 }
 
-/// Collects the type of each expression of one body.
+/// Collects the types and the methods of one body.
 struct Body<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     owner: DefId,
@@ -244,6 +360,27 @@ struct Body<'a, 'tcx> {
     around: Option<(PathBuf, (usize, usize))>,
 }
 
+impl<'tcx> Body<'_, 'tcx> {
+    fn add(
+        &mut self,
+        path: PathBuf,
+        at: (usize, usize, bool),
+        (node, span): (hir::HirId, Span),
+        types: [ty::Ty<'tcx>; 2],
+    ) -> &mut Row<'tcx> {
+        let row = self.rows.entry(path).or_default().entry(at).or_insert(Row {
+            node,
+            span,
+            types: Vec::new(),
+            methods: Vec::new(),
+        });
+        if !row.types.contains(&(self.owner, types)) {
+            row.types.push((self.owner, types));
+        }
+        row
+    }
+}
+
 impl<'tcx> Visitor<'tcx> for Body<'_, 'tcx> {
     fn visit_nested_body(&mut self, id: hir::BodyId) {
         self.visit_body(self.tcx.hir_body(id));
@@ -251,6 +388,19 @@ impl<'tcx> Visitor<'tcx> for Body<'_, 'tcx> {
 
     // A constant such as the length of an array is a body of its own.
     fn visit_anon_const(&mut self, _: &'tcx hir::AnonConst) {}
+
+    fn visit_pat(&mut self, p: &'tcx hir::Pat<'tcx>) {
+        // `(a, b) = c` binds a name `lhs` at the places of `a` and `b`.
+        let text = |span| self.tcx.sess.source_map().span_to_snippet(span).unwrap_or_default();
+        if let hir::PatKind::Binding(_, _, name, _) = p.kind
+            && text(name.span).trim_start_matches("r#") == name.as_str()
+            && let Some((path, (lo, hi))) = place(self.tcx, name.span)
+            && let Some(ty) = self.types.node_type_opt(p.hir_id)
+        {
+            self.add(path, (lo, hi, true), (p.hir_id, name.span), [ty; 2]);
+        }
+        intravisit::walk_pat(self, p);
+    }
 
     fn visit_expr(&mut self, e: &'tcx hir::Expr<'tcx>) {
         // `(a, b) = c` gives an assignment of a new name to `a` at the place of `a`.
@@ -274,21 +424,32 @@ impl<'tcx> Visitor<'tcx> for Body<'_, 'tcx> {
             hir::ExprKind::Call(..) => !text().ends_with(')'),
             _ => false,
         };
-        let place = place(self.tcx, e.span).filter(|_| !made);
+        // `$name::new` can start at the `$` in the rules of the macro.
+        let start = e.span.with_hi(e.span.lo() + BytePos(1));
+        let start = self.tcx.sess.source_map().span_to_snippet(start);
+        let place = place(self.tcx, e.span).filter(|_| !made && start.as_deref() != Ok("$"));
         // An operator such as `?` gives several expressions at one place. The outer one is the one in the source.
         if place.is_some()
             && place != self.around
             && let Some((path, range)) = place.clone()
             && let Some(ty) = self.types.node_type_opt(e.hir_id)
         {
-            let row = self.rows.entry(path).or_default().entry(range).or_insert(Row {
-                span: e.span,
-                types: Vec::new(),
+            let after = self.types.expr_ty_adjusted_opt(e).unwrap_or(ty);
+            let method = self.types.type_dependent_def_id(e.hir_id).and_then(|d| {
+                let hir::ExprKind::MethodCall(_, receiver, _, end) = e.kind else {
+                    return None;
+                };
+                let start = if end.hi() == e.span.hi() {
+                    e.span
+                } else {
+                    receiver.span.source_callsite()
+                };
+                let (_, call) = self::place(self.tcx, e.span.with_lo(start.lo()).with_hi(end.hi()))?;
+                Some((self.owner, call, d, self.types.node_args(e.hir_id)))
             });
-            let types = (self.owner, [ty, self.types.expr_ty_adjusted_opt(e).unwrap_or(ty)]);
-            if !row.types.contains(&types) {
-                row.types.push(types);
-            }
+            let row = self.add(path, (range.0, range.1, false), (e.hir_id, e.span), [ty, after]);
+            row.methods
+                .extend(method.filter(|method| !row.methods.contains(method)));
         }
         let around = place.or_else(|| self.around.clone());
         let around = std::mem::replace(&mut self.around, around);

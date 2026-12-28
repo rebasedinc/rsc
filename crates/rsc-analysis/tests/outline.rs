@@ -23,6 +23,7 @@ mod inline { fn inner() {« »} }
 fn outer() { let x = 1; fn nested() {« »} { impl Unit { fn local() {« »} } } }
 fn imports() { use std::fmt; }
 fn expands() { adds!(); }
+fn includes() { include!("block.rs"); }
 fn captures() { gives! { fn given() {} } }
 fn constant() -> u8 { block!() }
 fn undecided() { #[cfg(open)] let x = 1; }
@@ -49,7 +50,11 @@ cfg_if::cfg_if! { if #[cfg(all())] { fn chosen() { 1; } } }
         cfg: &|name, _| (name != "open").then_some(false),
     };
     let hidden = |source: &str| {
-        let load = |path: &str| (path == "lib.rs").then_some(source.as_bytes());
+        let load = |path: &str| match path {
+            "lib.rs" => Some(source.as_bytes()),
+            "block.rs" => Some(&b"{ impl Copy for Unit {} }"[..]),
+            _ => None,
+        };
         let expanded = Expanded::read("case", "lib.rs", input, &|_| None, load, || false).expect("a crate");
         let code = expanded.facts();
         let facts = expanded.written(&code);

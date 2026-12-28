@@ -356,12 +356,12 @@ Code below an attribute macro, such as `#[tokio::main]`, has the types that it h
 | A name of the prelude, such as `Vec`, below a glob import of such a crate | The import can hide the name. |
 | A name of an item whose `cfg` the host cannot decide | The name can also come from the prelude or from another crate. |
 | The output of a procedural macro, or of a macro of a crate without a record | The expansion does not have its rules. |
-| A call with a constant in its path, such as `s.as_chunks::<3>()` | The analysis does not read that constant yet. |
+| A constant between angle brackets, such as the `3` in `s.as_chunks::<3>()` | The analysis reads its value, but not its type. |
 
 [`Store::standard()`](../../crates/rsc-analysis/src/standard.rs) holds the definitions of the standard library for `x86_64-unknown-linux-gnu`. Each host gives the same findings.
 [`cargo xtask std-types`](../../xtask/src/compare.rs) writes this record from the pinned compiler. `typed::record` makes the record of another crate from its source.
 A host that links another compiler, 1.100 or later, writes the record of that toolchain with the text in [`WRITER`](../../crates/rsc-analysis/src/standard.rs).
-`cargo xtask compare-types DIRECTORY...` compares the type of each expression with the pinned compiler. One wrong type fails the command.
+`cargo xtask compare-types DIRECTORY...` compares each answer with the pinned compiler. An answer is the type of an expression or a name, the method of a call, or the signature of a public item. One wrong answer fails the command.
 
 A constant expression has the value that the pinned `ConstEvalCtxt` gives it.
 A message prints a type as the driver does: each type by its name and each lifetime as `'_`.

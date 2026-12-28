@@ -53,7 +53,8 @@ impl<'tcx> Writer<'tcx> {
         self.store.names.add(name.as_str())
     }
 
-    fn def(&mut self, id: DefId) -> D {
+    /// The row of a definition.
+    pub(crate) fn def(&mut self, id: DefId) -> D {
         let tcx = self.tcx;
         let kind = tcx.def_kind(id);
         if matches!(kind, DefKind::Ctor(..) | DefKind::ForeignMod) {
@@ -131,7 +132,8 @@ impl<'tcx> Writer<'tcx> {
         indices
     }
 
-    fn args(&mut self, args: impl Iterator<Item = ty::GenericArg<'tcx>>, owner: DefId) -> Vec<T> {
+    /// The terms of some arguments without the lifetimes.
+    pub(crate) fn args(&mut self, args: impl Iterator<Item = ty::GenericArg<'tcx>>, owner: DefId) -> Vec<T> {
         let term = |a: ty::GenericArg<'tcx>| match a.kind() {
             GenericArgKind::Type(t) => Some(self.ty(t, owner)),
             GenericArgKind::Const(c) => Some(self.constant(c, owner)),

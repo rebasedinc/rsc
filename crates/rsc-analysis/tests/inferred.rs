@@ -61,6 +61,19 @@ fn std(name: &'static str, args: &[Ty]) -> Ty {
     Ty::Std(name, args.to_vec())
 }
 
+/// The standard library and the records of these crates. A crate can use the ones before it.
+fn store_of(crates: &[(&str, &str)]) -> Store {
+    let mut store = Store::standard();
+    for &(name, source) in crates {
+        let record = check_record::with(source, &store, |_, code| typed::record(name, code, store.clone()));
+        let record = record.expect("a complete record");
+        let load = &mut |of: &str| (of == name).then(|| record.clone());
+        let root = store.load(name, load).expect("a complete record");
+        store.know(&format!("crate {name}"), root);
+    }
+    store
+}
+
 /// The type of the marked expression as rustc prints it.
 fn shown(edition: Edition, marked: &str) -> Option<String> {
     ask_in(edition, marked, |_, typed, n| typed.display(&typed.ty(n)?))
@@ -132,6 +145,20 @@ fn types() {
             "(bool, u8)",
         ),
         ("fn f(a: u8) { { const a: bool = true; let x = «a»; } }", "bool"),
+        // An impl can name its type by an alias, before the source gives the default of a parameter in it.
+        (
+            "trait T { fn end(self) -> u8; } impl<I, E> T for R<I, E> { fn end(self) -> u8 { 1 } } type R<I, E> = Result<I, W<E>>; enum W<A, B = A> { X(A), Y(B) } fn f(a: R<u8, u16>) { «a.end()»; }",
+            "u8",
+        ),
+        // A path can name an item of an associated type.
+        (
+            "trait A { type B: C; } trait C { fn c() -> u8; } fn f<T: A>() { «<T as A>::B::c()»; }",
+            "u8",
+        ),
+        (
+            "trait A { type B: A; fn c() -> u8; } fn f<T: A>() { «T::B::B::c()»; }",
+            "u8",
+        ),
         // A later use decides an open type.
         ("fn f() { let mut a = Vec::new(); a.push(1u8); «a»; }", "Vec<u8>"),
         (
@@ -144,6 +171,16 @@ fn types() {
         ("fn f<T>(a: T) { let x = «a»; }", "T"),
         ("fn f<const N: u8>() { «N»; }", "u8"),
         ("struct S; impl S { const N: u8 = 1; } fn f() { «S::N»; }", "u8"),
+        // The header of an impl can name a constant that a later impl also has.
+        (
+            "struct A; struct B; impl A { const N: usize = 4; } trait T { type O; } impl T for [u8; A::N] { type O = u16; } impl B { const N: usize = 5; } fn f(a: <[u8; 4] as T>::O) { «a»; }",
+            "u16",
+        ),
+        // An assignment can take a tuple apart, and a part of it borrows a mutable reference again.
+        (
+            "fn g() -> (u8, &'static mut [u16]) { todo!() } fn f(mut a: u8, mut b: &mut [u16]) { (a, b) = g(); «b[0]»; }",
+            "u16",
+        ),
         ("fn f() { let g = |a: u8| «a»; }", "u8"),
         ("fn f(a: &[u8; 2]) { let [x, ..] = a; let y = «x»; }", "&u8"),
         // The implementation of the operator states the result.
@@ -298,6 +335,41 @@ fn types() {
             "",
         ),
         ("use std::iter::Iterator::Item; fn f(a: Item) { «a»; }", ""),
+        // A name of the prelude can start an import.
+        (
+            "use Option::{self as State, Some as Go}; fn f(a: State<u8>) { «(a, Go(1u16))»; }",
+            "(Option<u8>, Option<u16>)",
+        ),
+        // `core::primitive` has the types that no item declares.
+        (
+            "use core::primitive::bool as b; fn f(a: b) { «(a, std::primitive::u8::MAX)»; }",
+            "(bool, u8)",
+        ),
+        // Only a trait can have the item of an open type.
+        ("fn f() -> Vec<u8> { «<_>::default()» }", "Vec<u8>"),
+        // A macro of the tests does not hide the one of the library.
+        (
+            "#[cfg(any())] mod tests { macro_rules! assert_eq { ($($t:tt)*) => {} } } fn f(a: &[u8]) { assert_eq!(«a.first()», None); }",
+            "Option<&u8>",
+        ),
+        // The value of a macro of the library that is no `macro_rules!` item.
+        (
+            "fn f(a: String) { let b = std::pin::pin!(a); «b.as_ref()»; }",
+            "Pin<&String>",
+        ),
+        (
+            "use std::{pin::Pin, task::*}; fn f<F: Future<Output = u8>>(a: Pin<&mut F>, b: &mut Context) -> Poll<()> { let c = ready!(a.poll(b)); «Poll::Ready(c)»; Poll::Pending }",
+            "Poll<u8>",
+        ),
+        (
+            "fn f(a: &[u8]) { let b = cfg_select! { any() => { 1u8 } _ => { a.len() } }; «b»; }",
+            "usize",
+        ),
+        // The library makes a constant of each name, and hides the storage.
+        (
+            "use std::cell::Cell; thread_local! { static A: Cell<u8> = const { Cell::new(1) }; static B: u16 = 2; } fn f() { «(A.with(|a| a.get()), &B)»; }",
+            "(u8, &LocalKey<u16>)",
+        ),
         // The method decides the type of the parameter before the argument does.
         (
             "trait Same<R: ?Sized = Self> { fn same<'a>(&self, r: &'a R) -> &'a R; } impl<T> Same for [T] { fn same<'a>(&self, r: &'a Self) -> &'a Self { r } } fn f(a: &[u8], b: &[u8; 2]) { «a.same(b)»; }",
@@ -312,6 +384,67 @@ fn types() {
     let array = "fn f(a: [u8; 2]) { «a.into_iter().next()»; }";
     let found = [Edition::E2018, Edition::E2021].map(|edition| shown(edition, array));
     assert_eq!(found, [Some("Option<&u8>".to_owned()), Some("Option<u8>".to_owned())]);
+}
+
+/// Contract: the length of an array is the value that rustc computes, or the array has no type. Defect: a rule takes two
+/// arrays of different lengths for one type, or it misses each array with a named length.
+#[test]
+fn lengths() {
+    let traits = "trait N { const X: usize = 1; } trait M { const X: usize; } struct S<T>(T);";
+    let nested = "1 + {".repeat(12) + "0" + &"}".repeat(12);
+    let cases = [
+        ("struct S; impl S { const N: usize = 3; }", "S::N", "3"),
+        (
+            "mod m { pub struct S; impl S { pub const N: usize = 3; } }",
+            "m::S::N",
+            "3",
+        ),
+        (
+            &format!("{traits} impl M for u16 {{ const X: usize = 2; }}"),
+            "<u16 as M>::X",
+            "2",
+        ),
+        (
+            &format!("{traits} impl M for u16 {{ const X: usize = 2; }} impl N for u16 {{}}"),
+            "<u16 as N>::X",
+            "1",
+        ),
+        (
+            &format!("{traits} impl M for S<u8> {{ const X: usize = 4; }} impl M for S<u16> {{ const X: usize = 5; }}"),
+            "<S<u16> as M>::X",
+            "5",
+        ),
+        (
+            "trait N { const X: usize; } impl<T> N for Vec<T> { const X: usize = 6; } impl N for u8 { const X: usize = <Vec<u8>>::X + 1; }",
+            "u8::X",
+            "7",
+        ),
+        (
+            "trait N { const X: usize; } impl N for u8 { const X: usize = 6; } impl u8 { const X: usize = 7; }",
+            "u8::X",
+            "7",
+        ),
+        ("enum E { A, B, C = 7, D, F }", "E::F as usize", "9"),
+        ("enum E { A, B, C = 7, D, F }", "E::B as usize", "1"),
+        (
+            "const P: usize = 4;",
+            "8 * (P < 8) as usize - P * (P == 8) as usize",
+            "8",
+        ),
+        ("", "200u16 as u8 as usize", "200"),
+        // The length is 44.
+        ("", "300u16 as u8 as usize", ""),
+        ("", &nested, "12"),
+        // The compiler gives an error.
+        ("const A: usize = B + B; const B: usize = A + A;", "A", ""),
+        ("use std::mem;", "size_of::<char>() * mem::size_of::<usize>()", "16"),
+        ("const fn size_of<T>() -> usize { 1 }", "size_of::<char>()", ""),
+    ];
+    for (items, length, expected) in cases {
+        let found = shown(Edition::E2024, &format!("{items} fn f(a: [u8; {length}]) {{ «a»; }}"));
+        let expected = (!expected.is_empty()).then(|| format!("[u8; {expected}]"));
+        assert_eq!(found, expected, "{items} {length}");
+    }
 }
 
 /// Contract: an iterator shows its item, and a trait of the crate with the name `Iterator` gives none. Defect: a rule on
@@ -462,6 +595,11 @@ fn coercions() {
             "trait A { type X: ?Sized; } impl A for u8 { type X = [u8; 2]; } impl A for u16 { type X = [u8]; } struct S<T: A> { x: T::X } fn f(a: &S<u8>) -> &S<u16> { «a» }",
             Some(true),
         ),
+        // A supertrait gives a `dyn` type the value of its associated type.
+        (
+            "trait A: Iterator<Item = u8> {} fn f(a: Vec<&'static dyn A>) -> Vec<&'static dyn A<Item = u8>> { «a» }",
+            Some(false),
+        ),
         // An unknown method, field or operator can borrow the value.
         ("fn f(a: String) { «a».call(); }", None),
         (
@@ -494,6 +632,11 @@ fn coercions() {
         ),
         (
             "fn f(a: &mut Vec<Option<u8>>) { match «a»[0] { Some(ref mut b) => {} None => {} } }",
+            Some((1, true)),
+        ),
+        // A coercion borrows a mutable reference again, also behind an index.
+        (
+            "fn g(a: &mut u8) {} fn f(a: &mut Vec<&mut u8>) { g(«a»[0]); }",
             Some((1, true)),
         ),
         // An unknown part inside a type does not change the number. Two unknown types can differ.
@@ -613,6 +756,22 @@ fn traits() {
             "marker::Copy",
             Some(true),
         ),
+        // The derive of an enum names the variant of its default. A packed type and a union copy their fields.
+        (
+            "#[derive(Default)] enum E<T> { #[default] A, B(T) } struct N; fn f(a: E<N>) { «a»; }",
+            "default::Default",
+            Some(true),
+        ),
+        (
+            "#[derive(Clone)] #[repr(packed)] struct S<T>(T); fn f(a: S<String>) { «a»; }",
+            "clone::Clone",
+            Some(false),
+        ),
+        (
+            "#[derive(Clone, Copy)] union U<T> { a: std::mem::ManuallyDrop<T> } fn f(a: U<String>) { «a»; }",
+            "clone::Clone",
+            Some(false),
+        ),
         // The library states that `&Box<[T]>` is no iterator. This says nothing about another type.
         ("fn f(a: &Box<[u8]>) { «a»; }", "iter::Iterator", Some(false)),
         ("fn f(a: &dependency::Value) { «a»; }", "iter::Iterator", None),
@@ -675,6 +834,58 @@ fn selections() {
     for (source, expected) in copies {
         let found = ask(source, |_, typed, n| typed.copied_clone(&typed.ty(n)?));
         assert_eq!(found, expected, "{source}");
+    }
+}
+
+/// Contract: a macro can put one argument into two arms, where its type, the function that it selects or the arguments of
+/// that function differ. What differs is not known. Defect: a rule reads the first arm, and its edit is wrong in the other
+/// one.
+#[test]
+fn copies() {
+    let each = "macro_rules! each { ($a:expr, $i:ident => $e:expr) => { match $a { Ok($i) => $e, Err($i) => $e } }; } ";
+    let cases = [
+        (
+            "Result<u8, u8>",
+            "«i.into()»",
+            Some("u64"),
+            Some(vec![std("u8", &[]), std("u64", &[])]),
+        ),
+        ("Result<u8, u16>", "«i.into()»", Some("u64"), Some(Vec::new())),
+        ("Result<String, Vec<u8>>", "«i.len()»", Some("usize"), None),
+        (
+            "Result<u8, u16>",
+            "drop::<u64>(«i.clone()».into())",
+            None,
+            Some(Vec::new()),
+        ),
+    ];
+    for (of, value, ty, expected) in cases {
+        let result = ty.unwrap_or("()");
+        let source = format!("{each}fn f(a: {of}) -> {result} {{ each!(a, i => {value}) }}");
+        let (shown, selected) = ask(&source, |_, typed, n| {
+            let functions = ["convert::Into::into", "string::String::len", "clone::Clone::clone"];
+            let selected = functions.iter().find_map(|path| typed.selected(n, path));
+            (typed.ty(n).and_then(|t| typed.display(&t)), selected)
+        });
+        assert_eq!((shown.as_deref(), selected), (ty, expected), "{source}");
+    }
+}
+
+/// Contract: the type of a call follows from its own parts, as the pinned `expr_type_is_certain` reads it, unless its
+/// path leaves a generic parameter open. rustc counts a lifetime as one when a `where` clause or the bound of a type names
+/// it. Defect: the edit of `unit_arg` leaves out the type that the code needs.
+#[test]
+fn certainty() {
+    let cases = [
+        ("fn g<'a>(a: &'a u8) {} fn f() { «g(&1)»; }", true),
+        ("fn g<'a>(a: &'a u8) where 'a: 'static {} fn f() { «g(&1)»; }", false),
+        ("fn g(a: impl Into<u8>) {} fn f() { «g(1_u8)»; }", true),
+        ("fn g<'a>(a: impl Into<&'a u8>) {} fn f() { «g(&1)»; }", false),
+        ("fn g<T>() {} fn f() { «g::<u8>()»; }", true),
+        ("fn g<T>() {} fn f() { «g::<_>()»; }", false),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(ask(source, |_, typed, n| typed.certain(n)), expected, "{source}");
     }
 }
 
@@ -889,6 +1100,14 @@ fn records() {
         });
         assert_eq!(found.unwrap_or_default(), expected, "{marked}");
     }
+    // A glob import brings the trait of `use Trait as _` into scope.
+    let prelude = "pub mod prelude { pub use crate::Loud as _; } pub trait Loud { fn loud(&self) -> u16; } \
+                   impl Loud for u8 { fn loud(&self) -> u16 { 1 } }";
+    let marked = "use used::prelude::*; fn f(a: u8) { «a.loud()»; }";
+    let found = ask_with(store_of(&[("used", prelude)]), Edition::E2024, marked, |_, typed, n| {
+        typed.display(&typed.ty(n)?)
+    });
+    assert_eq!(found.as_deref(), Some("u16"));
 }
 
 /// Contract: a call of a macro of another crate has the type of its output, and its `$crate` is the crate that defines it.
@@ -928,14 +1147,7 @@ fn macros_of_other_crates() {
     "#;
     let large = "#[macro_export] macro_rules! large { () => { [VALUES] } }".replace("VALUES", &"1u8, ".repeat(2_000));
     let used = &format!("{used}{large}");
-    let mut store = Store::standard();
-    for (name, source) in [("inner", inner), ("used", used)] {
-        let record = check_record::with(source, &store, |_, code| typed::record(name, code, store.clone()));
-        let record = record.expect("a complete record");
-        let load = &mut |of: &str| (of == name).then(|| record.clone());
-        let root = store.load(name, load).expect("a complete record");
-        store.know(&format!("crate {name}"), root);
-    }
+    let store = store_of(&[("inner", inner), ("used", used)]);
     for (marked, expected) in [
         ("fn f() { let v = «used::error!(\"a {}\", 1)»; }", "Error"),
         ("use used::error; fn f() { let v = «error!(\"a\")»; }", "Error"),

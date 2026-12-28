@@ -25,6 +25,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
+/// The output directory of the build script of a crate in each path that [`Expanded::read`] loads. The host knows the
+/// directory. No path of the host then gets into the result.
+pub const OUT_DIR: &str = "$OUT_DIR";
+
 /// Invocation position selects the output grammar.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Form {
@@ -261,6 +265,8 @@ enum Callee<'a> {
     // The operation and the unit of its declaration. `$crate` in the result names that unit.
     // A declaration without `edition_panic` gives its edition to each panic call of its expansion.
     Builtin(&'a str, usize, Option<rsc_syntax::Edition>),
+    // An operation that reads the value of its operands, and then a file or a variable.
+    Eager(&'a str),
 }
 
 #[derive(Default)]
@@ -279,8 +285,9 @@ impl Round {
 }
 
 impl<'s> Expanded<'s> {
-    /// Expand the active calls of the macros of the crate and of those that `macros` gives. Use a distinct unit for each
-    /// package, target, role and configuration slot. Keep the configuration and source revisions fixed for the request.
+    /// Expand the active calls of the macros of the crate and of those that `macros` gives, and each `include!`. Use a
+    /// distinct unit for each package, target, role and configuration slot. Keep the configuration and source revisions
+    /// fixed for the request.
     ///
     /// # Errors
     /// Cancellation or a request limit discards the view. Other unavailable operations appear in the gaps.
@@ -293,7 +300,9 @@ impl<'s> Expanded<'s> {
         cancel: impl Fn() -> bool,
     ) -> Result<Self, Error> {
         let mut load = load;
-        Self::new(unit, root, input, false).expand(|p| Ok(load(p)), None, macros, cancel)
+        let mut view = Self::new(unit, root, input, false);
+        view.env.insert("OUT_DIR".into(), Ok(Some(OUT_DIR)));
+        view.expand(|p| Ok(load(p)), None, macros, cancel)
     }
 
     fn new(unit: &str, root: &str, input: Input<'s>, traced: bool) -> Self {
@@ -399,7 +408,7 @@ impl<'s> Expanded<'s> {
                 drop(loaded);
                 self.gaps = round.gaps;
                 self.invalidate_duplicates();
-                self.open();
+                self.open(input.cfg);
                 if cancel() {
                     return Err(Error::Cancelled);
                 }
@@ -443,9 +452,9 @@ impl<'s> Expanded<'s> {
 
     /// Give each source file without an expansion the arguments of the standard macros. The two views of the crate share
     /// its tree.
-    fn open(&mut self) {
+    fn open(&mut self, cfg: collect::Cfg<'_>) {
         let trees = || self.files.values().filter_map(|file| file.tree.as_ref());
-        let own: BTreeSet<_> = trees().flat_map(collect::macros).collect();
+        let own: BTreeSet<_> = trees().flat_map(|tree| collect::macros(tree, cfg)).collect();
         for file in self
             .files
             .values_mut()
@@ -501,7 +510,7 @@ impl<'s> Expanded<'s> {
     /// a larger number than the call around it, so the walk ends.
     pub fn outer<'a>(&'a self, mut place: &'a Span) -> Option<&'a Span> {
         while let Some(call) = place.context.checked_sub(1) {
-            place = &self.calls.get(call)?.site;
+            place = &self.call(call)?.site;
         }
         Some(place)
     }
@@ -757,6 +766,7 @@ impl<'s> Expanded<'s> {
         budget: &mut Budget,
     ) -> Result<Callee<'a>, Error> {
         let id = self.id(&loaded.files, site.file);
+        let mut eagerly = self.observed;
         for _ in 0..collect::DEPTH {
             let mut resolved = self.macro_binding(loaded, model, site);
             let mut foreign = None;
@@ -789,13 +799,19 @@ impl<'s> Expanded<'s> {
                     Err(error) => Err(error.clone()),
                 };
             };
-            // Only the selected operation can request an eager operand. An alias can hide its name.
+            // Only the selected operation can request an eager operand. An alias can hide its name. Without a host, only
+            // the source that `include!` adds is of interest.
+            eagerly |= op == "include";
+            let eager = eagerly && eager(op);
             let invisible = |at: usize| self.token(id, at).is_some_and(|p| p.invisible.is_some());
-            if (self.observed && eager(op) || formats(op))
+            if (eager || formats(op))
                 && let Some(operand) = site.operand(site.group, formats(op), &invisible)
             {
                 *site = operand;
                 continue;
+            }
+            if eager {
+                return Ok(Callee::Eager(op));
             }
             let unit = resolved.map_or_else(|_| self.slot(), |address| address.unit);
             return Ok(Callee::Builtin(op, unit, edition));
@@ -863,7 +879,7 @@ impl<'s> Expanded<'s> {
                 budget.charge(args.len())?;
                 definition.rules.expand(args, call, features, budget)
             }
-            Callee::Builtin("cfg_select", ..) if self.observed => self.select(args, site.form, call, input, budget),
+            Callee::Builtin("cfg_select", ..) => self.select(args, site.form, call, input, budget),
             Callee::Builtin("assert", unit, _) => self.assert(args, head, call, *unit, input, budget),
             Callee::Builtin(op @ ("core_panic" | "std_panic" | "unreachable"), unit, _) => {
                 let name = self.panic_name(*op == "unreachable", head, input.edition);
@@ -872,9 +888,7 @@ impl<'s> Expanded<'s> {
             Callee::Builtin(op, ..) if formats(op) => {
                 self.format(*op == "format_args_nl", args, head, call, input, budget)
             }
-            Callee::Builtin(op, ..) if self.observed && eager(op) => {
-                self.observe(op, site.form, head, args, budget, round)
-            }
+            Callee::Eager(op) => self.observe(op, site.form, head, args, budget, round),
             Callee::Builtin(op, ..) => builtin(op, args, head, call, input, budget),
         }?;
         if site.ended && matched.output.last().is_some_and(|p| p.text() != ";") {
@@ -907,9 +921,10 @@ impl<'s> Expanded<'s> {
                 def.edition,
             ),
             Callee::Builtin(_, _, edition) => (None, collect::Transparency::SemiOpaque, None, *edition),
+            Callee::Eager(_) => (None, collect::Transparency::SemiOpaque, None, None),
         };
         let arm = definition.is_some().then_some(matched.arm);
-        let operands = if self.traced && matches!(callee, Callee::Builtin(op, ..) if eager(op)) {
+        let operands = if self.traced && matches!(callee, Callee::Eager(_)) {
             args.iter()
                 .filter_map(|p| p.step.as_ref())
                 .filter(|s| s.unit == self.slot() && Some(s.call) != parent)
@@ -937,7 +952,7 @@ impl<'s> Expanded<'s> {
             imported,
             operands,
             observation: matched.observation,
-            includes_source: matches!(callee, Callee::Builtin("include", ..)),
+            includes_source: matches!(callee, Callee::Eager("include")),
             anchor: self.traced.then(|| self.anchor(site, head)),
             site: location,
             definition,

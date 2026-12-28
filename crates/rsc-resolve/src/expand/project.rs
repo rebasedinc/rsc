@@ -121,7 +121,6 @@ type Exports = BTreeMap<(Ns, String), Result<Entry, Error>>;
 struct Interface {
     symbols: Vec<Symbol>,
     builtins: BTreeMap<usize, (String, Option<Edition>)>,
-    paths: BTreeMap<usize, String>,
     // A private name must not turn into a missing external name or a prelude fallback.
     names: BTreeMap<usize, Exports>,
     missing: BTreeMap<usize, Error>,
@@ -203,10 +202,6 @@ impl Links {
                     .is_none()
                     .then_some((name.as_str(), *ns, entry.target))
             })
-    }
-
-    pub(super) fn path(&self, unit: usize, file: usize) -> Option<&str> {
-        Some(self.dependencies.get(&unit)?.paths.get(&file)?)
     }
 
     // The operation of a declaration and the edition that it gives to the panic calls of its expansion.
@@ -535,11 +530,9 @@ impl Expanded<'_> {
         });
         let builtins = builtins.collect();
         let missing = model.unavailable;
-        let paths = self.files.iter().map(|(path, file)| (file.id, path.clone())).collect();
         Interface {
             symbols,
             builtins,
-            paths,
             names,
             missing,
         }

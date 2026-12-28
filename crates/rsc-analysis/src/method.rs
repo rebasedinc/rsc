@@ -211,9 +211,6 @@ impl World<'_> {
     /// The item that `T::name` selects, with the arguments of its holder.
     pub(crate) fn associated(&mut self, at: At, t: T, name: S, traits: &[D]) -> Option<(D, Vec<T>)> {
         let t = self.cx.at(t);
-        if self.is_unknown(t) {
-            return None;
-        }
         if self.cx.s.t.kind(t) == K::Adt
             && self.cx.s.kind(self.cx.s.t.def(t)) == Kind::Enum
             && let Some([variant, _]) = self.cx.s.children(self.cx.s.t.def(t), name)

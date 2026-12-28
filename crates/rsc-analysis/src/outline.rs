@@ -3,7 +3,10 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
-use rsc_resolve::Crate;
+use rsc_resolve::{
+    Crate,
+    expand::{Call, Observation},
+};
 use rsc_syntax::{NodeKind as N, ParseDiagnostic};
 
 use crate::{
@@ -22,9 +25,9 @@ pub fn outline(source: &[u8], bodies: &[Range<usize>]) -> Vec<u8> {
 
 impl Source<'_> {
     /// The inside of each function body that no other file of the crate sees, by the path of its file. Such a body holds
-    /// no item and no code whose `cfg` the host cannot decide, no macro adds one of these or a syntax error to it, and no
-    /// item around it is one of [`Crate::rewritten`]. A file with a syntax error or without a typed tree has no such body,
-    /// and a crate without an expansion has none. `facts` is the crate before the expansion of its macros.
+    /// no item, no `include!` and no code whose `cfg` the host cannot decide, no macro adds one of these or a syntax error
+    /// to it, and no item around it is one of [`Crate::rewritten`]. A file with a syntax error or without a typed tree has
+    /// no such body, and a crate without an expansion has none. `facts` is the crate before the expansion of its macros.
     #[must_use]
     pub fn bodies<'p>(&self, facts: &'p Crate<'_>) -> BTreeMap<&'p str, Vec<Range<usize>>> {
         let Some(view) = self.krate.expansion() else {
@@ -57,6 +60,18 @@ impl Source<'_> {
             });
         }
         let paths: BTreeMap<_, _> = all.keys().map(|path| (view.file(path), *path)).collect();
+        // The items of an included file have their place in that file, so the call shows its body.
+        let included = |call: &&Call| matches!(call.observation, Some(Observation::File(_)));
+        for place in view
+            .calls()
+            .iter()
+            .filter(included)
+            .filter_map(|call| self.outer(&call.site))
+        {
+            if let Some(bodies) = paths.get(&Some(place.file)).and_then(|path| all.get_mut(path)) {
+                show(bodies, place.range.start);
+            }
+        }
         for (file, (path, tree)) in self.krate.files().enumerate() {
             // One body that nests too deep takes the types of its whole file.
             if let Some(bodies) = all.get_mut(path).filter(|_| self.files[file].nodes.is_empty()) {

@@ -135,7 +135,7 @@ pub(crate) struct Names {
     /// any name.
     pub(crate) open: Vec<(Box<str>, Visibility)>,
     /// The traits that `use Trait as _` brings into scope.
-    pub(crate) hidden: Vec<Named>,
+    pub(crate) hidden: Vec<Binding>,
     pub(crate) types: BTreeMap<Box<str>, Binding>,
     pub(crate) values: BTreeMap<Box<str>, Binding>,
     /// The macros that a path can name.
@@ -196,6 +196,7 @@ pub struct Crate<'s> {
     features: BTreeSet<String>,
     /// The library whose prelude the compiler adds.
     library: Option<&'static str>,
+    macros: BTreeSet<Vec<u8>>,
 }
 
 struct Loaded<'s> {
@@ -349,7 +350,7 @@ impl<'s> Crate<'s> {
         let own: BTreeSet<Vec<u8>> = loaded
             .files
             .iter()
-            .flat_map(|(_, tree)| collect::macros(tree))
+            .flat_map(|(_, tree)| collect::macros(tree, input.cfg))
             .collect();
         let open = |(path, tree): (String, SyntaxTree<'s>)| {
             let tree = tree.open(|name| !own.contains(name), known(&path));
@@ -456,7 +457,14 @@ impl<'s> Crate<'s> {
             }),
             features,
             library,
+            macros: own,
         }
+    }
+
+    /// Whether the active code of the crate defines a macro with this name.
+    #[must_use]
+    pub fn defines_macro(&self, name: &[u8]) -> bool {
+        self.macros.contains(name)
     }
 
     /// Whether a local or label in lexical scope can bind this use under mixed-site hygiene.
@@ -695,13 +703,15 @@ impl<'s> Crate<'s> {
     /// The types and the traits that the code of a scope can name without a path, also the traits of `use Trait as _`.
     pub fn visible(&self, scope: Option<usize>) -> impl Iterator<Item = &Named> {
         self.names(scope)
-            .flat_map(|names| names.types.values().filter_map(|n| n.0.as_ref()).chain(&names.hidden))
+            .flat_map(|names| names.types.values().chain(&names.hidden).filter_map(|n| n.0.as_ref()))
     }
 
     /// The names of a module that each crate can use, with what they name. The name `*` has a module of another crate,
-    /// whose public names belong to this module too.
+    /// whose public names belong to this module too. The name `_` has the trait of a `use Trait as _`.
     pub fn exports(&self, module: usize) -> impl Iterator<Item = (&str, Named)> {
-        let own = self.bound(module).filter(|(_, n)| n.1 == Visibility::Public);
+        let hidden = self.names.get(module).into_iter().flat_map(|names| &names.hidden);
+        let own = self.bound(module).chain(hidden.map(|n| ("_", n)));
+        let own = own.filter(|(_, n)| n.1 == Visibility::Public);
         let open = self.opened(module).filter(|n| n.1 == Visibility::Public);
         own.filter_map(|(name, n)| Some((name, n.0.clone()?)))
             .chain(open.map(|n| ("*", Named::Foreign(n.0.to_owned()))))

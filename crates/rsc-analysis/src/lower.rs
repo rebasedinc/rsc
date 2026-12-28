@@ -123,16 +123,6 @@ impl<'a> Source<'a> {
         (own.context == 0 && one && start < end).then(|| (row(own.file), row(start), row(end)))
     }
 
-    /// The names of the macros that the crate defines.
-    pub(crate) fn macros(&self) -> Vec<&'a str> {
-        let all = (0..).zip(&*self.files);
-        let defs = |(file, ast): (u32, &Ast<'a>)| {
-            let defs = ast.items.iter().filter(|i| i.form == Form::MacroDef);
-            defs.map(|i| self.text(file, i.name)).collect::<Vec<_>>()
-        };
-        all.flat_map(defs).collect()
-    }
-
     pub(crate) fn ast(&self, file: u32) -> &Ast<'a> {
         self.files.get(file as usize).unwrap_or(&self.draft.ast)
     }
@@ -191,14 +181,11 @@ impl<'a> Source<'a> {
             .map(Terms::prim)
     }
 
-    /// The flags that the attributes of an item give: [`HIDDEN`].
-    fn marks(&self, file: u32, id: Id) -> u32 {
-        let mut attrs = self.ast(file).attrs(id).iter().filter(|x| x.role == a::Role::Other);
-        let hidden = attrs.any(|x| {
-            let text = self.text(file, (x.lo, x.hi));
-            attribute(text) == "doc" && text.contains("hidden")
-        });
-        if hidden { HIDDEN } else { 0 }
+    /// Whether an attribute of a node has this name and this word, such as `doc` and `hidden`.
+    fn marked(&self, file: u32, id: Id, name: &str, word: &str) -> bool {
+        let attrs = self.ast(file).attrs(id).iter().filter(|x| x.role == a::Role::Other);
+        let mut attrs = attrs.map(|x| self.text(file, (x.lo, x.hi)));
+        attrs.any(|text| attribute(text) == name && text.contains(word))
     }
 
     /// The attribute that boxes the future of each `async` function of an item.
@@ -393,9 +380,11 @@ impl<'a> World<'a> {
         // `T::Item` needs the clauses of `T`, so each round reads one more level.
         for _ in 0..3 {
             all.clone().for_each(|i| self.header(self.sites[i]));
+            self.cx.forget();
         }
-        // A derive needs the types of the fields, which come after their type.
-        all.rev().for_each(|i| self.facts(self.sites[i]));
+        // The length of an array can come from an impl.
+        self.cx.s.index();
+        all.for_each(|i| self.facts(self.sites[i]));
         self.cx.s.index();
     }
 
@@ -408,7 +397,9 @@ impl<'a> World<'a> {
     /// Add an item, a member, a field or a variant. Without a parent, its module holds it.
     fn add(&mut self, kind: Kind, file: u32, name: (u32, u32), parent: D, id: Id, start: u32) -> D {
         let mut def = Def::new(kind, self.cx.s.names.add(self.src.text(file, name)), parent);
-        (def.flags, def.place) = (LOCAL | self.around, self.src.place(file, name.0));
+        let hidden = self.src.marked(file, id, "doc", "hidden");
+        def.flags = LOCAL | self.around | if hidden { HIDDEN } else { 0 };
+        def.place = self.src.place(file, name.0);
         let (krate, at) = (self.src.krate, (file as usize, self.src.ast(file).lo(id) as usize));
         if krate
             .item_at(at.0, at.1)
@@ -474,7 +465,8 @@ impl<'a> World<'a> {
             Form::Mod | Form::Foreign => {
                 let module = (src.krate).module_at(file as usize, start as usize);
                 if let Some(&d) = module.and_then(|module| self.modules.get(&module)) {
-                    self.cx.s.change(d).flags |= src.marks(file, id);
+                    let hidden = src.marked(file, id, "doc", "hidden");
+                    self.cx.s.change(d).flags |= if hidden { HIDDEN } else { 0 };
                 }
                 self.around |= if it.form == Form::Foreign { FOREIGN } else { 0 };
                 return kids.iter().for_each(|k| self.collect(file, *k, NO));
@@ -482,7 +474,6 @@ impl<'a> World<'a> {
             _ => return,
         };
         let d = self.add(kind, file, it.name, parent, id, start);
-        self.cx.s.change(d).flags |= src.marks(file, id);
         self.at.insert(pair(file, start), d);
         let gains = matches!(kind, Kind::Struct | Kind::Union | Kind::Enum | Kind::Trait);
         // A derive marks its type later, and `async_trait` adds no impl.
@@ -573,8 +564,8 @@ impl<'a> World<'a> {
         def.flags |= row(lifetimes.min(3)) * LIFETIME;
     }
 
-    /// Whether a bound of a function names a lifetime, or only the result does. rustc counts only such a lifetime as a
-    /// generic parameter of the function.
+    /// Whether a bound of a function or an `impl Trait` parameter names a lifetime, or only the result does. rustc counts
+    /// only such a lifetime as a generic parameter of the function.
     fn is_early(&self, site: Site, name: &str) -> bool {
         let ast = self.src.ast(site.file);
         let it = ast.item_of(site.id);
@@ -592,7 +583,10 @@ impl<'a> World<'a> {
                 .map(|k| uses(*k))
                 .sum::<usize>()
         };
-        uses(it.generics) > 1 || sum(N::Where) > 0 || uses(it.ty) > 0 && sum(N::FnParam) + sum(N::SelfParam) == 0
+        let mut hidden = vec![it.preds];
+        Self::impls(ast, ast.kids(site.id), &mut hidden);
+        let bound = uses(it.generics) > 1 || hidden.into_iter().any(|id| uses(id) > 0);
+        bound || uses(it.ty) > 0 && sum(N::FnParam) + sum(N::SelfParam) == 0
     }
 
     /// The clauses of an item, and the self type and the trait of an impl.
@@ -610,6 +604,10 @@ impl<'a> World<'a> {
         let ast = src.ast(site.file);
         let (it, mut out) = (ast.item_of(site.id), Vec::new());
         let above = self.cx.holder(d);
+        if above != NO && self.cx.s.kind(above) == Kind::Impl && self.cx.s.def(above).of != NO {
+            let (of, name) = (self.cx.s.t.def(self.cx.s.def(above).of), self.cx.s.def(d).name);
+            self.cx.s.change(d).of = self.cx.s.children(of, name).map_or(NO, |[item, _]| item);
+        }
         if kind == Kind::Type && above == NO && it.ty != NONE {
             // An impl can name its type by an alias.
             self.cx.s.change(d).ty = self.ty(at, it.ty);
@@ -715,13 +713,6 @@ impl<'a> World<'a> {
         }
         let it = ast.item_of(site.id);
         self.scope = self.cx.scope(site.d);
-        if def.parent != NO && self.cx.s.kind(def.parent) == Kind::Impl {
-            let of = self.cx.s.def(def.parent).of;
-            if of != NO {
-                let of = self.cx.s.t.def(of);
-                self.cx.s.change(site.d).of = self.cx.s.children(of, def.name).map_or(NO, |[item, _]| item);
-            }
-        }
         let default;
         let ty = match def.kind {
             Kind::Type | Kind::Const => {
@@ -803,25 +794,23 @@ impl<'a> World<'a> {
         (self.make(K::Alias, &[d], &args), d)
     }
 
-    /// The associated types of a parameter in a type, such as `T::Item`.
-    fn projections(&self, t: T, out: &mut Vec<T>) {
-        if t == NO {
+    /// The types in a field that start with a generic type, such as `T::Item`. A derive reads only the source, so
+    /// `<T as Iterator>::Item` is none.
+    fn projections(&self, file: u32, id: Id, params: &[&str], out: &mut Vec<Id>) {
+        if id == NONE {
             return;
         }
-        let terms = &self.cx.s.t;
-        let above = |t: T| {
-            let named = terms.kind(t) == K::Alias && self.cx.s.kind(terms.def(t)) == Kind::Type;
-            (named && self.cx.holder(terms.def(t)) != NO).then(|| terms.arg(t, 0))
-        };
-        let root = std::iter::successors(Some(t), |t| above(*t)).last();
-        if root != Some(t) && root.is_some_and(|t| terms.kind(t) == K::Param) {
-            out.push(t);
-        } else {
-            terms.args(t).iter().for_each(|t| self.projections(*t, out));
+        let ast = self.src.ast(file);
+        let (n, kids) = (ast.get(id), ast.kids(id));
+        if n.kind == N::Path {
+            let starts = n.a == NONE && kids.len() > 1 && params.contains(&self.src.name(file, kids[0]));
+            out.extend(starts.then_some(id));
+            self.projections(file, n.a, params, out);
         }
+        kids.iter().for_each(|k| self.projections(file, *k, params, out));
     }
 
-    /// The impls that `#[derive]` adds.
+    /// The impls that `#[derive]` adds, with the bounds of `rustc_builtin_macros/src/deriving`.
     fn derives(&mut self, site: Site, at: At) {
         let src = self.src;
         let ast = src.ast(site.file);
@@ -829,7 +818,25 @@ impl<'a> World<'a> {
             .attrs(site.id)
             .iter()
             .filter(|x| x.role == a::Role::Derive && x.meta != NONE);
-        for &m in derives.flat_map(|x| ast.kids(x.meta)) {
+        let derives: Vec<Id> = derives.flat_map(|x| ast.kids(x.meta)).copied().collect();
+        if derives.is_empty() {
+            return;
+        }
+        let (this, own) = (self.cx.adt_of(site.d), *self.cx.s.def(site.d));
+        // Each generic type gets the bound, and each field type such as `T::Item`. A constant has none.
+        let params = self.generics(site.file, ast.item_of(site.id).generics);
+        let params = params.filter(|p| ast.get(*p).flags & a::CONST == 0);
+        let params: Vec<&str> = params.map(|p| src.name(site.file, p)).collect();
+        let mut found = Vec::new();
+        let parts = self.sites.iter().skip((site.d + 1 - self.first) as usize);
+        for part in parts.take_while(|s| matches!(self.cx.s.kind(s.d), Kind::Field | Kind::Variant)) {
+            if self.cx.s.kind(part.d) == Kind::Field {
+                self.projections(part.file, ast.kid(part.id, 1), &params, &mut found);
+            }
+        }
+        let mut bound: Vec<T> = params.iter().filter_map(|name| self.param(site.d, name)).collect();
+        bound.extend(found.into_iter().map(|id| self.ty(at, id)));
+        for m in derives {
             let names = src.name(site.file, m).split("::").map(str::trim);
             let names: Vec<&str> = names.filter(|n| !n.is_empty()).collect();
             let of = match self.resolve(at, &names, false) {
@@ -847,26 +854,34 @@ impl<'a> World<'a> {
                 self.cx.s.change(site.d).flags |= OPEN;
                 continue;
             }
-            let (this, own) = (self.cx.adt_of(site.d), *self.cx.s.def(site.d));
+            let [clone, copy] = [self.cx.k.clone, self.cx.k.copy];
+            let [default, equal, structural] = ["default::Default", "cmp::PartialEq", "marker::StructuralPartialEq"]
+                .map(|path| self.cx.s.path(&format!("core::{path}"), false));
+            // An enum names the variant of its default, so its parameters need none.
+            let bound = if of == default && own.kind == Kind::Enum {
+                &[][..]
+            } else {
+                &bound
+            };
+            let mut clauses = self.cx.s.list(own.clauses).to_vec();
+            clauses.extend(bound.iter().map(|t| self.cx.is(of, &vec![*t; self.cx.s.arity(of)])));
             let mut def = Def::new(Kind::Impl, NO, NO);
-            (def.flags, def.generics, def.ty, def.clauses) = (LOCAL, own.generics, this, own.clauses);
-            if of == self.cx.s.path("core::cmp::PartialEq", false) {
-                let structural = self.cx.s.path("core::marker::StructuralPartialEq", false);
+            (def.flags, def.generics, def.ty) = (LOCAL, own.generics, this);
+            def.clauses = self.cx.s.add_list(&clauses);
+            if of == equal {
                 def.of = self.cx.is(structural, &[this]);
                 self.define(def, 0, NONE, 0);
             }
-            // Each generic type gets the bound, and each field type such as `T::Item`. A constant has none.
-            let generics = self.cx.s.list(own.generics).as_chunks().0.to_vec();
-            let params = self.cx.own_args(site.d).into_iter().zip(generics);
-            let mut bound: Vec<T> = params.filter(|(_, [_, flag, _])| *flag != 1).map(|p| p.0).collect();
-            let parts = (site.d + 1..self.cx.s.count()).map(|d| *self.cx.s.def(d));
-            for part in parts.take_while(|part| matches!(part.kind, Kind::Field | Kind::Variant)) {
-                self.projections(part.ty, &mut bound);
+            // The code of a union or a packed type copies each field.
+            let copies = match own.kind {
+                Kind::Union => of == clone,
+                _ => of != copy && of != default && src.marked(site.file, site.id, "repr", "packed"),
+            };
+            if copies {
+                clauses.extend(bound.iter().map(|t| self.cx.is(copy, &[*t])));
+                def.clauses = self.cx.s.add_list(&clauses);
             }
-            let mut clauses = self.cx.s.list(own.clauses).to_vec();
-            clauses.extend(bound.into_iter().map(|t| self.cx.is(of, &vec![t; self.cx.s.arity(of)])));
             def.of = self.cx.is(of, &vec![this; self.cx.s.arity(of)]);
-            def.clauses = self.cx.s.add_list(&clauses);
             self.define(def, 0, NONE, 0);
         }
     }
@@ -928,6 +943,7 @@ impl<'a> World<'a> {
     fn exports(&mut self) {
         let krate = self.src.krate;
         let (mut queue, mut seen, mut open) = (vec![0], vec![0], krate.open());
+        let unnamed = self.cx.s.names.add("_");
         while let Some(module) = queue.pop() {
             let (mut items, mut globs) = (Vec::new(), Vec::new());
             for (name, named) in krate.exports(module) {
@@ -959,7 +975,12 @@ impl<'a> World<'a> {
                 let name = self.cx.s.names.add(name);
                 items.extend(found.into_iter().map(|d| [name, d]));
             }
-            let own: Vec<S> = items.iter().map(|item| item[0]).collect();
+            // `use Trait as _` hides no name.
+            let own: Vec<S> = items
+                .iter()
+                .map(|item| item[0])
+                .filter(|name| *name != unnamed)
+                .collect();
             for glob in globs.into_iter().filter(|d| *d != NO) {
                 let all: Vec<[u32; 2]> = match self.cx.s.kind(glob) {
                     Kind::Mod => self.cx.s.items(glob).as_chunks().0.to_vec(),
@@ -1013,6 +1034,12 @@ impl<'a> World<'a> {
         for n in (1..=names.len()).rev() {
             let (path, value) = (&names[..n], last && n == names.len());
             let mut named = look(path, value);
+            if let Some(Named::Foreign(path)) = &named
+                && let Some(("std::primitive" | "core::primitive", name)) = path.rsplit_once("::")
+                && let Some(p) = primitive(name)
+            {
+                return (Res::Type(Terms::prim(p)), n);
+            }
             if value && !matches!(named, Some(Named::Local(..) | Named::Foreign(_))) {
                 // The constructor of a tuple struct has the name of its type.
                 let ty = look(path, false);
@@ -1182,9 +1209,23 @@ impl<'a> World<'a> {
         }
     }
 
-    /// A `dyn` type: the principal trait, the values, then the auto traits.
+    /// A `dyn` type: the principal trait, the values, then the auto traits. A supertrait gives a value too, unless it
+    /// names the type itself.
     fn object(&mut self, mut clauses: Vec<T>) -> T {
+        let all = self.cx.elaborate(clauses.clone());
         let s = &self.cx.s;
+        let gives = |c: &T| s.t.kind(*c) == K::Gives && s.t.arg(*c, 1) == Terms::THIS && !s.t.has(s.t.arg(*c, 0), THIS);
+        let given = |c: &T| {
+            clauses
+                .iter()
+                .any(|own| s.t.def(*own) == s.t.def(*c) && s.t.args(*own)[1..] == s.t.args(*c)[1..])
+        };
+        let fixed: Vec<T> = all
+            .into_iter()
+            .skip(clauses.len())
+            .filter(|c| gives(c) && !given(c))
+            .collect();
+        clauses.extend(fixed);
         clauses.sort_by_key(|c| {
             let d = s.t.def(*c);
             let rank = match s.t.kind(*c) {
@@ -1454,17 +1495,15 @@ impl<'a> World<'a> {
             }
             _ => {}
         }
-        match self.number(at, id, 0) {
+        match self.number(at, id, &mut 256) {
             Some(n) => self.cx.s.t.value(n),
             None => Terms::ERROR,
         }
     }
 
-    /// The value of a constant expression.
-    fn number(&mut self, at: At, id: Id, depth: u32) -> Option<u128> {
-        if id == NONE || depth > 16 {
-            return None;
-        }
+    /// The value of a constant expression. It reads at most `left` expressions, because constants can name each other.
+    fn number(&mut self, at: At, id: Id, left: &mut u32) -> Option<u128> {
+        *left = left.checked_sub(1).filter(|_| id != NONE)?;
         let src = self.src;
         let ast = src.ast(at.file);
         let (n, kids) = (ast.get(id), ast.kids(id));
@@ -1474,16 +1513,20 @@ impl<'a> World<'a> {
                 "false" => Some(0),
                 text => integer(text).map(|(n, _)| n),
             },
-            (N::Paren | N::ConstArg | N::Cast | N::StExpr, [x, ..]) => self.number(at, *x, depth + 1),
+            (N::Paren | N::ConstArg | N::StExpr, [x, ..]) => self.number(at, *x, left),
+            (N::Cast, [x, to]) => {
+                let (x, to) = (self.number(at, *x, left)?, self.ty(at, *to));
+                self.max(to).filter(|max| x <= *max).map(|_| x)
+            }
             (N::Block, kids) => {
                 let mut active = kids.iter().filter(|k| src.on(at.file, **k));
                 active
                     .next()
                     .filter(|_| active.next().is_none())
-                    .and_then(|x| self.number(at, *x, depth + 1))
+                    .and_then(|x| self.number(at, *x, left))
             }
             (N::Binary, [x, y]) => {
-                let (x, y) = (self.number(at, *x, depth + 1)?, self.number(at, *y, depth + 1)?);
+                let (x, y) = (self.number(at, *x, left)?, self.number(at, *y, left)?);
                 match ast.text(n.a, n.b) {
                     b"+" => x.checked_add(y),
                     b"-" => x.checked_sub(y),
@@ -1494,69 +1537,125 @@ impl<'a> World<'a> {
                     b">>" => x.checked_shr(u32::try_from(y).ok()?),
                     b"&" => Some(x & y),
                     b"|" => Some(x | y),
+                    b"==" => Some(u128::from(x == y)),
+                    b"!=" => Some(u128::from(x != y)),
+                    b"<" => Some(u128::from(x < y)),
+                    b"<=" => Some(u128::from(x <= y)),
+                    b">" => Some(u128::from(x > y)),
+                    b">=" => Some(u128::from(x >= y)),
                     _ => None,
                 }
             }
-            (N::Path, _) => {
+            (N::Path, [head @ .., _]) => {
                 let names = self.names(at.file, id);
-                let d = match (self.resolve(at, &names, true), &names[..]) {
-                    ((Res::Def(d), used), _) if used == names.len() => d,
-                    ((Res::Type(t), 1), [_, name]) => match (*name, self.cx.s.t.number(t)) {
-                        ("BITS", Some(p @ I8..=USIZE)) => return self.bits(p).map(u128::from),
-                        ("MAX", Some(p @ I8..=USIZE)) => {
-                            return u128::MAX.checked_shr(128 - self.bits(p)? + u32::from(p <= ISIZE));
-                        }
-                        _ => self.inherent_const(t, name),
+                let (up, name) = (head.len(), names[head.len()]);
+                let (t, of) = match self.resolve(at, &names, true) {
+                    // `<T as Trait>::NAME` or `<T>::NAME`
+                    _ if n.a != NONE => match self.resolve(at, &names[..up], false) {
+                        (Res::Def(of), used) if used == up => (self.ty(at, n.a), of),
+                        _ if up == 0 => (self.ty(at, n.a), NO),
+                        _ => return None,
                     },
+                    (Res::Def(d), used) if used > up => return self.value(d, left),
+                    (Res::Def(_) | Res::Type(_), used) if used == up => (self.prefix_ty(at, id, up), NO),
                     _ => return None,
                 };
-                self.value(d, depth)
+                let t = self.cx.normal(t);
+                match (name, self.cx.s.t.number(t)) {
+                    ("BITS", Some(p @ I8..=USIZE)) => Some(self.size(p)? * 8),
+                    ("MAX", Some(I8..=USIZE)) => self.max(t),
+                    _ => {
+                        let d = self.constant_of(t, of, name)?;
+                        self.value(d, left)
+                    }
+                }
+            }
+            (N::Call, [callee]) if ast.get(*callee).kind == N::Path => {
+                let names = self.names(at.file, *callee);
+                let size_of = self.cx.s.path("core::mem::size_of", true);
+                let (Res::Def(d), used) = self.resolve(at, &names, true) else {
+                    return None;
+                };
+                let seg = ast
+                    .kids(*callee)
+                    .last()
+                    .filter(|_| d == size_of && used == names.len())?;
+                let t = *self.args(at, d, *seg, Vec::new(), false).last()?;
+                let t = self.cx.normal(t);
+                self.size(self.cx.s.t.number(t)?)
             }
             _ => None,
         }
     }
 
     /// The value of a constant of the crate, or the discriminant of a variant.
-    fn value(&mut self, d: D, depth: u32) -> Option<u128> {
-        let site = self.site(d)?;
-        let value = self.src.ast(site.file).item_of(site.id).value;
-        let variants = if self.cx.s.kind(d) == Kind::Variant {
-            self.cx.s.items(self.cx.s.def(d).parent)
-        } else {
-            &[]
+    fn value(&mut self, d: D, left: &mut u32) -> Option<u128> {
+        let written = |d: D| {
+            let site = self.site(d)?;
+            Some((site, self.src.ast(site.file).item_of(site.id).value))
         };
-        match (value, variants.iter().position(|v| *v == d)) {
-            (NONE, Some(0)) => Some(0),
-            (NONE, Some(i)) => self.value(variants[i - 1], depth)?.checked_add(1),
-            _ => self.number(
-                At {
-                    file: site.file,
-                    start: site.start,
-                    d,
-                },
-                value,
-                depth + 1,
-            ),
+        let (mut found, mut after) = (written(d)?, 0);
+        if self.cx.s.kind(d) == Kind::Variant {
+            // A variant without a value comes after the one before it.
+            let variants = self.cx.s.items(self.cx.s.def(d).parent).iter().rev();
+            for v in variants.skip_while(|v| **v != d) {
+                found = written(*v)?;
+                if found.1 != NONE {
+                    break;
+                }
+                after += 1;
+            }
+        }
+        let (Site { d, file, start, .. }, value) = found;
+        match (value, u128::checked_sub(after, 1)) {
+            (NONE, last) => last,
+            _ => self.number(At { file, start, d }, value, left)?.checked_add(after),
         }
     }
 
-    /// The number of bits of an integer type.
-    fn bits(&self, p: u32) -> Option<u32> {
+    /// The largest value of an integer type.
+    fn max(&self, t: T) -> Option<u128> {
+        let p = self.cx.s.t.number(t).filter(|p| (I8..=USIZE).contains(p))?;
+        Some(u128::MAX >> (128 - self.size(p)? * 8 + u128::from(p <= ISIZE)))
+    }
+
+    /// The bytes of a primitive type.
+    fn size(&self, p: u32) -> Option<u128> {
         match p {
-            ISIZE | USIZE => u32::try_from(self.src.krate.pointer()? * 8).ok(),
-            _ => Some(8 << ((p - I8) % 6)),
+            BOOL => Some(1),
+            CHAR => Some(4),
+            ISIZE | USIZE => self.src.krate.pointer().map(|bytes| bytes as u128),
+            I8..USIZE => Some(1 << ((p - I8) % 6)),
+            F16..NEVER => Some(2 << (p - F16)),
+            _ => None,
         }
     }
 
-    /// The constant of an impl of the crate for a type.
-    fn inherent_const(&self, t: T, name: &str) -> D {
+    /// The constant of the crate with a name that a type has. `of` is the trait, or [`NO`] when the code names none.
+    fn constant_of(&mut self, t: T, of: D, name: &str) -> Option<D> {
         let (s, key) = (&self.cx.s, self.cx.s.key(t));
-        let found = self.sites.iter().map(|site| site.d).find(|d| {
-            let def = s.def(*d);
-            let up = if def.parent == NO { NO } else { s.def(def.parent).ty };
-            def.kind == Kind::Const && up != NO && s.key(up) == key && s.text(*d) == name
-        });
-        found.unwrap_or(NO)
+        let holder = |d: D| (s.def(d).parent, s.def(s.def(d).parent));
+        let named = |d: &D| s.def(*d).kind == Kind::Const && s.def(*d).parent != NO && s.text(*d) == name;
+        let (mut own, mut items) = (Vec::new(), Vec::new());
+        for d in self.sites.iter().map(|site| site.d).filter(named) {
+            match holder(d) {
+                (parent, up) if up.kind == Kind::Trait => items.extend((of == NO || of == parent).then_some(d)),
+                // The header of an impl can need this constant before the header of a later impl has a type.
+                (_, up) => own.extend((of == NO && up.of == NO && up.ty != NO && s.key(up.ty) == key).then_some(d)),
+            }
+        }
+        let others = s.names.find(name).filter(|_| of == NO);
+        let others = others.into_iter().flat_map(|name| s.of_traits(name));
+        let other = others.into_iter().any(|item| !items.contains(&item));
+        match (&own[..], &items[..]) {
+            // Two impls can differ in their type arguments.
+            ([d], _) if key != NO => Some(*d),
+            ([], [item]) if !other && s.arity(holder(*item).0) == 1 => {
+                let clause = self.cx.is(holder(*item).0, &[t]);
+                self.cx.item_of(clause, *item)
+            }
+            _ => None,
+        }
     }
 }
 

@@ -113,6 +113,39 @@ impl Oracle {
         let record = self.run.join("library.types");
         fs::read(&record).map_err(|e| format!("{}: {e}", record.display()))
     }
+
+    /// Compare the records of the libraries of the run. One crate uses all of them.
+    fn records(&self) -> Result<(), String> {
+        let at = |name: &str| self.run.join(name).display().to_string();
+        let write = |name: &str, lines: &[String]| {
+            fs::write(self.run.join(name), lines.join("\n")).map_err(|e| format!("{name}: {e}"))
+        };
+        let records = fs::read_to_string(self.run.join("records")).unwrap_or_default();
+        let (mut source, mut options) = (Vec::new(), Vec::new());
+        for (i, record) in records
+            .lines()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(Path::new)
+            .enumerate()
+        {
+            options.push(format!("-Ldependency={}", record.with_file_name("").display()));
+            // A program and a macro crate have no record, and a build script deletes what it compiles.
+            if record.exists() {
+                source.push(format!("extern crate c{i};"));
+                options.push(format!("--extern=c{i}={}", record.with_extension("rmeta").display()));
+            }
+        }
+        write("records.rs", &source)?;
+        write("options", &options)?;
+        let mut check = command(self.program.to_str().ok_or("the path of the type oracle is no text")?)?;
+        check
+            .args("rustc --crate-type rlib --edition 2024 --emit metadata --out-dir".split(' '))
+            .arg(&self.run)
+            .args([at("records.rs"), format!("@{}", at("options"))])
+            .env("TYPE_ORACLE", &self.run);
+        step("compare the records of the libraries", &mut check)
+    }
 }
 
 impl Drop for Oracle {
@@ -147,18 +180,30 @@ pub(super) fn types(workspaces: &[OsString]) -> Result<(), String> {
             .env("TYPE_ORACLE", &oracle.run);
         step(&format!("compare the types of {}", workspace.display()), &mut check)?;
     }
-    let rows = oracle.run.join("rows.tsv");
-    let text = fs::read_to_string(&rows).map_err(|e| format!("{}: {e}", rows.display()))?;
-    let mut total = [0_u64; 4];
-    for row in text.lines() {
-        for (sum, count) in total.iter_mut().zip(row.split('\t').skip(1)) {
+    oracle.records()?;
+    let read = |name: &str| {
+        let path = oracle.run.join(name);
+        fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let rows = read("rows.tsv")?;
+    let mut totals = BTreeMap::<&str, [u64; 4]>::new();
+    for row in rows.lines() {
+        let (_, rest) = row.split_once('\t').ok_or("a row has one column")?;
+        let (subject, counts) = rest.split_once('\t').ok_or("a row has two columns")?;
+        for (sum, count) in totals.entry(subject).or_default().iter_mut().zip(counts.split('\t')) {
             *sum += count.parse::<u64>().map_err(|e| format!("{row}: {e}"))?;
         }
     }
-    let [exact, part, none, wrong] = total;
-    println!("crate\texact\tpart\tnone\twrong\n{text}total\t{exact}\t{part}\t{none}\t{wrong}");
+    println!(
+        "{}\ncrate\tsubject\texact\tpart\tnone\twrong\n{rows}",
+        read("gaps.tsv")?
+    );
+    for (subject, counts) in &totals {
+        println!("total\t{subject}\t{}", counts.map(|n| n.to_string()).join("\t"));
+    }
+    let wrong: u64 = totals.values().map(|counts| counts[3]).sum();
     if wrong > 0 {
-        return Err(format!("{wrong} types differ from rustc"));
+        return Err(format!("{wrong} answers differ from rustc"));
     }
     Ok(())
 }

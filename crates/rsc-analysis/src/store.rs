@@ -560,7 +560,9 @@ impl Names {
         self.text.slice(lo as usize, (hi - lo) as usize)
     }
 
-    pub(crate) fn text(&self, s: S) -> &str {
+    /// The text of a name.
+    #[must_use]
+    pub fn text(&self, s: S) -> &str {
         std::str::from_utf8(self.bytes(s)).unwrap_or("")
     }
 

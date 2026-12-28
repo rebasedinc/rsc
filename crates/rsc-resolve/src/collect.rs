@@ -567,8 +567,8 @@ fn both(a: Option<bool>, b: Option<bool>) -> Option<bool> {
     }
 }
 
-/// The names of the macros that a file defines.
-pub(crate) fn macros(tree: &SyntaxTree<'_>) -> Vec<Vec<u8>> {
+/// The names of the macros that the active code of a file defines.
+pub(crate) fn macros(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> Vec<Vec<u8>> {
     let items = tree.root().descendants().filter(|n| n.kind() == N::Item);
     let name = |item| {
         let mut words = direct_tokens(item)
@@ -576,10 +576,14 @@ pub(crate) fn macros(tree: &SyntaxTree<'_>) -> Vec<Vec<u8>> {
             .filter(|(w, _)| *w != "!");
         matches!(words.next()?.0, "macro_rules" | "macro").then(|| words.next())?
     };
-    items
-        .filter_map(name)
-        .map(|(name, _)| name.as_bytes().to_vec())
-        .collect()
+    let mut found = items
+        .filter_map(|item| Some((item.range().start, name(item)?.0)))
+        .peekable();
+    // Most files define no macro.
+    let conditions = found.peek().map(|_| conditions(tree, cfg)).unwrap_or_default();
+    let inactive = conditions.iter().filter(|c| c.1 == Some(false)).map(|c| &c.0);
+    let active = found.filter(|(at, _)| !inactive.clone().any(|range| range.contains(at)));
+    active.map(|(_, name)| name.as_bytes().to_vec()).collect()
 }
 
 /// Whether an inner `cfg` of a module file removes the module under the host's decisions.

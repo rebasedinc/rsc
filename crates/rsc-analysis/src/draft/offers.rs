@@ -127,6 +127,7 @@ impl World<'_> {
         }
         let roots = crates.iter().map(|name| s.path(name, false)).filter(|d| *d != NO);
         let roots: Vec<D> = roots.collect();
+        let unnamed = s.names.find("_");
         let (mut queues, mut last_name) = ([roots.clone(), Vec::new()], vec![NO; s.count() as usize]);
         for last in 0..queues.len() {
             let mut next = 0;
@@ -135,7 +136,8 @@ impl World<'_> {
                 for [name, d] in s.items(module).as_chunks().0 {
                     // The code can name each of these crates, so it needs no path through another one.
                     let root = s.def(*d).parent == NO && roots.contains(d);
-                    if root || s.flag(*d, HIDDEN | UNSTABLE) || last_name[*d as usize] == *name {
+                    let named = Some(*name) != unnamed && last_name[*d as usize] != *name;
+                    if root || s.flag(*d, HIDDEN | UNSTABLE) || !named {
                         continue;
                     }
                     let new = std::mem::replace(&mut last_name[*d as usize], *name) == NO;
@@ -169,7 +171,7 @@ impl World<'_> {
             .map(|name| (name, What::Crate, self.cx.s.path(name, false)))
     }
 
-    /// The names that a module of another crate gives, or the variants of an enum.
+    /// The names that a module of another crate gives, or the variants of an enum. A crate can use its hidden ones.
     fn given_by(&self, d: D) -> impl Iterator<Item = Given<'_>> {
         let s = &self.cx.s;
         let items = if d == NO { &[][..] } else { s.items(d) };
@@ -180,7 +182,7 @@ impl World<'_> {
         };
         let pairs = pairs.iter().map(|[name, d]| (*name, *d));
         let all = pairs.chain(variants.iter().map(|d| (s.def(*d).name, *d)));
-        all.filter(|(_, d)| !s.flag(*d, HIDDEN | UNSTABLE))
+        all.filter(|(_, d)| s.flag(*d, LOCAL) || !s.flag(*d, HIDDEN | UNSTABLE))
             .map(|(name, d)| (s.names.text(name), What::Item(s.kind(d)), d))
     }
 

@@ -213,7 +213,8 @@ impl<'t> Model<'t> {
 
     /// A type of the standard prelude, without the source of the library.
     fn prelude(&self, name: &str, ns: Ns) -> Option<Decl<'t>> {
-        let known = ns == Ns::Type && self.links.is_none() && self.library.is_some() && PRELUDE.contains(&name);
+        let library = self.library?;
+        let known = ns == Ns::Type && self.links.and_then(|l| l.root(library)).is_none() && PRELUDE.contains(&name);
         known.then_some(Decl::Foreign)
     }
 
@@ -775,8 +776,9 @@ impl<'t> Model<'t> {
                         Some(Decl::Foreign | Decl::Linked(_)) => self.foreign_path(*decl, DEPTH).map(Named::Foreign),
                         _ => None,
                     };
+                    let vis = self.decl_vis(*decl);
                     if k.anon != 0 {
-                        names.hidden.extend(named);
+                        names.hidden.push((named, vis));
                         continue;
                     }
                     let table = match k.ns {
@@ -784,7 +786,7 @@ impl<'t> Model<'t> {
                         Ns::Value => &mut names.values,
                         Ns::Macro => &mut names.macros,
                     };
-                    table.insert(k.name.into(), (named, self.decl_vis(*decl)));
+                    table.insert(k.name.into(), (named, vis));
                 }
                 names
             })

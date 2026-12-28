@@ -363,8 +363,6 @@ pub struct Drafts<'a> {
     source: &'a Source<'a>,
     cfg: &'a dyn Fn(&str, Option<&str>) -> Option<bool>,
     world: Option<World<'a>>,
-    /// The names of the macros that the crate defines.
-    macros: Vec<&'a str>,
     /// Each item by the number of its file and its first byte in the source: its place in the engine.
     places: Map<(u32, u32), (usize, usize)>,
     names: Holders,
@@ -390,7 +388,6 @@ impl<'a> Drafts<'a> {
             cfg,
             names: world.holders(),
             world: Some(world),
-            macros: source.macros(),
             places,
         }
     }
@@ -415,9 +412,7 @@ impl<'a> Drafts<'a> {
         };
         let places: Vec<_> = draft.places.iter().filter_map(place).collect();
         let tree = parse(draft.text.as_bytes(), self.source.edition);
-        let tree = tree.open_at(draft.cursor as usize, |name| {
-            !self.macros.iter().any(|own| own.as_bytes() == name)
-        });
+        let tree = tree.open_at(draft.cursor as usize, |name| !self.source.krate.defines_macro(name));
         let ast = Ast::new(&tree)?;
         let start = draft.places.first().map_or(0, |place| place.0);
         let item = |id: &Id| ast.get(*id).kind == A::StItem && ast.lo(*id) == start;
@@ -442,7 +437,7 @@ impl<'a> Drafts<'a> {
         answers.ty.resize(source.files.len(), Vec::new());
         answers.ty.push(vec![NO; nodes]);
         if let Some(id) = id.filter(|_| d != NO) {
-            infer_one(&mut world, Site { d, file, id, start }, &self.macros, &mut answers);
+            infer_one(&mut world, Site { d, file, id, start }, &mut answers);
             world.cx.clear();
         }
         let answer = ask(&mut world, &answers, At { file, start, d }, &tree);
@@ -591,13 +586,16 @@ fn parent(ast: &Ast<'_>, id: Id) -> Option<Id> {
 
 impl<'a> World<'a> {
     fn defined(&self, d: D) -> Defined {
-        let (site, at) = (self.site(d), self.cx.s.def(d).place);
-        let file = site
-            .filter(|_| at != NO)
-            .and_then(|site| self.src.krate.files().nth(site.file as usize));
+        let at = self.cx.s.def(d).place;
+        let place = self.site(d).filter(|_| at != NO).and_then(|site| {
+            let lo = self.src.ast(site.file).lo(site.id);
+            // An `include!` puts the items of another file into this one.
+            let (file, ..) = self.src.written(site.file, lo, lo + 1, &mut 0)?;
+            Some((self.src.krate.expansion()?.path(file as usize)?.to_owned(), at as usize))
+        });
         Defined {
             path: self.cx.s.names_to(d),
-            place: file.map(|(path, _)| (path.to_owned(), at as usize)),
+            place,
         }
     }
 
