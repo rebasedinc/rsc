@@ -10,10 +10,12 @@ The [comparison](../formatter.md#qualification) separates a layout that rustfmt 
 
 Rustfmt keeps the source of a statement, item or header that cannot fit the line limit ([issue 3863](https://github.com/rust-lang/rustfmt/issues/3863)).
 The formatter gives it the layout of the same statement with a shorter string or name. So the length of one string moves no other row.
-The source stays when each of its rows fits.
+A statement inside a chain, a macro call or a value behind `=` keeps its source when the source fits and the layout cannot fit.
 
 - A [method with a long literal](../../../crates/rsc-fmt/tests/fixtures/method-literal/2024.rs) occupies 234 columns in rustfmt. The formatter splits it, and only the 113-column string exceeds the limit.
 - A [raw string argument](../../../crates/rsc-fmt/tests/fixtures/macro-wrap/raw-retained-default.rs) gets its own row of 121 columns instead of a row of 138.
+- Rustfmt does not count some columns, such as a comma that a macro keeps or the `)` behind an argument, and then keeps the statement. The formatter counts them.
+- The types of a method, such as `parse::<A, B>()`, get a row each when they do not fit on one row. Rustfmt has no such layout.
 - A long row inside a string does not decide the layout around the string, because no layout can change that row. `write_str(&formatdoc! {r#"` stays on one row, as rustfmt writes it when each row of the string is short.
 - A [block receiver](../../../crates/rsc-fmt/tests/fixtures/chain-width/wide-block-receiver-default.rs) such as `async { .. }.fuse()` is formatted even when one long line inside it stops rustfmt.
 - A comment [between two parts](#a-comment-between-two-parts-of-the-code) of a statement does not stop its layout.

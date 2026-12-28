@@ -139,7 +139,9 @@ impl<'a> Engine<'a> {
         }
 
         let used = self.extra_offset(d.ident, shape);
-        let one_line_width = shape.width.saturating_sub(used + 2);
+        // rustfmt does not count the comma behind the last item, and then gives up on the row.
+        let comma = self.counts_all && d.force.unwrap_or(self.cfg.trailing) == Trailing::Always;
+        let one_line_width = shape.width.saturating_sub(used + 2 + usize::from(comma));
         let ident_last = self.buf.last_width(d.ident);
         let one_line_shape = shape
             .offset_left(ident_last + 1)
@@ -177,12 +179,13 @@ impl<'a> Engine<'a> {
         let list = self.write_list(&items, &f)?;
 
         // Put the list into the delimiters.
-        let room = shape.width.saturating_sub(ident_last);
-        let extend = if list.is_empty() {
-            2
-        } else {
-            self.buf.first_width(list) + 1
-        };
+        // rustfmt adds the column of the last row of a name twice.
+        let room = shape
+            .width
+            .saturating_sub(if self.counts_all { used } else { ident_last });
+        // It does not count the close delimiter behind a list on one row, and then gives up on the row.
+        let closes = list.is_empty() || self.counts_all && !self.buf.is_multi(list);
+        let extend = self.buf.first_width(list) + if closes { 2 } else { 1 };
         let mut same_row = tactic == Tactic::Horizontal && extend <= room;
         if !self.cfg.e24 && !same_row {
             // rustfmt hides the close delimiter in a line comment.
@@ -192,10 +195,14 @@ impl<'a> Engine<'a> {
                 && !ends_in_line_comment(self.buf.get(list));
         }
         let indent = shape.indent.block_only();
-        if same_row {
+        if same_row || list.is_empty() && self.is_past(d.ident, shape) {
             return Some(self.buf.cat(&[P::T(d.ident), P::S(d.open), P::T(list), P::S(d.close)]));
         }
         if list.is_empty() {
+            // rustfmt does not count the close delimiter behind the name, and then gives up on the row.
+            if self.counts_all && !self.relaxed {
+                return None;
+            }
             return Some(
                 self.buf
                     .cat(&[P::T(d.ident), P::S(d.open), P::N(indent), P::S(d.close)]),

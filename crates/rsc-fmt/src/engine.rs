@@ -273,10 +273,12 @@ pub(crate) struct Engine<'a> {
     /// The macros and the attributes that keep their source here.
     pub(crate) skip_macros: Vec<&'a [u8]>,
     pub(crate) skip_attrs: Vec<&'a [u8]>,
-    /// The statement is a part of another one.
-    pub(crate) nested: bool,
+    /// rustfmt measures the rows of the statement, because it is a part of a chain, a macro call or a value behind `=`.
+    pub(crate) measured: bool,
     /// Rustfmt keeps the source of the statement, so its layout does not repeat the errors of rustfmt.
     pub(crate) kept_by_rustfmt: bool,
+    /// The rules count the columns that rustfmt forgets.
+    pub(crate) counts_all: bool,
     /// A part that is too wide gets a stand-in. See `wide.rs`.
     pub(crate) relaxed: bool,
     /// The columns past the limit that a part can have.
@@ -318,8 +320,9 @@ impl<'a> Engine<'a> {
             outside: Vec::new(),
             skip_macros: Vec::new(),
             skip_attrs: Vec::new(),
-            nested: false,
+            measured: false,
             kept_by_rustfmt: false,
+            counts_all: false,
             relaxed: false,
             allow: 0,
             need: usize::MAX,
@@ -381,6 +384,7 @@ impl<'a> Engine<'a> {
             | u8::from(self.kept_by_rustfmt) << 2
             | u8::from(self.exact) << 3
             | u8::from(self.relaxed) << 4
+            | u8::from(self.counts_all) << 5
     }
 
     /// The place of a one-row text in the slot of its node.

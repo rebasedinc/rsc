@@ -2101,7 +2101,7 @@ fn qualified_paths_and_field_types_keep_their_spaces() {
 
 /// A long name must stay beside the control keyword. A method or closing parenthesis can move down.
 /// When even the name cannot fit, rustfmt returns the statement unchanged.
-/// The formatter still breaks the header, because that layout has fewer columns past the limit.
+/// The formatter still lays out the header. Its empty call stays whole, and the brace moves.
 #[test]
 fn control_headers_format_a_name_that_cannot_fit() {
     check_default_styles!("control-layout/long-names");
@@ -2530,8 +2530,20 @@ fn record_macro_keeps_continued_string() {
         })
 }
 "#;
+    // Rustfmt gives the same statement with a shorter string this layout.
+    let modern = br#"fn resolve() {
+    below
+        .or(above)
+        .ok_or_else(|| TestBinaryError::InvalidState {
+            message: format!(
+                "The requested range {floor} to {ceiling} exceeds the number of available test ports \
+             in this pool"
+            ),
+        })
+}
+"#;
     check(source, legacy, Edition::E2021, StyleEdition::E2021);
-    check(source, source, Edition::E2021, StyleEdition::E2024);
+    check(source, modern, Edition::E2021, StyleEdition::E2024);
 }
 
 /// A final block closure shares the argument width with all preceding arguments.
@@ -3722,6 +3734,26 @@ fn the_length_of_a_string_moves_no_other_row() {
 "#,
         ),
         (
+            StyleEdition::E2024,
+            100,
+            Heuristics::Default,
+            r#"fn f() {
+    walk(
+        worktree,
+        Context {
+            the_attributes_of_the_pathspec:
+                &mut |relative_path_of_the_entry, case, is_directory, out| {
+                    let stack = attributes.expect(
+                        "@",
+                    );
+                },
+        },
+    )
+    .map_err(Error);
+}
+"#,
+        ),
+        (
             StyleEdition::E2021,
             100,
             Heuristics::Default,
@@ -3749,6 +3781,303 @@ fn the_length_of_a_string_moves_no_other_row() {
             let source: Vec<_> = expected.split_whitespace().collect();
             check_options(source.join(" ").as_bytes(), expected.as_bytes(), options);
         }
+    }
+}
+
+/// Rustfmt forgets a column in some places, such as the comma that a macro keeps, the parenthesis of a call or the names
+/// behind a type. When only this column has no room, it returns the statement unchanged. The statement gets the layout
+/// that rustfmt gives for a longer name. For each layout, pinned rustfmt keeps the source with a name of the first two
+/// lengths, and writes this layout with the third one.
+#[test]
+fn each_column_that_rustfmt_forgets_counts() {
+    let layouts = [
+        (
+            [51, 51, 52],
+            r#"fn f() {
+    a.b(|c| {
+        if d {
+            if e {
+                if g {
+                    if h {
+                        if i {
+                            if j {
+                                format!(
+                                    "@",
+                                    k(l),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .m();
+}
+"#,
+        ),
+        (
+            [41, 41, 42],
+            "fn f() {
+    foo.bar(
+        set_scale_factor_and_apply_to_the_physical_size(
+            @(),
+        ),
+        1,
+        2,
+        3,
+    )
+    .c();
+}
+",
+        ),
+        (
+            [18, 18, 19],
+            "fn f() {
+    foo.bar(
+        set_scale_factor_and_apply_to_the_physical_size(
+            window.scale_factor() as @
+        ),
+        1,
+        2,
+        3,
+    )
+    .c();
+}
+",
+        ),
+        (
+            [71, 73, 74],
+            "fn f() {
+    x.g(
+        D3D11_FEATURE,
+        &mut data as *mut _ as _,
+        std::mem::size_of::<
+            @,
+        >() as u32,
+    );
+}
+",
+        ),
+        (
+            [12, 16, 17],
+            "fn f() {
+    server
+        .set_handler(
+            |request_of_the_client, _, _| async move {
+                load(identity_resolver, @).await
+            },
+            a,
+        )
+        .b();
+}
+",
+        ),
+        (
+            [5, 5, 6],
+            "fn f() {
+    let a = b
+        .map(|c| match c {
+            ToolCall {
+                content,
+                status:
+                    ToolCallStatus::Pending | ToolCallStatus::InProgress | ToolCallStatus::@,
+                ..
+            } => {}
+        })
+        .d();
+}
+",
+        ),
+        (
+            [82, 88, 89],
+            "fn f(
+    State(
+        @,
+    ): State<AppState>,
+    b: B,
+) {
+}
+",
+        ),
+        (
+            [57, 73, 74],
+            "fn f() {
+    TypedFunc::<
+        (@,),
+        (u32,),
+    >::new_unchecked(self.funcs.x);
+}
+",
+        ),
+        (
+            [44, 61, 62],
+            "fn f() {
+    let a: B = <Foo<A, B> as @<
+        C,
+        D,
+    >>::from_the_value_of_a_field(b);
+}
+",
+        ),
+        (
+            [37, 58, 59],
+            "type A = <<@ as Encoding>::Components<
+    B,
+    C,
+> as Components>::Component;
+",
+        ),
+        (
+            [33, 58, 59],
+            "struct S<'rg> {
+    iter: <&'rg crate::inner::MapImpl<
+        K,
+        @,
+    > as IntoIterator>::IntoIter,
+}
+",
+        ),
+    ];
+    for (lengths, layout) in layouts {
+        for length in lengths {
+            let expected = layout.replace('@', &"x".repeat(length));
+            let source: Vec<_> = expected.split_whitespace().collect();
+            check(
+                source.join(" ").as_bytes(),
+                expected.as_bytes(),
+                Edition::E2021,
+                StyleEdition::E2021,
+            );
+        }
+    }
+}
+
+/// The style 2021 of rustfmt joins the elements of a slice pattern, and returns the source when they do not fit on one
+/// row. They get the rows that rustfmt writes in the style 2024.
+#[test]
+fn a_wide_slice_pattern_has_the_rows_of_the_style_2024() {
+    let source = b"fn f() {
+    thread.read_with(cx, |thread, cx| {
+        let [Entry::Compaction(first), Entry::ToolCall(_), Entry::SecondCompaction(second_of_them)] = thread.entries.as_slice()
+        else { return; };
+    });
+}
+";
+    let expected = b"fn f() {
+    thread.read_with(cx, |thread, cx| {
+        let [
+            Entry::Compaction(first),
+            Entry::ToolCall(_),
+            Entry::SecondCompaction(second_of_them),
+        ] = thread.entries.as_slice()
+        else {
+            return;
+        };
+    });
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Rustfmt joins the types of a method, and returns the source when they do not fit on a row of their own. They get the
+/// rows of the types in a path, also when only the last parenthesis has no room.
+#[test]
+fn the_types_of_a_method_get_their_own_rows() {
+    let source = b"fn f() {
+    let a = b.the_first_method::<A_long_name_of_a_type,A_second_long_name_of_a_type,(A_third_long_name, _)>( );
+    c.the_second_method::<A_long_name_of_a_type,A_second_long_name_of_a_type,(A_third_long_name, _)>(|d| { e( ); d( ) })?;
+    c.a_third_method::<A_long_name_of_a_type,A_second_long_name_of_a_type,(A_third_long_name, _)>( );
+}
+";
+    let expected = b"fn f() {
+    let a = b.the_first_method::<
+        A_long_name_of_a_type,
+        A_second_long_name_of_a_type,
+        (A_third_long_name, _),
+    >();
+    c.the_second_method::<
+        A_long_name_of_a_type,
+        A_second_long_name_of_a_type,
+        (A_third_long_name, _),
+    >(|d| {
+        e();
+        d()
+    })?;
+    c.a_third_method::<
+        A_long_name_of_a_type,
+        A_second_long_name_of_a_type,
+        (A_third_long_name, _),
+    >();
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Rustfmt adds the column of the last row of a name twice. The arguments behind a list of types then get rows of their
+/// own, although they fit.
+#[test]
+fn arguments_stay_behind_the_rows_of_a_name() {
+    for length in [46, 62] {
+        let name = "x".repeat(length);
+        let source = format!(
+            "fn f() {{ if a {{ if b {{ let r = unsafe {{ TypedFunc::<({name},), (u32,)>::new_unchecked(self.functions.the_first_constructor_of_the_component) }}; }} }} }}"
+        );
+        let expected = format!(
+            "fn f() {{
+    if a {{
+        if b {{
+            let r = unsafe {{
+                TypedFunc::<
+                    ({name},),
+                    (u32,),
+                >::new_unchecked(self.functions.the_first_constructor_of_the_component)
+            }};
+        }}
+    }}
+}}
+"
+        );
+        for style in STYLES {
+            check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+        }
+    }
+}
+
+/// Rustfmt formats each method of an `impl` on its own. A header that cannot fit changes no row of a method. Here rustfmt
+/// wants no space in front of the brace, because the return type cannot fit.
+#[test]
+fn a_header_that_cannot_fit_does_not_change_its_methods() {
+    let name = "x".repeat(92);
+    let source = format!(
+        "impl Send<{name}> for Builder {{ fn send(self, config_override: crate::config::Builder) -> BoxFuture<SendResult<{name}, SdkError>> {{ self.send() }} }}"
+    );
+    let expected = format!(
+        "impl
+    Send<
+        {name},
+    > for Builder
+{{
+    fn send(
+        self,
+        config_override: crate::config::Builder,
+    ) -> BoxFuture<
+        SendResult<
+            {name},
+            SdkError,
+        >,
+    >{{
+        self.send()
+    }}
+}}
+"
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
     }
 }
 
@@ -5267,7 +5596,7 @@ let value=receiver.check({{read({v73})}});
 }
 
 /// A vertical block ends with a comma. Counting the caller suffix split the block.
-/// A block of 101 columns also moves below its method, because that layout has fewer columns past the limit.
+/// Rustfmt does not count the word `const` and returns the last call of `get` unchanged. The block then gets its rows.
 #[test]
 fn a_vertical_block_counts_only_the_argument_comma() {
     let v66 = "x".repeat(66);
@@ -5298,7 +5627,9 @@ let value=f(async {{read({v72})}});
         const {{ read({v75}) }},
     );
     let value = obj.get(
-        const {{ read({v76}) }},
+        const {{
+            read({v76})
+        }},
     );
     let value =
         f(
@@ -5854,7 +6185,7 @@ let value = get([ ( {v81}, ) ]) ;
 }
 
 /// Each list adds an indentation level. Counting only one list changed the source when its name could not fit.
-/// Rustfmt returns two of these statements unchanged. Each layout has fewer columns past the line limit.
+/// Rustfmt returns two of these statements unchanged. A name that has no room behind both parentheses gets its own row.
 #[test]
 fn nested_element_indentation_follows_the_statement() {
     let v83 = "x".repeat(83);
@@ -5881,7 +6212,9 @@ let other = [ ( {v88}, ) ] ;
         (({v83},),)
     }};
     let item = {{
-        (({v84},),)
+        ((
+            {v84},
+        ),)
     }};
     let other = [(
         {v88},
@@ -6516,7 +6849,7 @@ fn opaque_assignments_and_long_tail_strings() {
 }
 
 /// A qualified call can exhaust the line before its arguments. The arguments then move below the path.
-/// Rustfmt returns that statement unchanged at 113 columns. Keeping the source left its arguments unformatted.
+/// Rustfmt returns the statement unchanged when the names behind a list of types do not fit. The types then get rows.
 #[test]
 fn qualified_calls_measure_the_full_path() {
     check_default_styles!("chain-width/path-calls");
@@ -8277,7 +8610,7 @@ fn a_short_method_can_break_before_a_borrow() {
 }
 
 /// An inline callback must fit below the method. Counting that indentation twice restored a binding that could wrap.
-/// A method name that cannot fit still formats, because that layout has fewer columns past the limit.
+/// A method name that cannot fit keeps its empty call, and `.await` moves below it.
 #[test]
 fn an_async_method_uses_the_callback_column() {
     check_launch!("chain-width/async-methods");
@@ -8291,9 +8624,9 @@ fn await_reserves_the_statement_terminator() {
 }
 
 /// A method name needs room for the opening parenthesis. Rustfmt returns the statement unchanged at 110 columns.
-/// The formatter splits the empty call and reaches 102 columns.
+/// The name is past the limit in each place, so two rows for its empty call gain nothing. Only `.await` moves.
 #[test]
-fn an_indivisible_async_method_splits_its_empty_call() {
+fn a_method_name_past_the_limit_keeps_its_empty_call() {
     check_launch!("chain-width/await-limit");
 }
 
@@ -14917,7 +15250,11 @@ fn a_new_block_does_not_split_its_expression() {
 }
 ";
     let expected = b"fn f() {
-    let a = || {}().next(a | { (); });
+    let a = || {}().next(
+        a | {
+            ();
+        },
+    );
     let the_first_long_name =
         |the_second_long_name| unsafe { the_third_long_name_of_a_value }(the_fourth_long_name, c);
     match a {

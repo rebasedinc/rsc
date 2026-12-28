@@ -1,5 +1,5 @@
-//! Statements that cannot fit. rustfmt returns the source of a statement when a name, a literal or a macro call is too
-//! wide in each place. These rules find the place with the fewest columns past the limit.
+//! Statements that rustfmt gives no layout. It returns their source when a part, such as a name, a literal or a macro
+//! call, is too wide in each place. These rules find the place with the fewest columns past the limit.
 //!
 //! The rules compare the widths of texts in many places. A part that is too wide therefore gets a stand-in with exactly
 //! the columns that it has there. The real text returns when the statement is complete.
@@ -21,6 +21,8 @@ const DIGIT: u8 = 0x10;
 const SHORTEST: usize = 8;
 /// No part asked for more columns.
 const NOTHING: usize = usize::MAX;
+/// The cost of a place that a part gets only when no other layout exists.
+pub(crate) const LAST: usize = INFINITE / 2;
 
 /// Is the byte a part of a stand-in?
 pub(crate) fn is_mark(b: u8) -> bool {
@@ -245,10 +247,16 @@ impl<'a> Engine<'a> {
     /// The text with a stand-in for each row that is too wide. Nothing when a row is too wide by more columns than the
     /// caller allows.
     pub(crate) fn clip(&mut self, t: Text, shape: Shape) -> R {
+        self.clip_at(t, shape, 0)
+    }
+
+    /// The same for a place that costs more than its columns past the limit.
+    pub(crate) fn clip_at(&mut self, t: Text, shape: Shape, cost: usize) -> R {
         if self.fits(t, shape) {
             return Some(t);
         }
         let (wide, over) = self.wide_rows(t, shape.width, self.cfg.max.min(shape.used_width() + shape.width));
+        let over = over + cost;
         if over > self.allow {
             self.need = self.need.min(over);
             return None;
@@ -353,6 +361,16 @@ impl<'a> Engine<'a> {
         self.buf.bytes(&out)
     }
 
+    /// Is a name without room for its open delimiter past the limit in each place? The rows behind it then gain nothing.
+    pub(crate) fn is_past(&self, name: Text, shape: Shape) -> bool {
+        self.relaxed && !self.flat_mode && {
+            let name = self.real(name);
+            let row = name.rsplit(|b| *b == b'\n').next().unwrap_or_default();
+            let start = if row.len() == name.len() { shape.used_width() } else { 0 };
+            start + self.buf.row_columns(row) >= self.cfg.max
+        }
+    }
+
     /// The columns past the limit in all rows of a text whose first row starts at `indent`.
     fn past_limit(&self, t: Text, indent: usize) -> usize {
         let rows = self.buf.get(t).split(|b| *b == b'\n').map(|row| row.trim_ascii_end());
@@ -365,7 +383,7 @@ impl<'a> Engine<'a> {
     pub(crate) fn unchanged(&mut self, lo: u32, hi: u32, indent: Indent) -> Text {
         let source = Text::source(lo, hi);
         // rustfmt lays out an outer statement when the rows of this one fit where they are.
-        let fits = self.nested && !self.kept_by_rustfmt && self.past_limit(source, indent.width()) == 0;
+        let fits = self.measured && !self.kept_by_rustfmt && self.past_limit(source, indent.width()) == 0;
         let own = (!fits).then(|| self.ast.row_front(lo));
         self.moved_rows(lo, hi, own, indent)
     }
@@ -412,34 +430,53 @@ impl<'a> Engine<'a> {
         self.buf.bytes(&if has_loose_end(&out) { trim_rows(&out) } else { out })
     }
 
-    /// The layout of a statement without one, unless the rows of the source `lo..hi` fit. It is the layout of the same
-    /// statement with a shorter string or name. So the length of one string moves no other row. The rule gets a number
-    /// of columns that it must leave free.
-    pub(crate) fn wide_stmt(
-        &mut self,
-        lo: u32,
-        hi: u32,
-        indent: Indent,
-        mut f: impl FnMut(&mut Self, usize) -> R,
-    ) -> R {
-        if self.in_definition || self.flat_mode || self.has_marks {
-            return None;
+    /// Run a rule that counts as rustfmt does.
+    fn normally(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = (self.counts_all, self.relaxed);
+        (self.counts_all, self.relaxed) = (false, false);
+        let t = f(self);
+        (self.counts_all, self.relaxed) = outer;
+        t
+    }
+
+    /// The layout of a part `lo..hi` with its own rows. The rule gets a number of columns that it must leave free.
+    ///
+    /// When rustfmt has no layout, the part gets the one of the same part with a shorter string or name. So the length of
+    /// one string moves no other row.
+    pub(crate) fn own_rows(&mut self, lo: u32, hi: u32, indent: Indent, mut f: impl FnMut(&mut Self, usize) -> R) -> R {
+        let normal = self.normally(|e| f(e, 0));
+        let stays = normal.is_some_and(|t| !self.kept_by_rustfmt || self.past_limit(t, indent.width()) == 0);
+        if stays || self.in_definition || self.flat_mode || self.has_marks {
+            return normal;
         }
         let source = self.unchanged(lo, hi, indent);
         let indent = indent.width();
-        if self.past_limit(source, indent) == 0 {
-            return None;
-        }
-        let outer = (self.kept_by_rustfmt, self.relaxed, self.allow, self.need);
-        self.kept_by_rustfmt = true;
+        let outer = (
+            self.kept_by_rustfmt,
+            self.counts_all,
+            self.relaxed,
+            self.allow,
+            self.need,
+        );
+        (self.kept_by_rustfmt, self.counts_all, self.relaxed) = (true, true, false);
         // rustfmt can measure a part from the indentation of its parent, or without the semicolon behind it. A layout
         // for a few columns less then fits.
-        let mut t = (1..=4).find_map(|free| f(self, free).filter(|t| self.past_limit(*t, indent) == 0));
+        let fitting = (0..=4).find_map(|free| f(self, free).filter(|t| self.past_limit(*t, indent) == 0));
+        let mut t = fitting.or(normal);
         if t.is_none() {
             (self.relaxed, self.allow, self.need) = (true, INFINITE, NOTHING);
             t = self.least(|e| f(e, 0)).map(|t| t.1);
         }
-        (self.kept_by_rustfmt, self.relaxed, self.allow, self.need) = outer;
-        Some(self.expand(t?))
+        (
+            self.kept_by_rustfmt,
+            self.counts_all,
+            self.relaxed,
+            self.allow,
+            self.need,
+        ) = outer;
+        let t = self.expand(t?);
+        // rustfmt takes another layout for the statement around this one when a row is too wide.
+        let keeps = self.measured && !self.kept_by_rustfmt && self.past_limit(source, indent) == 0;
+        (!keeps || self.past_limit(t, indent) == 0).then_some(t)
     }
 }

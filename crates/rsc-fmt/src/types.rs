@@ -4,6 +4,7 @@ use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, last_line_extendable, pos};
+use crate::wide::LAST;
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::ast::{ANGLE, EXTERN, GLOBAL, Id, K, MUT, NONE, PAREN, PIN, UNSAFE};
@@ -33,12 +34,6 @@ impl<'a> Engine<'a> {
             }
         }
         let rule = if expression { Self::path_expr } else { Self::path_type };
-        let plain = |i: &Id| self.ast.get(*i).flags & (ANGLE | PAREN) == 0;
-        if self.relaxed && !self.flat_mode && n.a == NONE && self.ast.kids(id).iter().all(plain) {
-            // The path has no place for a break.
-            let t = self.one_row(|e, at| rule(e, id, at))?;
-            return self.clip(t, shape);
-        }
         if self.ast.has_outer_attr(id) || self.outside.last().is_some_and(|(node, _)| *node == id) {
             // The expression with its attributes or its comment has the same key in the tables.
             return self.run(id, shape, rule);
@@ -47,14 +42,14 @@ impl<'a> Engine<'a> {
     }
 
     fn path_expr(&mut self, id: Id, shape: Shape) -> R {
-        self.path_rule(id, shape, true)
+        self.path_rule(id, shape, true, 0)
     }
 
     fn path_type(&mut self, id: Id, shape: Shape) -> R {
-        self.path_rule(id, shape, false)
+        self.path_rule(id, shape, false, 0)
     }
 
-    fn path_rule(&mut self, id: Id, shape: Shape, expression: bool) -> R {
+    fn path_rule(&mut self, id: Id, shape: Shape, expression: bool, behind: usize) -> R {
         let n = self.ast.get(id);
         let ast = self.ast;
         let segs = ast.kids(id);
@@ -64,45 +59,100 @@ impl<'a> Engine<'a> {
         let global = n.flags & GLOBAL != 0;
         if n.a == NONE {
             let start = self.buf.cat(&[P::S(if global { "::" } else { "" })]);
-            return self.segments(start, segs, shape, expression);
+            return self.segments(start, segs, shape, expression, behind);
         }
-        let ty = self.ty(n.a, shape)?;
-        let mut t = self.buf.cat(&[P::S("<"), P::T(ty)]);
         let (inside, rest) = segs.split_at(n.b as usize);
+        let end = 1 + self.columns_to_list(rest, expression, behind);
+        // The `<` in front of the type also takes a column.
+        let behind_type = if inside.is_empty() {
+            1 + end
+        } else {
+            3 + self.columns_to_list(inside, false, end)
+        };
+        let ty = if self.counts_all && self.kind(n.a) == K::Path {
+            // Only the last row of the type has these columns behind it.
+            self.path_rule(n.a, shape, false, behind_type)?
+        } else {
+            self.with_room(shape, behind_type, |e, at| e.ty(n.a, at))?
+        };
+        let mut t = self.buf.cat(&[P::S("<"), P::T(ty)]);
         if !inside.is_empty() {
             t = self
                 .buf
                 .cat(&[P::T(t), P::S(" as "), P::S(if global { "::" } else { "" })]);
-            t = self.segments(t, inside, shape.sub_width(3)?, false)?;
+            t = self.segments(t, inside, shape.sub_width(3)?, false, end)?;
         }
         t = self.buf.cat(&[P::T(t), P::S(">::")]);
-        self.segments(t, rest, shape, expression)
+        self.segments(t, rest, shape, expression, behind)
     }
 
-    /// `rewrite_path_segments`: `t` is the text in front of the first segment.
-    fn segments(&mut self, mut t: Text, segs: &[Id], shape: Shape, expression: bool) -> R {
+    /// Run a rule for a part in front of `behind` columns. rustfmt leaves no room for them, and then gives up.
+    fn with_room(&mut self, shape: Shape, behind: usize, mut f: impl FnMut(&mut Self, Shape) -> R) -> R {
+        let t = f(self, shape);
+        if !self.counts_all || behind == 0 {
+            return t;
+        }
+        f(self, shape.saturating_sub_width(behind)).or(t)
+    }
+
+    /// The columns of the names up to the open delimiter of the next list. Without a list, they are in front of `behind`.
+    fn columns_to_list(&self, segs: &[Id], expression: bool, behind: usize) -> usize {
+        let mut columns = 0;
+        for seg in segs {
+            let n = self.ast.get(*seg);
+            columns += 2 + (n.b - n.a) as usize;
+            if n.flags & (ANGLE | PAREN) != 0 {
+                return columns + if expression { 3 } else { 1 };
+            }
+        }
+        columns + behind
+    }
+
+    /// `rewrite_path_segments`: `t` is the text in front of the first segment. `behind` are the columns behind the last one.
+    fn segments(&mut self, mut t: Text, segs: &[Id], shape: Shape, expression: bool, behind: usize) -> R {
         let shape = shape.visual_indent(0);
         for (i, seg) in segs.iter().enumerate() {
             if i > 0 {
                 t = self.buf.cat(&[P::T(t), P::S("::")]);
             }
-            let at = shape.shrink_left(self.extra_offset(t, shape))?;
-            let s = self.segment(*seg, at, expression)?;
-            t = self.buf.cat(&[P::T(t), P::T(s)]);
+            let (used, n) = (self.extra_offset(t, shape), self.ast.get(*seg));
+            let name = Text::source(n.a, n.b);
+            let has_list = n.flags & (ANGLE | PAREN) != 0;
+            t = self.buf.cat(&[P::T(t), P::T(name)]);
+            let room = shape.width.saturating_sub(usize::from(has_list));
+            let is_wide = self.relaxed && !self.flat_mode && used + name.len() > room;
+            if is_wide && !has_list && (behind > 0 || i + 1 < segs.len()) {
+                // A path has a place for a break only in a list.
+                continue;
+            }
+            // Another layout wins when there is one.
+            let at = if is_wide {
+                let cost = if has_list { LAST } else { 0 };
+                t = self.clip_at(t, Shape { width: room, ..shape }, cost)?;
+                shape.shrink_left(self.extra_offset(t, shape))?
+            } else {
+                shape.shrink_left(used)?.offset_left(name.len())?
+            };
+            if has_list {
+                let list = if self.is_past(t, shape) {
+                    // A list that is not wider than one indentation gains nothing from its own rows here.
+                    let width = at.width.max(2 + self.cfg.tab);
+                    self.segment_list(*seg, Shape { width, ..at }, expression)?
+                } else {
+                    let behind = self.columns_to_list(&segs[i + 1..], expression, behind);
+                    self.with_room(at, behind, |e, at| e.segment_list(*seg, at, expression))?
+                };
+                t = self.buf.cat(&[P::T(t), P::T(list)]);
+            }
         }
         // The rule of a segment needs room for its bytes.
         self.slack = self.slack.max(self.buf.extra_bytes(t));
         Some(t)
     }
 
-    /// `rewrite_segment`.
-    pub(crate) fn segment(&mut self, id: Id, shape: Shape, expression: bool) -> R {
+    /// `rewrite_segment`: the arguments of a segment behind its name.
+    fn segment_list(&mut self, id: Id, shape: Shape, expression: bool) -> R {
         let n = self.ast.get(id);
-        let name = Text::source(n.a, n.b);
-        let shape = shape.offset_left(name.len())?;
-        if n.flags & (ANGLE | PAREN) == 0 {
-            return Some(name);
-        }
         let ast = self.ast;
         let kids = ast.kids(id);
         let colons = expression || self.keeps_tokens();
@@ -114,29 +164,34 @@ impl<'a> Engine<'a> {
                 && self.kind(*one) == K::Raw
                 && self.ast.text(self.ast.get(*one).lo, self.ast.get(*one).hi) == b".."
             {
-                return Some(self.buf.cat(&[P::T(name), P::S(colons), P::S("(..)")]));
+                return Some(self.buf.cat(&[P::S(colons), P::S("(..)")]));
             }
             let t = self.fn_type(kids[0], &kids[1..], lo, n.hi, shape.offset_left(colons.len())?)?;
-            return Some(self.buf.cat(&[P::T(name), P::S(colons), P::T(t)]));
+            return Some(self.buf.cat(&[P::S(colons), P::T(t)]));
         }
         if kids.is_empty() && !self.keeps_tokens() {
             // Without the list, a comparison or a shift behind the type starts a list of arguments.
             let rest = self.ast.src[n.hi as usize..].trim_ascii_start();
-            if !expression && rest.starts_with(b"<") && !rest.starts_with(b"<=") {
-                let colons = if n.flags & GLOBAL != 0 { "::<>" } else { "<>" };
-                return Some(self.buf.cat(&[P::T(name), P::S(colons)]));
-            }
-            return Some(name);
+            let keeps = !expression && rest.starts_with(b"<") && !rest.starts_with(b"<=");
+            return Some(self.buf.cat(&[P::S(match n.flags & GLOBAL != 0 {
+                _ if !keeps => "",
+                true => "::<>",
+                false => "<>",
+            })]));
         }
-        let colons = expression || colons && n.flags & GLOBAL != 0;
+        let colons = if expression || colons && n.flags & GLOBAL != 0 {
+            "::"
+        } else {
+            ""
+        };
+        // rustfmt does not count the colons, and then gives up on the row.
+        let uncounted = if self.counts_all { colons.len() } else { 0 };
+        let shape = shape.saturating_sub_width(uncounted);
         let t = self.angles(Text::EMPTY, kids, self.after_byte(n.b, b'<'), n.hi, shape)?;
-        Some(
-            self.buf
-                .cat(&[P::T(name), P::S(if colons { "::" } else { "" }), P::T(t)]),
-        )
+        Some(self.buf.cat(&[P::S(colons), P::T(t)]))
     }
 
-    fn angles(&mut self, ident: Text, items: &[Id], lo: u32, hi: u32, shape: Shape) -> R {
+    pub(crate) fn angles(&mut self, ident: Text, items: &[Id], lo: u32, hi: u32, shape: Shape) -> R {
         self.delimited(
             &Delimited {
                 ident,
@@ -420,7 +475,7 @@ impl<'a> Engine<'a> {
                 None if self.flat_mode => None,
                 None => Some(self.source(id)),
             },
-            K::Path => self.path_rule(id, shape, false),
+            K::Path => self.path_rule(id, shape, false, 0),
             K::ConstArg | K::BindEq | K::BindBound => self.generic_arg(id, shape),
             _ => Some(self.source(id)),
         }

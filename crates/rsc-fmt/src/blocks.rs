@@ -359,7 +359,11 @@ impl<'a> Engine<'a> {
         }
         // Only the indentation changes the rows.
         let at = Shape::legacy(0, shape.indent);
-        let flags = BLOCK | u8::from(else_follows) | u8::from(self.kept_by_rustfmt) << 1 | u8::from(self.exact) << 2;
+        let flags = BLOCK
+            | u8::from(else_follows)
+            | u8::from(self.kept_by_rustfmt) << 1
+            | u8::from(self.exact) << 2
+            | u8::from(self.counts_all) << 3;
         if let Some(found) = self.tables.get(id, at, flags) {
             return found.text();
         }
@@ -472,12 +476,16 @@ impl<'a> Engine<'a> {
                         }
                         self.gap(out, end, mac.lo, indent);
                     }
-                    let t = self
-                        .mac(x, at)
-                        .or_else(|| self.wide_stmt(mac.lo, mac.hi, indent, |e, n| e.mac(x, at.sub_width(n)?)))
-                        .unwrap_or_else(|| self.unchanged(mac.lo, mac.hi, indent));
                     let semi = if n.flags & SEMI != 0 { ";" } else { "" };
-                    let t = self.buf.cat(&[P::T(t), P::S(semi)]);
+                    let t = self
+                        .own_rows(mac.lo, n.hi, indent, |e, n| {
+                            let t = e.mac(x, at.sub_width(n)?)?;
+                            Some(e.buf.cat(&[P::T(t), P::S(semi)]))
+                        })
+                        .unwrap_or_else(|| {
+                            let t = self.unchanged(mac.lo, mac.hi, indent);
+                            self.buf.cat(&[P::T(t), P::S(semi)])
+                        });
                     let t = self
                         .kept(mac.lo, n.hi, t)
                         .unwrap_or_else(|| self.unchanged(mac.lo, n.hi, indent));
@@ -490,8 +498,7 @@ impl<'a> Engine<'a> {
                     Some(Text::source(lo, n.hi))
                 } else {
                     let at = Shape::indented(self.cfg.max, indent);
-                    self.stmt(id, at, is_last)
-                        .or_else(|| self.wide_stmt(lo, n.hi, indent, |e, n| e.stmt(id, at.sub_width(n)?, is_last)))
+                    self.own_rows(lo, n.hi, indent, |e, n| e.stmt(id, at.sub_width(n)?, is_last))
                 };
                 self.gap(out, *last, lo, indent);
                 match t {
@@ -515,8 +522,7 @@ impl<'a> Engine<'a> {
         let at = Shape::indented(self.cfg.max, inner);
         let (lo, hi) = (self.ast.lo(x), self.ast.get(x).hi);
         let t = self.visitor(|e| {
-            e.stmt_expr(x, at, true, false)
-                .or_else(|| e.wide_stmt(lo, hi, inner, |e, n| e.stmt_expr(x, at.sub_width(n)?, true, false)))
+            e.own_rows(lo, hi, inner, |e, n| e.stmt_expr(x, at.sub_width(n)?, true, false))
                 .unwrap_or_else(|| e.unchanged(lo, hi, inner))
         });
         let t = self.fixed_rows(t);

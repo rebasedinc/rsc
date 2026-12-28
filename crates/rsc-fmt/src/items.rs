@@ -496,6 +496,16 @@ impl<'a> Engine<'a> {
         if let Some(t) = self.typed(&[P::T(front), P::T(colon)], ty, shape) {
             return Some(t);
         }
+        if self.counts_all && rows.is_empty() && !self.buf.is_multi(name) {
+            // rustfmt gives up when the type has no room behind a pattern on one row.
+            let narrow = Shape {
+                width: self.buf.width(name).saturating_sub(1),
+                ..at
+            };
+            if let Some(name) = self.strictly(|e| e.pat(pat, narrow)) {
+                return self.typed(&[P::T(name), P::T(colon)], ty, shape);
+            }
+        }
         let front = if rows.is_empty() {
             name
         } else {
@@ -570,8 +580,7 @@ impl<'a> Engine<'a> {
         for p in params {
             let (from, to) = (ast.lo(*p), ast.get(*p).hi);
             let t = self
-                .param(*p, at)
-                .or_else(|| self.wide_stmt(from, to, inner, |e, n| if n == 0 { e.param(*p, at) } else { None }))
+                .own_rows(from, to, inner, |e, n| if n == 0 { e.param(*p, at) } else { None })
                 .unwrap_or_else(|| self.unchanged(from, to, inner));
             texts.push(Some(self.fixed_rows(t)));
         }

@@ -192,6 +192,27 @@ macro_rules! seats {
 '''
 
 [[issue]]
+number = 4050
+defect = "The braces around a closure body that starts with a block give a text that is not valid Rust"
+source = '''
+fn count() -> impl Fn() -> String {
+    || {
+        reset();
+        || 0
+    }().to_string()
+}
+'''
+expected = '''
+fn count() -> impl Fn() -> String {
+    || {
+        reset();
+        || 0
+    }()
+    .to_string()
+}
+'''
+
+[[issue]]
 number = 4119
 defect = "A comment in front of a `=>` stops the layout of the whole match"
 source = '''
@@ -1246,6 +1267,33 @@ fn sign(value: i32) -> i32 {
         Ordering::Less => -1,
         _ => value.min(1),
     }
+}
+'''
+
+[[issue]]
+number = 6665
+defect = "The braces around a closure body that starts with a `match` give a text that is not valid Rust"
+source = '''
+fn names(seats: &[Seat]) -> Vec<String> {
+    seats.iter().map(|seat|
+        match seat.names() {
+            Ok(names)=>names,
+            Err(error)=>vec![error.to_string()],
+        }
+        [0].clone()
+    ).collect()
+}
+'''
+expected = '''
+fn names(seats: &[Seat]) -> Vec<String> {
+    seats
+        .iter()
+        .map(|seat| match seat.names() {
+            Ok(names) => names,
+            Err(error) => vec![error.to_string()],
+        }[0]
+        .clone())
+        .collect()
 }
 '''
 

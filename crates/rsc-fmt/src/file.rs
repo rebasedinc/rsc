@@ -342,14 +342,12 @@ impl<'a> Engine<'a> {
             }
             _ => {
                 let from = if grouped { lo } else { n.lo };
-                let t = self.item_rule(id, indent).or_else(|| {
-                    self.wide_stmt(
-                        from,
-                        n.hi,
-                        indent,
-                        |e, n| if n == 0 { e.item_rule(id, indent) } else { None },
-                    )
-                });
+                let t = self.own_rows(
+                    from,
+                    n.hi,
+                    indent,
+                    |e, n| if n == 0 { e.item_rule(id, indent) } else { None },
+                );
                 self.front(out, *last, id, from, indent);
                 let hi = if it.form == Form::MacroCall && self.ast.src[n.hi as usize - 1] != b';' {
                     self.ast.get(it.value).hi
@@ -427,22 +425,18 @@ impl<'a> Engine<'a> {
             _ if next_row => Brace::Next,
             _ => Brace::Same,
         };
-        let mut header = self.fn_base(id, indent, b.a, brace).map(|h| (h.0, h.2));
-        let wide = header.is_none();
-        if wide {
-            let mut force = false;
-            let t = self.wide_stmt(n.lo, b.a, indent, |e, n| {
-                let h = if n == 0 {
-                    e.fn_base(id, indent, b.a, brace)?
-                } else {
-                    return None;
-                };
-                force = h.2;
-                Some(h.0)
-            });
-            header = t.map(|t| (t, force));
-        }
-        if let Some((t, force)) = header {
+        let (mut force, mut wide) = (false, false);
+        let header = self.own_rows(n.lo, b.a, indent, |e, free| {
+            let h = if free == 0 {
+                e.fn_base(id, indent, b.a, brace)
+            } else {
+                None
+            };
+            wide |= !e.kept_by_rustfmt && h.is_none();
+            force = h?.2;
+            Some(h?.0)
+        });
+        if let Some(t) = header {
             let t = self.held_header(id, b.a, indent, t);
             self.front(out, *last, id, n.lo, indent);
             out.extend_from_slice(self.buf.get(t));
@@ -577,11 +571,14 @@ impl<'a> Engine<'a> {
         if inner_attrs {
             self.inner_attrs(&mut out, &mut last, id, indent);
         }
+        // A header without a layout gives the items behind it no other rules.
+        let kept = core::mem::replace(&mut self.kept_by_rustfmt, false);
         self.visitor(|e| {
             for item in ast.kids(id) {
                 e.visit_item(&mut out, &mut last, *item, indent, true);
             }
         });
+        self.kept_by_rustfmt = kept;
         self.missing(&mut out, last, it.close - 1, indent);
         self.buf.bytes(out.trim_ascii())
     }

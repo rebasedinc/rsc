@@ -139,8 +139,13 @@ impl<'a> Engine<'a> {
                 Some(self.source_full(id))
             };
         }
-        let mut t = self.expr_kind(id, shape, statement)?;
         let n = self.ast.get(id);
+        let is_chain = matches!(n.kind, K::Field | K::TupleField | K::Await | K::Try | K::MethodCall);
+        let outer = self.measured;
+        self.measured |= is_chain || matches!(n.kind, K::Binary | K::Mac);
+        let t = self.expr_kind(id, shape, statement);
+        self.measured = outer;
+        let mut t = t?;
         if n.kids.len > 0 && self.ast.has_comment(n.lo, n.hi) {
             if self.flat_mode {
                 return None;
@@ -373,7 +378,8 @@ impl<'a> Engine<'a> {
     /// The text in front of an open parenthesis. A text that is too wide leaves room for the parenthesis.
     pub(crate) fn callee(&mut self, shape: Shape, mut f: impl FnMut(&mut Self, Shape) -> R) -> R {
         if !self.relaxed {
-            return f(self, shape);
+            // rustfmt does not count the parenthesis, and then gives up on the row.
+            return f(self, shape.sub_width(self.counts_all.into())?);
         }
         if let Some(t) = self.strictly(|e| f(e, shape))
             && self.fits(t, shape)
@@ -792,9 +798,12 @@ impl<'a> Engine<'a> {
         } else if self.has_value(id) {
             let gap = column.saturating_sub(self.buf.width(name));
             t = match self.expr(x, shape.offset_left(name.len() + self.cfg.colon.len() + gap)?) {
-                Some(x) => self.buf.cat(&[P::T(name), P::S(self.colon(x)), P::Gap(gap), P::T(x)]),
+                // A closure with rows of parameters goes to the next row.
+                Some(x) if !self.counts_all || !first_line(self.buf.get(x)).ends_with(b",") => {
+                    self.buf.cat(&[P::T(name), P::S(self.colon(x)), P::Gap(gap), P::T(x)])
+                }
                 None if self.flat_mode => return None,
-                None => {
+                _ => {
                     let indent = shape.indent.deeper(self.cfg.tab);
                     let x = self.expr(x, Shape::indented(self.cfg.max, indent))?;
                     self.buf.cat(&[P::T(name), P::S(":"), P::N(indent), P::T(x)])
@@ -828,7 +837,12 @@ impl<'a> Engine<'a> {
 
     pub(crate) fn rhs(&mut self, rhs: Rhs, shape: Shape) -> R {
         match rhs {
-            Rhs::Expr(id) => self.expr(id, shape),
+            Rhs::Expr(id) => {
+                let outer = core::mem::replace(&mut self.measured, true);
+                let t = self.expr(id, shape);
+                self.measured = outer;
+                t
+            }
             Rhs::Type(id) => self.ty(id, shape),
             Rhs::Bounds(id, first) => self.bound_rows(id, first, shape),
             Rhs::Alias(id) => self.alias_bounds(id, shape),
@@ -1249,6 +1263,10 @@ impl<'a> Engine<'a> {
         let n = self.ast.get(id);
         let flags = n.flags;
         if flags & CONST != 0 {
+            if self.counts_all {
+                return self.block_any(id, shape, "const ", true);
+            }
+            // rustfmt does not count the columns of the word.
             let t = self.block_any(id, shape, "", true)?;
             return Some(self.buf.cat(&[P::S("const "), P::T(t)]));
         }
@@ -1290,6 +1308,8 @@ impl<'a> Engine<'a> {
         {
             return Some(self.buf.cat(&[P::T(prefix), P::T(t)]));
         }
+        // A row of the block that is past the limit has no layout in rustfmt.
+        let less = if self.counts_all { prefix.len() } else { less };
         let at = Shape::legacy(shape.width.saturating_sub(less), shape.indent);
         let t = self.block_any(id, at, "", true)?;
         Some(self.buf.cat(&[P::T(prefix), P::T(t)]))

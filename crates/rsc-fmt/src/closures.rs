@@ -148,7 +148,7 @@ impl<'a> Engine<'a> {
         let ret = self.ast.kid(id, 1);
         let (decl, extra) = self.closure_decl(id, body, shape)?;
         self.slack = self.slack.max(4);
-        let at = if self.relaxed && self.buf.is_multi(decl) {
+        let at = if self.counts_all && self.buf.is_multi(decl) {
             // rustfmt takes the column of the last row from the width of the first.
             Shape {
                 width: (shape.used_width() + shape.width).checked_sub(extra)?,

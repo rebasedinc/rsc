@@ -250,26 +250,44 @@ impl<'a> Engine<'a> {
             })?;
         }
         if seg.flags & ANGLE != 0 && seg.kids.len > 0 {
-            let at = if self.relaxed {
-                shape.offset_left(name.len() + 3)?.sub_width(2)?
-            } else {
-                shape
-            };
-            let mut types = Vec::new();
-            for t in ast.kids(ast.kid(id, 1)) {
-                types.push(self.generic_arg(*t, at)?);
-            }
-            let start = self.buf.out.len();
-            self.buf.push(P::T(name));
-            self.buf.push(P::S("::<"));
-            for (i, t) in types.iter().enumerate() {
-                if i > 0 {
-                    self.buf.push(P::S(", "));
+            let types = ast.kids(ast.kid(id, 1));
+            name = self.buf.cat(&[P::T(name), P::S("::")]);
+            let mut joined = |e: &mut Self, at: Shape| {
+                let mut texts = Vec::with_capacity(types.len());
+                for t in types {
+                    texts.push(e.generic_arg(*t, at)?);
                 }
-                self.buf.push(P::T(*t));
-            }
-            self.buf.push(P::S(">"));
-            name = self.buf.since(start);
+                let start = e.buf.out.len();
+                e.buf.push(P::T(name));
+                for (i, t) in texts.iter().enumerate() {
+                    e.buf.push(P::S(if i > 0 { ", " } else { "<" }));
+                    e.buf.push(P::T(*t));
+                }
+                e.buf.push(P::S(">"));
+                Some(e.buf.since(start))
+            };
+            // rustfmt joins the types, and gives up when they do not fit on a row of their own, in front of `()`.
+            let own = self
+                .cfg
+                .max
+                .saturating_sub(shape.indent.block_only().width() + self.cfg.tab + 2);
+            let fits = !self.counts_all
+                || types.len() == 1
+                || self.one_row(&mut joined).is_some_and(|t| self.buf.width(t) <= own);
+            name = if !fits {
+                self.angles(
+                    name,
+                    types,
+                    self.after_byte(seg.b, b'<'),
+                    seg.hi,
+                    shape.saturating_sub_width(2),
+                )?
+            } else if self.relaxed {
+                let at = shape.offset_left(self.buf.width(name) + 1)?.sub_width(2)?;
+                joined(self, at)?
+            } else {
+                joined(self, shape)?
+            };
         }
         self.call(name, id, 2, shape)
     }

@@ -296,7 +296,8 @@ impl<'a> Engine<'a> {
         let n = self.ast.get(id);
         let ast = self.ast;
         let items = ast.kids(id);
-        if self.cfg.e24 {
+        // The style 2021 joins the elements. rustfmt then gives up when they do not fit on one row.
+        if self.cfg.e24 || self.counts_all {
             return self.delimited(
                 &Delimited {
                     ident: Text::EMPTY,
@@ -304,7 +305,11 @@ impl<'a> Engine<'a> {
                     what: What::Element,
                     open: "[",
                     close: "]",
-                    limit: self.cfg.row(Row::Array),
+                    limit: if self.cfg.e24 {
+                        self.cfg.row(Row::Array)
+                    } else {
+                        self.cfg.max
+                    },
                     lo: n.lo + 1,
                     hi: n.hi,
                     force: None,
@@ -346,8 +351,10 @@ impl<'a> Engine<'a> {
         let (h, v) = self.struct_shapes(shape, path.len() + 3, if rest { 6 } else { 2 });
         let room = h.map_or(0, |s| s.width);
         let mut texts = Vec::with_capacity(fields.len());
+        // rustfmt does not count the comma behind a field, and then gives up on the row.
+        let at = v.saturating_sub_width(usize::from(self.counts_all));
         for f in fields {
-            let t = self.pat_field(*f, v);
+            let t = self.pat_field(*f, at);
             if self.flat_mode && t.is_none() {
                 return None;
             }

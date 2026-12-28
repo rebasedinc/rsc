@@ -315,10 +315,9 @@ impl<'a> Engine<'a> {
 
     /// Run a rule with a new visitor. The visitor of a macro definition adds no semicolon behind a jump.
     pub(crate) fn visitor<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let old = (self.definition, self.nested);
-        (self.definition, self.nested) = (false, true);
+        let old = core::mem::replace(&mut self.definition, false);
         let r = self.strictly(|e| e.outside(f));
-        (self.definition, self.nested) = old;
+        self.definition = old;
         r
     }
 

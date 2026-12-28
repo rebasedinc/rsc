@@ -28,9 +28,8 @@ fn retained() {
                         if enabled {
                             let subjects =
                                 join_all(pending.into_iter().map(|(server_id, task)| async move {
-                                    task.wait_for_pending_tasks_and_update_the_local_workspace_state(
-                                    )
-                                    .await
+                                    task.wait_for_pending_tasks_and_update_the_local_workspace_state()
+                                        .await
                                 }));
                         }
                     }
