@@ -47,6 +47,25 @@ fn is_free(seat: &Seat) -> bool {
 '''
 
 [[issue]]
+number = 3191
+defect = "The types behind a method, together longer than a row, stop the layout of the statement"
+source = '''
+fn open(garden_gate: &Gate) {
+    garden_gate.open_for::<garden::visitors::GuestWithATicket,garden::visitors::GuestOfTheHouse,
+      garden::staff::GardenerOfTheRoses>( true );
+}
+'''
+expected = '''
+fn open(garden_gate: &Gate) {
+    garden_gate.open_for::<
+        garden::visitors::GuestWithATicket,
+        garden::visitors::GuestOfTheHouse,
+        garden::staff::GardenerOfTheRoses,
+    >(true);
+}
+'''
+
+[[issue]]
 number = 3203
 defect = "A closure whose value starts with an `if` stops the layout of the statement"
 source = '''
@@ -409,6 +428,32 @@ fn check(state: State) {
 '''
 
 [[issue]]
+number = 4797
+defect = "A long string in one arm stops the layout of the whole match"
+source = '''
+fn message(code: u8) -> String {
+    match code {
+        0=>{open( )} 1 => { closed()}
+          _ => {
+      "The gate does not answer. Walk to the small door behind the old garden and ring the bell".to_owned( )
+        }
+    }
+}
+'''
+expected = '''
+fn message(code: u8) -> String {
+    match code {
+        0 => open(),
+        1 => closed(),
+        _ => {
+            "The gate does not answer. Walk to the small door behind the old garden and ring the bell"
+                .to_owned()
+        }
+    }
+}
+'''
+
+[[issue]]
 number = 4855
 defect = "A comment in front of the value of a closure without braces stops the layout of the statement"
 source = '''
@@ -522,6 +567,28 @@ fn seat_count(rows: u32) /* never zero */ -> u32 { rows*8 }
 expected = '''
 fn seat_count(rows: u32) /* never zero */ -> u32 {
     rows * 8
+}
+'''
+
+[[issue]]
+number = 5249
+defect = "A method with a long list of types keeps the rows of its types"
+source = '''
+fn plan(garden: &Garden) {
+    garden.plant::<
+        Rose<Red, (Spring, Summer), Tall>,
+            Tulip<Yellow, (Spring, Autumn), Small>,
+        Lily<White, (Summer, Autumn), Tall>
+        >();
+}
+'''
+expected = '''
+fn plan(garden: &Garden) {
+    garden.plant::<
+        Rose<Red, (Spring, Summer), Tall>,
+        Tulip<Yellow, (Spring, Autumn), Small>,
+        Lily<White, (Summer, Autumn), Tall>,
+    >();
 }
 '''
 
@@ -675,6 +742,28 @@ fn next(state: State) -> u32 {
 '''
 
 [[issue]]
+number = 5559
+defect = "A parameter whose pattern and type do not fit on one row keeps its source"
+source = '''
+fn water(
+    WaterTheFlowersOfTheGardenPathParameters {
+      number_of_the_bed,
+          }: WaterTheFlowersOfTheGardenPathParameters,
+) {
+    open_the_tap( number_of_the_bed );
+}
+'''
+expected = '''
+fn water(
+    WaterTheFlowersOfTheGardenPathParameters {
+        number_of_the_bed,
+    }: WaterTheFlowersOfTheGardenPathParameters,
+) {
+    open_the_tap(number_of_the_bed);
+}
+'''
+
+[[issue]]
 number = 5563
 defect = "A comment behind the `.` of a chain stops the layout of the statement"
 source = '''
@@ -689,6 +778,63 @@ fn area(square: &Square) -> f64 {
     let side = // in meters
         square.side.max(0.0);
     side * side
+}
+'''
+
+[[issue]]
+number = 5624
+defect = "A closure whose value is a `match` with an operator behind it keeps its source"
+source = '''
+fn price(table: &Table) -> u32 {
+    table.sum_of(|seat|
+        match seat.row {
+            Row::Front=>30,
+            Row::Back => 10,
+        }+match seat.side {
+            Side::Stage => 5,
+              Side::Door=>0,
+        }
+    )
+}
+'''
+expected = '''
+fn price(table: &Table) -> u32 {
+    table.sum_of(|seat| match seat.row {
+        Row::Front => 30,
+        Row::Back => 10,
+    } + match seat.side {
+        Side::Stage => 5,
+        Side::Door => 0,
+    })
+}
+'''
+
+[[issue]]
+number = 5657
+defect = "The types of one method in a chain stop the layout of the chain"
+options = '''
+max_width = 80
+'''
+source = '''
+fn exchange(desk: &Desk) -> Result<Receipt, DeskError> {
+    desk.clerk
+    .exchange::<BanknotesOfTheBank<Country, SIZE>, _, CoinsOf<Country, SIZE>, _>(
+    amount,
+    rate,
+    )
+    .map_err(DeskError::from)
+}
+'''
+expected = '''
+fn exchange(desk: &Desk) -> Result<Receipt, DeskError> {
+    desk.clerk
+        .exchange::<
+            BanknotesOfTheBank<Country, SIZE>,
+            _,
+            CoinsOf<Country, SIZE>,
+            _,
+        >(amount, rate)
+        .map_err(DeskError::from)
 }
 '''
 
@@ -900,6 +1046,26 @@ expected = '''
     2,
 )]
 fn sum(expected: i32) {}
+'''
+
+[[issue]]
+number = 6108
+defect = "A closure whose macro call fits only on a row of its own keeps the rows of the source"
+source = '''
+fn service(app: Router) -> Router {
+    app.with_state()
+        .layer(TraceLayer::for_each_request_with(
+        |request: &Request| info_span!(?request.method, ?request.path, "the span of one request of a guest"),
+    ))
+}
+'''
+expected = '''
+fn service(app: Router) -> Router {
+    app.with_state()
+        .layer(TraceLayer::for_each_request_with(|request: &Request| {
+            info_span!(?request.method, ?request.path, "the span of one request of a guest")
+        }))
+}
 '''
 
 [[issue]]
@@ -1458,6 +1624,79 @@ impl<K: /* any key */, V: Clone> Store<K,V> {}
 '''
 expected = '''
 impl<K /* any key */, V: Clone> Store<K, V> {}
+'''
+
+[[issue]]
+number = 6977
+defect = "A long string in a branch stops the layout of the macro call around it, but not with a comment behind the string"
+source = '''
+fn greet(guest: &Guest) {
+    guest.hear(format!(
+        "{}", if guest.is_new {
+            "Welcome to the garden! Please take a map at the gate, and do not feed the ducks on the pond"
+                    } else {
+            ""
+        },
+    ));
+}
+'''
+expected = '''
+fn greet(guest: &Guest) {
+    guest.hear(format!(
+        "{}",
+        if guest.is_new {
+            "Welcome to the garden! Please take a map at the gate, and do not feed the ducks on the pond"
+        } else {
+            ""
+        },
+    ));
+}
+'''
+
+[[issue]]
+number = 7012
+defect = "A closure with a pattern and a long result type stops the layout of the chain"
+source = '''
+fn read(pages: Pages) {
+    for page in pages {
+        if page.is_open {
+            let guests = page
+                .into_iter()
+                .map(
+                    |guest_list::EntryOfTheList {
+                         name,
+                         seat,
+                         first_dish,
+                     }|
+                     -> Result<_, ReadError<GuestHasNoReservationForThisTable>> {
+                        Ok((name, seat, first_dish))
+                    },
+                )
+                  .try_collect();
+        }
+    }
+}
+'''
+expected = '''
+fn read(pages: Pages) {
+    for page in pages {
+        if page.is_open {
+            let guests = page
+                .into_iter()
+                .map(
+                    |guest_list::EntryOfTheList {
+                         name,
+                         seat,
+                         first_dish,
+                     }|
+                     -> Result<_, ReadError<GuestHasNoReservationForThisTable>> {
+                        Ok((name, seat, first_dish))
+                    },
+                )
+                .try_collect();
+        }
+    }
+}
 '''
 
 [[issue]]
