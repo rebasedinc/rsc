@@ -1,5 +1,6 @@
 # Open issues of rustfmt that this formatter closes, with an example of our own for each one.
-# The pinned rustfmt loses a comment of the example, keeps a part of its source, changes its own result, or gives none in 10 seconds.
+# The pinned rustfmt loses a word or a comment of the example, makes invalid Rust of it, keeps a part of its source, changes its own result, or
+# gives none in 10 seconds.
 # `edition` is "2024" and `options` is empty when a row has none. Two rows with one number are two examples of one issue.
 
 [[issue]]
@@ -46,6 +47,28 @@ fn is_free(seat: &Seat) -> bool {
 '''
 
 [[issue]]
+number = 3203
+defect = "A closure whose value starts with an `if` stops the layout of the statement"
+source = '''
+fn total(rows: &[Row], extra: u32) -> u32 {
+    rows.iter()
+      .map(|row| if row.is_free { row.free_seats( ) } else { row.seats_of_the_guests()+row.free_seats() }+extra)
+      .sum()
+}
+'''
+expected = '''
+fn total(rows: &[Row], extra: u32) -> u32 {
+    rows.iter()
+        .map(|row| if row.is_free {
+            row.free_seats()
+        } else {
+            row.seats_of_the_guests() + row.free_seats()
+        } + extra)
+        .sum()
+}
+'''
+
+[[issue]]
 number = 3591
 defect = "A comment behind a condition stops the layout of the whole condition"
 source = '''
@@ -60,6 +83,98 @@ fn is_visible(row: usize, column: usize, status_rows: usize) -> bool {
     row < 24 - status_rows /* the rows of the status */
         && column < 80 /* the right border */
         && row + column > 0
+}
+'''
+
+[[issue]]
+number = 3847
+defect = "A comment with more than one row in front of a comma in a list of types needs two runs"
+source = '''
+type Plan = Table<
+    u32 // the number of the row
+        // starts at one
+        ,
+    Seat,
+>;
+'''
+expected = '''
+type Plan = Table<
+    u32, // the number of the row
+    // starts at one
+    Seat,
+>;
+'''
+
+[[issue]]
+number = 3863
+defect = "A string that is too long for a row stops the layout of its chain"
+source = '''
+fn warn(log: &Log) {
+    log.entry("The seat map of the second floor has more rows than the printer can print on one page of this size")
+        .with_code( 7 ).send();
+}
+'''
+expected = '''
+fn warn(log: &Log) {
+    log.entry(
+        "The seat map of the second floor has more rows than the printer can print on one page of this size",
+    )
+    .with_code(7)
+    .send();
+}
+'''
+
+[[issue]]
+number = 3943
+defect = "An import from the root with one name in braces needs two runs"
+options = '''
+style_edition = "2021"
+'''
+source = '''
+use ::serde::Serialize;
+use ::{anyhow};
+'''
+expected = '''
+use ::anyhow;
+use ::serde::Serialize;
+'''
+
+[[issue]]
+number = 3960
+defect = "A comment in the matcher of a macro is lost"
+options = '''
+format_macro_matchers = true
+'''
+source = '''
+macro_rules! seats {
+    ($row:expr /* starts at one */)=>{ $row*8 };
+}
+'''
+expected = '''
+macro_rules! seats {
+    ($row:expr /* starts at one */) => {
+        $row * 8
+    };
+}
+'''
+
+[[issue]]
+number = 4119
+defect = "A comment in front of a `=>` stops the layout of the whole match"
+source = '''
+fn cost(plan: Plan) -> u32 {
+    match plan {
+        Plan::Free /* no card */=>0,
+        Plan::Team( seats )=>seats*9,
+    }
+}
+'''
+expected = '''
+fn cost(plan: Plan) -> u32 {
+    match plan {
+        Plan::Free /* no card */ => 0,
+        Plan::Team(seats) => seats * 9,
+    }
 }
 '''
 
@@ -99,6 +214,80 @@ fn slots() -> usize {
 '''
 
 [[issue]]
+number = 4515
+defect = "A space behind the `=` in front of a comment and an `unsafe` block is an error"
+source = '''
+fn length(row: &Row) -> usize {
+    let length = 
+        // SAFETY: the row holds at least one seat.
+        unsafe { row_length(row.as_ptr()) };
+    length+1
+}
+'''
+expected = '''
+fn length(row: &Row) -> usize {
+    let length =
+        // SAFETY: the row holds at least one seat.
+        unsafe { row_length(row.as_ptr()) };
+    length + 1
+}
+'''
+
+[[issue]]
+number = 4608
+defect = "With `format_strings`, a string that is too long loses spaces at its end"
+options = '''
+format_strings = true
+max_width = 40
+'''
+source = '''
+fn label() {
+    print("the seats of the first row:    ");
+}
+'''
+expected = '''
+fn label() {
+    print(
+        "the seats of the first \
+         row:    ",
+    );
+}
+'''
+
+[[issue]]
+number = 4621
+defect = "An empty argument list behind the type of a cast goes away, and the text is not valid Rust"
+source = '''
+fn is_debt(balance: u32) -> bool {
+    if balance as i32<> < 0 { return true }
+    false
+}
+'''
+expected = '''
+fn is_debt(balance: u32) -> bool {
+    if balance as i32<> < 0 {
+        return true;
+    }
+    false
+}
+'''
+
+[[issue]]
+number = 4637
+defect = "A lifetime without a bound in a `where` clause loses its colon, and the text is not valid Rust"
+source = '''
+fn first<'a, T>(rows: &'a [T]) -> &'a T where 'a:, { &rows[0] }
+'''
+expected = '''
+fn first<'a, T>(rows: &'a [T]) -> &'a T
+where
+    'a:,
+{
+    &rows[0]
+}
+'''
+
+[[issue]]
 number = 4667
 defect = "A comment behind the `=` of a discriminant or of a type alias is lost"
 source = '''
@@ -114,6 +303,55 @@ enum Status {
     Busy = 1,
 }
 type Meters = /* never negative */ f64;
+'''
+
+[[issue]]
+number = 4748
+defect = "Blocks with only empty statements in front of their value need two runs"
+source = '''
+fn total(rows: Option<u32>) -> u32 {
+    let rows = {
+        ;
+        rows
+    };
+    match rows {
+        Some(rows) => {
+            ;
+            ;
+            rows
+        }
+        None => 0,
+    }
+}
+'''
+expected = '''
+fn total(rows: Option<u32>) -> u32 {
+    let rows = { rows };
+    match rows {
+        Some(rows) => rows,
+        None => 0,
+    }
+}
+'''
+
+[[issue]]
+number = 4757
+defect = "A comment behind the last arm of a match moves up in the second run"
+source = '''
+fn check(state: State) {
+    match state {
+        State::Free=>{},
+        // No other state is possible here.
+    }
+}
+'''
+expected = '''
+fn check(state: State) {
+    match state {
+        State::Free => {}
+        // No other state is possible here.
+    }
+}
 '''
 
 [[issue]]
@@ -139,6 +377,250 @@ fn total(prices: &[u32]) -> u32 {
 '''
 
 [[issue]]
+number = 4897
+defect = "A semicolon that rustfmt adds can make a row too long, so the text needs two runs"
+options = '''
+force_multiline_blocks = true
+use_small_heuristics = "Max"
+style_edition = "2024"
+'''
+source = '''
+fn read(plan: &Plan) -> Result<u32, Error> {
+    match plan.open() {
+        Ok(file) =>
+            return Ok(count_the_rows_of_the_plan(file.read_the_pages_of_the_plan(num, last_page)?)),
+        Err(error) => error.show(),
+    }
+}
+'''
+expected = '''
+fn read(plan: &Plan) -> Result<u32, Error> {
+    match plan.open() {
+        Ok(file) => {
+            return Ok(count_the_rows_of_the_plan(
+                file.read_the_pages_of_the_plan(num, last_page)?,
+            ));
+        }
+        Err(error) => error.show(),
+    }
+}
+'''
+
+[[issue]]
+number = 4905
+defect = "A comment between the name and the parameters of a function is lost"
+source = '''
+fn seat_count /* also the broken seats */(rows: u32) -> u32 { rows*8 }
+'''
+expected = '''
+fn seat_count /* also the broken seats */(rows: u32) -> u32 {
+    rows * 8
+}
+'''
+
+[[issue]]
+number = 4965
+defect = "The braces around a closure body that starts with an `unsafe` block give a text that is not valid Rust"
+source = '''
+fn read(rows: &[usize], table: &Table) -> Vec<u32> {
+    rows.iter().map(|row| with_the_lock_of_the_table(table, |table| &unsafe { table.first_row_without_a_check() }[*row])).collect()
+}
+'''
+expected = '''
+fn read(rows: &[usize], table: &Table) -> Vec<u32> {
+    rows.iter()
+        .map(|row| {
+            with_the_lock_of_the_table(
+                table,
+                |table| &unsafe { table.first_row_without_a_check() }[*row],
+            )
+        })
+        .collect()
+}
+'''
+
+[[issue]]
+number = 5017
+defect = "A space behind the `=` in front of a comment is an error"
+source = '''
+fn limit() -> u32 {
+    let rows = 
+    // one page
+    64;
+    rows*8
+}
+'''
+expected = '''
+fn limit() -> u32 {
+    let rows =
+        // one page
+        64;
+    rows * 8
+}
+'''
+
+[[issue]]
+number = 5100
+defect = "A comment behind the parameters of a function is lost"
+source = '''
+fn seat_count(rows: u32) /* never zero */ -> u32 { rows*8 }
+'''
+expected = '''
+fn seat_count(rows: u32) /* never zero */ -> u32 {
+    rows * 8
+}
+'''
+
+[[issue]]
+number = 5297
+defect = "A comment in an array type is lost"
+source = '''
+struct Page {
+    bytes: [u8 /* not initialized */;4096],
+}
+'''
+expected = '''
+struct Page {
+    bytes: [u8 /* not initialized */; 4096],
+}
+'''
+
+[[issue]]
+number = 5410
+defect = "An import with the same name two times keeps both"
+source = '''
+use crate::plan::{Row, Seat, Row};
+'''
+expected = '''
+use crate::plan::{Row, Seat};
+'''
+
+[[issue]]
+number = 5421
+defect = "With `wrap_comments`, a row of a doc comment in front of a code block gets a space at its end"
+options = '''
+wrap_comments = true
+'''
+source = '''
+/// The plan of the seats has one row for each row of chairs, and one column for each chair in it:
+/// ```text
+/// a b c
+/// ```
+fn plan() {}
+'''
+expected = '''
+/// The plan of the seats has one row for each row of chairs, and one column for
+/// each chair in it:
+/// ```text
+/// a b c
+/// ```
+fn plan() {}
+'''
+
+[[issue]]
+number = 5425
+defect = "Comments on both sides of the comma of a field give a second comma, and the text is not valid Rust"
+source = '''
+struct Page {
+    columns:u32,
+    rows: u32 /* 64 by default */, /* for one screen */
+}
+'''
+expected = '''
+struct Page {
+    columns: u32,
+    rows: u32 /* 64 by default */, /* for one screen */
+}
+'''
+
+[[issue]]
+number = 5464
+defect = "A comment in front of the `:` of a field is lost"
+source = '''
+struct Seat {
+    row /* starts at one */: u32,
+    column:u32,
+}
+'''
+expected = '''
+struct Seat {
+    row: /* starts at one */ u32,
+    column: u32,
+}
+'''
+
+[[issue]]
+number = 5493
+defect = "With `wrap_comments`, spaces on an empty row are an error when a comment in the statement is too long"
+options = '''
+wrap_comments = true
+'''
+source = '''
+fn page() {
+    print({
+        // The next row holds four spaces.
+    
+        Page {
+            rows:8, // // one page has eight rows of seats, and each row has eight seats, so a hall with one hundred guests needs two pages in the plan
+        }
+    })
+    .rows;
+}
+'''
+expected = '''
+fn page() {
+    print({
+        // The next row holds four spaces.
+
+        Page {
+            rows: 8, // // one page has eight rows of seats, and each row has eight seats, so a hall with one hundred guests needs two pages in the plan
+        }
+    })
+    .rows;
+}
+'''
+
+[[issue]]
+number = 5535
+defect = "A comment in front of the semicolon of a statement stops its layout"
+source = '''
+fn seat_count() -> u32 {
+    let rows=load() // from the disk
+    ;
+    rows*8
+}
+'''
+expected = '''
+fn seat_count() -> u32 {
+    let rows = load(); // from the disk
+    rows * 8
+}
+'''
+
+[[issue]]
+number = 5537
+defect = "A comma on its own row behind the value of a match arm stops the layout of the whole match"
+source = '''
+fn next(state: State) -> u32 {
+    match state {
+        State::Free => 0
+        ,
+        // The guest keeps the seat.
+        State::Taken( seat )=>seat,
+    }
+}
+'''
+expected = '''
+fn next(state: State) -> u32 {
+    match state {
+        State::Free => 0,
+        // The guest keeps the seat.
+        State::Taken(seat) => seat,
+    }
+}
+'''
+
+[[issue]]
 number = 5563
 defect = "A comment behind the `.` of a chain stops the layout of the statement"
 source = '''
@@ -154,6 +636,174 @@ fn area(square: &Square) -> f64 {
         square.side.max(0.0);
     side * side
 }
+'''
+
+[[issue]]
+number = 5713
+defect = "A comment in front of the `=` of a discriminant is lost"
+source = '''
+enum Signal {
+    Stop /* no answer */ = 9,
+    Wait=10,
+}
+'''
+expected = '''
+enum Signal {
+    Stop /* no answer */ = 9,
+    Wait = 10,
+}
+'''
+
+[[issue]]
+number = 5784
+defect = "A comment between the value of a match arm and its comma gives a second comma, and the text is not valid Rust"
+source = '''
+fn log(state: State) {
+    match state {
+        State::Free => print("free")
+            // print(state)
+        ,
+        _=>(),
+    }
+}
+'''
+expected = '''
+fn log(state: State) {
+    match state {
+        State::Free => print("free"),
+        // print(state)
+        _ => (),
+    }
+}
+'''
+
+[[issue]]
+number = 5824
+defect = "Two `derive` attributes with a blank row between them need two runs"
+source = '''
+#[derive(Clone, Debug)]
+
+#[derive(Default)]
+struct Seat(u32);
+'''
+expected = '''
+#[derive(Clone, Debug, Default)]
+struct Seat(u32);
+'''
+
+[[issue]]
+number = 5861
+defect = "The layout of an expression with many calls in each other does not end"
+source = '''
+fn mix(a: u32, b: u32, c: u32) -> u32 {
+    (a/(1+b.pow(2)/(a.pow(2)+(a/(1+b.pow(2)/(a.pow(2)+(a/(1+b.pow(2)/(a.pow(2)+(a/(1+b.pow(2)/(a.pow(2)+(a/(1+b.pow(2)/(a.pow(2)+c)).isqrt()).pow(2))).isqrt()).pow(2))).isqrt()).pow(2))).isqrt()).pow(2))).isqrt()).pow(2)
+}
+'''
+expected = '''
+fn mix(a: u32, b: u32, c: u32) -> u32 {
+    (a / (1 + b.pow(2)
+        / (a.pow(2)
+            + (a / (1 + b.pow(2)
+                / (a.pow(2)
+                    + (a / (1 + b.pow(2)
+                        / (a.pow(2)
+                            + (a / (1 + b.pow(2)
+                                / (a.pow(2)
+                                    + (a / (1 + b.pow(2) / (a.pow(2) + c)).isqrt())
+                                        .pow(2)))
+                            .isqrt())
+                            .pow(2)))
+                    .isqrt())
+                    .pow(2)))
+            .isqrt())
+            .pow(2)))
+    .isqrt())
+    .pow(2)
+}
+'''
+
+[[issue]]
+number = 5870
+defect = "A comment in the parentheses around a return type is lost"
+source = '''
+fn size(rows: u64) -> (/* in bytes */ u64) { rows*64 }
+'''
+expected = '''
+fn size(rows: u64) -> (/* in bytes */ u64) {
+    rows * 64
+}
+'''
+
+[[issue]]
+number = 5874
+defect = "A comment behind the `->` of a function is lost"
+source = '''
+fn seat_count(rows: u32) -> /* never zero */ u32 { rows*8 }
+'''
+expected = '''
+fn seat_count(rows: u32) -> /* never zero */ u32 {
+    rows * 8
+}
+'''
+
+[[issue]]
+number = 5899
+defect = "An import with only a comment in its braces is removed, and the comment is lost"
+source = '''
+use crate::seat::{
+    // Seat,
+};
+'''
+expected = '''
+use crate::seat::{
+    // Seat,
+};
+'''
+
+[[issue]]
+number = 5922
+defect = "A comment behind the generics of a trait is lost"
+source = '''
+trait Store<K, V> // one table for each type
+{
+    fn get( &self,key:&K )->Option<V>;
+}
+'''
+expected = '''
+trait Store<K, V> // one table for each type
+{
+    fn get(&self, key: &K) -> Option<V>;
+}
+'''
+
+[[issue]]
+number = 5934
+defect = "A comment behind `impl` is lost"
+source = '''
+impl /* the only one */ Backend for Disk {
+    fn load( &self )->u32 { 0 }
+}
+'''
+expected = '''
+impl /* the only one */ Backend for Disk {
+    fn load(&self) -> u32 {
+        0
+    }
+}
+'''
+
+[[issue]]
+number = 6013
+defect = "A `lazy_static!` with parentheses gets braces and keeps its semicolon, and the text is not valid Rust"
+source = '''
+lazy_static!(
+    static ref ROWS: u32=load();
+);
+'''
+expected = '''
+lazy_static!(
+    static ref ROWS: u32 = load();
+);
 '''
 
 [[issue]]
@@ -199,6 +849,181 @@ fn sum(expected: i32) {}
 '''
 
 [[issue]]
+number = 6116
+defect = "A closure with an empty statement needs two runs"
+source = '''
+fn seats_of() -> fn(u32) -> u32 {
+    |rows| {
+        ;
+        rows*8
+    }
+}
+'''
+expected = '''
+fn seats_of() -> fn(u32) -> u32 {
+    |rows| rows * 8
+}
+'''
+
+[[issue]]
+number = 6160
+defect = "A comment between `pub` and `trait` on one row is there two times"
+source = '''
+pub /* sealed */ trait Backend{ fn load(&self)->u32; }
+'''
+expected = '''
+pub /* sealed */ trait Backend {
+    fn load(&self) -> u32;
+}
+'''
+
+[[issue]]
+number = 6168
+defect = "With `wrap_comments`, each run removes only one blank row at the end of a doc comment"
+options = '''
+wrap_comments = true
+'''
+source = '''
+/// The plan of the seats.
+///
+///
+fn plan() {}
+'''
+expected = '''
+/// The plan of the seats.
+fn plan() {}
+'''
+
+[[issue]]
+number = 6246
+defect = "A space behind the `=` in front of a comment and an `if` is an error"
+source = '''
+fn limit(is_wide: bool) -> u32 {
+    let columns = 
+    // A wide screen shows two pages.
+    if is_wide { 160 } else { 80 };
+    columns*64
+}
+'''
+expected = '''
+fn limit(is_wide: bool) -> u32 {
+    let columns =
+        // A wide screen shows two pages.
+        if is_wide { 160 } else { 80 };
+    columns * 64
+}
+'''
+
+[[issue]]
+number = 6267
+defect = "A static in an `extern` block loses its value"
+source = '''
+unsafe extern "C" {
+    static LIMIT: u32=4;
+}
+'''
+expected = '''
+unsafe extern "C" {
+    static LIMIT: u32 = 4;
+}
+'''
+
+[[issue]]
+number = 6277
+defect = "An import with a blank row and an empty list needs two runs"
+source = '''
+use core::{
+    slice,
+
+    fmt::{},
+};
+'''
+expected = '''
+use core::{
+    fmt::{},
+    slice,
+};
+'''
+
+[[issue]]
+number = 6347
+defect = "Without trailing commas, the comment behind the last variant moves up in the second run"
+options = '''
+trailing_comma = "Never"
+'''
+source = '''
+enum State {
+    Free,
+    Taken(u32),
+    // Broken seats come later.
+}
+'''
+expected = '''
+enum State {
+    Free,
+    Taken(u32)
+    // Broken seats come later.
+}
+'''
+
+[[issue]]
+number = 6373
+defect = "A comment in front of the comma of a match arm gives a second comma, and the text is not valid Rust"
+source = '''
+fn width(column: Option<u32>) -> u32 {
+    match column {
+        Some(column)=>column /* in points */,
+        None=>0
+    }
+}
+'''
+expected = '''
+fn width(column: Option<u32>) -> u32 {
+    match column {
+        Some(column) => column /* in points */,
+        None => 0,
+    }
+}
+'''
+
+[[issue]]
+number = 6379
+defect = "With visual imports, the last comment hides the brace, and the text is not valid Rust"
+options = '''
+imports_indent = "Visual"
+'''
+source = '''
+use crate::{
+    plan, // the rows
+    seat, // the guests
+};
+'''
+expected = '''
+use crate::{plan, // the rows
+            seat  // the guests
+};
+'''
+
+[[issue]]
+number = 6426
+defect = "With `wrap_comments`, a row with two comments breaks the comment on the next row"
+options = '''
+wrap_comments = true
+'''
+source = '''
+struct Header {
+    /* 0 */ // the magic number
+    /* 4 */ length:u32,
+}
+'''
+expected = '''
+struct Header {
+    /* 0 */ // the magic number
+    /* 4 */ length: u32,
+}
+'''
+
+[[issue]]
 number = 6434
 defect = "A comment in front of the length of an array type is lost"
 source = '''
@@ -212,6 +1037,62 @@ struct Digest(
         // The length of SHA-256.
         32],
 );
+'''
+
+[[issue]]
+number = 6437
+defect = "A match arm with an empty statement needs two runs"
+source = '''
+fn next(state: State) -> Seat {
+    match state {
+        State::Free => {
+            ;
+            Seat { row: 0 }
+        }
+        State::Taken(seat)=>seat,
+    }
+}
+'''
+expected = '''
+fn next(state: State) -> Seat {
+    match state {
+        State::Free => Seat { row: 0 },
+        State::Taken(seat) => seat,
+    }
+}
+'''
+
+[[issue]]
+number = 6470
+defect = "Without a space behind the colon, a path from the root gives a text that is not valid Rust"
+options = '''
+space_after_colon = false
+'''
+source = '''
+struct Seat {
+    row: ::core::num::NonZeroU32,
+    column: u32,
+}
+'''
+expected = '''
+struct Seat {
+    row: ::core::num::NonZeroU32,
+    column:u32,
+}
+'''
+
+[[issue]]
+number = 6473
+defect = "A comment behind the `->` of a function trait is lost"
+source = '''
+struct Hook {
+    run: Box<dyn Fn(u32)->/* the exit code */ i32>,
+}
+'''
+expected = '''
+struct Hook {
+    run: Box<dyn Fn(u32) -> /* the exit code */ i32>,
+}
 '''
 
 [[issue]]
@@ -241,6 +1122,21 @@ fn is_blank(byte: u8) -> bool {
 '''
 
 [[issue]]
+number = 6520
+defect = "A line comment in front of the type of a parameter gives a text that is not valid Rust"
+source = '''
+fn wait(retries: // Zero turns them off.
+    u32) {}
+'''
+expected = '''
+fn wait(
+    retries: // Zero turns them off.
+        u32,
+) {
+}
+'''
+
+[[issue]]
 number = 6551
 defect = "A comment between the `:` and the type of a field is lost"
 source = '''
@@ -257,6 +1153,45 @@ struct Job {
     retries: // Zero turns them off.
         Option<u32>,
 }
+'''
+
+[[issue]]
+number = 6576
+defect = "With `format_strings`, a long word in the string of a macro call stops the layout of a match"
+options = '''
+format_strings = true
+'''
+source = '''
+fn check(hooks: &[Hook]) -> Result<(), Error> {
+    match hooks {
+        [] => Ok(()),
+        _ => {
+            Err(error!("There is an old hook in the plan of the seats, so please read https://example.com/the/plan/of/the/seats/with/a/long/path/to/the/right/page.md"))
+        }
+    }
+}
+'''
+expected = '''
+fn check(hooks: &[Hook]) -> Result<(), Error> {
+    match hooks {
+        [] => Ok(()),
+        _ => Err(error!(
+            "There is an old hook in the plan of the seats, so please read \
+             https://example.com/the/plan/of/the/seats/with/a/long/path/to/the/right/page.md"
+        )),
+    }
+}
+'''
+
+[[issue]]
+number = 6603
+defect = "The blank row in front of an indented import stays in the first run"
+source = '''
+
+    use crate::seat::Seat;
+'''
+expected = '''
+use crate::seat::Seat;
 '''
 
 [[issue]]
@@ -282,6 +1217,143 @@ fn sign(value: i32) -> i32 {
 '''
 
 [[issue]]
+number = 6667
+defect = "A comment in a unit type is lost"
+source = '''
+fn close(file: File) -> Result<( /* no value */ ),Error> { file.close() }
+'''
+expected = '''
+fn close(file: File) -> Result<(/* no value */), Error> {
+    file.close()
+}
+'''
+
+[[issue]]
+number = 6695
+defect = "With `wrap_comments` and short rows, a code block in a doc comment gets a blank row in front of it"
+options = '''
+wrap_comments = true
+max_width = 20
+'''
+source = '''
+/// The plan of a row:
+///```text
+/// a b c d
+/// ```
+fn plan() {}
+'''
+expected = '''
+/// The plan of a
+/// row:
+///```text
+/// a b c d
+/// ```
+fn plan() {}
+'''
+
+[[issue]]
+number = 6700
+defect = "The blank row in front of an indented item stays in the first run"
+source = '''
+
+    const ROWS: u32=8;
+'''
+expected = '''
+const ROWS: u32 = 8;
+'''
+
+[[issue]]
+number = 6717
+defect = "The merge of imports removes a macro that has the name of a module"
+options = '''
+imports_granularity = "One"
+'''
+source = '''
+use core::fmt;
+use core::panic;
+use core::panic::Location;
+'''
+expected = '''
+use core::{fmt, panic, panic::Location};
+'''
+
+[[issue]]
+number = 6759
+defect = "Comments on both sides of a comma in a struct value give a second comma, and the text is not valid Rust"
+source = '''
+fn page() -> Page {
+    Page {
+        columns:8,
+        rows: 64 /* the default */, /* for one screen */
+    }
+}
+'''
+expected = '''
+fn page() -> Page {
+    Page {
+        columns: 8,
+        rows: 64 /* the default */, /* for one screen */
+    }
+}
+'''
+
+[[issue]]
+number = 6761
+defect = "The bound of an associated type with a comment and a `where` clause is there two times"
+source = '''
+trait Table {
+    type Rows: Iterator<
+        // One row for each guest.
+        Item=Row,
+    >
+    where Self: Sized;
+}
+'''
+expected = '''
+trait Table {
+    type Rows: Iterator<
+        // One row for each guest.
+        Item = Row,
+    >
+    where
+        Self: Sized;
+}
+'''
+
+[[issue]]
+number = 6793
+defect = "A block with an empty statement and a unit value needs two runs"
+source = '''
+fn reset() {
+    let done={;()};
+}
+'''
+expected = '''
+fn reset() {
+    let done = { () };
+}
+'''
+
+[[issue]]
+number = 6806
+defect = "The merge of imports removes an import that is equal but has another `cfg`"
+options = '''
+imports_granularity = "Item"
+'''
+source = '''
+#[cfg(unix)]
+use crate::disk as store;
+#[cfg(windows)]
+use crate::disk as store;
+'''
+expected = '''
+#[cfg(unix)]
+use crate::disk as store;
+#[cfg(windows)]
+use crate::disk as store;
+'''
+
+[[issue]]
 number = 6815
 defect = "A comment behind the bound of an associated type is lost"
 source = '''
@@ -295,4 +1367,228 @@ trait Store {
     type Key: // The tree sorts them.
         Ord;
 }
+'''
+
+[[issue]]
+number = 6837
+defect = "A comment behind the `:` of a type parameter gives two commas"
+source = '''
+impl<K: /* any key */, V: Clone> Store<K,V> {}
+'''
+expected = '''
+impl<K /* any key */, V: Clone> Store<K, V> {}
+'''
+
+[[issue]]
+number = 7019
+defect = "Two block comments on one row need two runs"
+source = '''
+fn seats() -> u32 {
+    /* rows */ /* columns */
+    8*8
+}
+'''
+expected = '''
+fn seats() -> u32 {
+    /* rows */
+    /* columns */
+    8 * 8
+}
+'''
+
+[[issue]]
+number = 7086
+defect = "A comment behind the last call of a chain stops the layout of the statement"
+source = '''
+fn first(seats: &[Seat]) {
+    seats.first()
+    .unwrap() // The plan is not empty.
+    ;
+}
+'''
+expected = '''
+fn first(seats: &[Seat]) {
+    seats.first().unwrap(); // The plan is not empty.
+}
+'''
+
+[[issue]]
+number = 7101
+defect = "With `use_try_shorthand`, a comment behind `r#try!(..)` in a chain gives a text that is not valid Rust"
+options = '''
+use_try_shorthand = true
+'''
+source = '''
+fn row(seat: Result<Seat, Error>) -> Result<u32, Error> {
+    let row=r#try!(seat)/* a guest can have no seat */.row;
+    Ok(row)
+}
+'''
+expected = '''
+fn row(seat: Result<Seat, Error>) -> Result<u32, Error> {
+    let row = r#try!(seat) /* a guest can have no seat */
+        .row;
+    Ok(row)
+}
+'''
+
+[[issue]]
+number = 7102
+defect = "A string in a macro call that is a few columns too long stops the layout of the closure around it"
+source = '''
+fn check(seats: Vec<Seat>) {
+    seats.into_iter().for_each(|seat| {
+        if seat.is_broken {
+            match seat.guest {
+                Some( guest )=>{
+                    panic!("The seat has a broken back, so the guest has to take another one right now: {}",guest);
+                }
+                None=>{}
+            }
+        }
+    });
+}
+'''
+expected = '''
+fn check(seats: Vec<Seat>) {
+    seats.into_iter().for_each(|seat| {
+        if seat.is_broken {
+            match seat.guest {
+                Some(guest) => {
+                    panic!(
+                        "The seat has a broken back, so the guest has to take another one right now: {}",
+                        guest
+                    );
+                }
+                None => {}
+            }
+        }
+    });
+}
+'''
+
+[[issue]]
+number = 7138
+defect = "An import that ends with `self` loses it, so it also imports a function with the same name"
+source = '''
+use crate::seat::Seat;
+use crate::plan::self;
+'''
+expected = '''
+use crate::plan::self;
+use crate::seat::Seat;
+'''
+
+[[issue]]
+number = 7140
+defect = "The merge of imports adds an import for an empty list"
+options = '''
+imports_granularity = "Module"
+style_edition = "2024"
+'''
+source = '''
+use crate::plan::{seat::{}, Plan};
+'''
+expected = '''
+use crate::plan::{
+    Plan,
+    seat::{},
+};
+'''
+
+[[issue]]
+number = 7173
+defect = "An import with an empty list in its list needs two runs"
+source = '''
+use crate::{seat::{}, plan::Plan};
+'''
+expected = '''
+use crate::{
+    plan::Plan,
+    seat::{},
+};
+'''
+
+[[issue]]
+number = 7182
+defect = "A comment in the empty argument list of a type in a macro call is lost"
+source = '''
+fn list() {
+    table!(Row</* no type */>,8);
+}
+'''
+expected = '''
+fn list() {
+    table!(Row</* no type */>, 8);
+}
+'''
+
+[[issue]]
+number = 7215
+defect = "A C string that is too long for a row stops the layout of a constant"
+source = '''
+const HELP : & CStr =
+        c"Select a seat with the arrow keys, or type its number and press the enter key to take it for one hour." ;
+'''
+expected = '''
+const HELP: &CStr =
+    c"Select a seat with the arrow keys, or type its number and press the enter key to take it for one hour.";
+'''
+
+[[issue]]
+number = 7244
+defect = "With `wrap_comments`, a block comment at the end of a block loses its end, and the text is not valid Rust"
+options = '''
+normalize_comments = true
+wrap_comments = true
+style_edition = "2024"
+'''
+source = '''
+fn seats() {
+    let rows=8; /* the rows
+                 * of the plan
+                 */
+}
+'''
+expected = '''
+fn seats() {
+    let rows = 8; // the rows
+    // of the plan
+}
+'''
+
+[[issue]]
+number = 7316
+defect = "The comments around the `:` of a constant are lost"
+source = '''
+const LIMIT /* in bytes */ : /* not signed */ u64=4096;
+'''
+expected = '''
+const LIMIT /* in bytes */: /* not signed */ u64 = 4096;
+'''
+
+[[issue]]
+number = 7317
+defect = "The comments between the parts of an import are lost"
+source = '''
+use crate::seat /* generated */ ::Seat;
+use crate::plan /* the old name */ as layout;
+'''
+expected = '''
+use crate::plan /* the old name */ as layout;
+use crate::seat /* generated */ ::Seat;
+'''
+
+[[issue]]
+number = 7319
+defect = "The removal of an equal import also removes its comment"
+options = '''
+imports_granularity = "Item"
+'''
+source = '''
+use crate::plan;
+use crate::plan /* for the macros */;
+'''
+expected = '''
+use crate::plan; /* for the macros */
 '''
