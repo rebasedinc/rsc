@@ -2535,20 +2535,40 @@ fn record_macro_keeps_continued_string() {
         })
 }
 "#;
-    // Rustfmt gives the same statement with a shorter string this layout.
-    let modern = br#"fn resolve() {
-    below
-        .or(above)
-        .ok_or_else(|| TestBinaryError::InvalidState {
-            message: format!(
-                "The requested range {floor} to {ceiling} exceeds the number of available test ports \
-             in this pool"
-            ),
-        })
+    check(source, legacy, Edition::E2021, StyleEdition::E2021);
+    check(source, source, Edition::E2021, StyleEdition::E2024);
+}
+
+/// A line-length check of a team accepts neat code that fits. The layout of this call has a row of 101 columns.
+/// Code with uneven rows gets the layout.
+#[test]
+fn only_neat_code_that_fits_stays() {
+    let neat = br#"fn f() {
+    scratch.root(&["util"], concat!(
+        "this row of the text has 97 columns in the source, and 101 columns in the layout of it",
+        "end",
+    ));
 }
 "#;
-    check(source, legacy, Edition::E2021, StyleEdition::E2021);
-    check(source, modern, Edition::E2021, StyleEdition::E2024);
+    let uneven = br#"fn f() {
+    scratch.root(&["util"], concat!(
+          "this row of the text has 97 columns in the source, and 101 columns in the layout of it",
+       "end",
+    ));
+}
+"#;
+    let layout = br#"fn f() {
+    scratch.root(
+        &["util"],
+        concat!(
+            "this row of the text has 97 columns in the source, and 101 columns in the layout of it",
+            "end",
+        ),
+    );
+}
+"#;
+    check(neat, neat, Edition::E2024, StyleEdition::E2024);
+    check(uneven, layout, Edition::E2024, StyleEdition::E2024);
 }
 
 /// A final block closure shares the argument width with all preceding arguments.

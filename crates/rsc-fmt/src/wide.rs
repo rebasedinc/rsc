@@ -12,7 +12,7 @@ use crate::{Cfg, Engine, R};
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use rsc_syntax::ast::Id;
-use rsc_syntax::{Doc, Kind, lex};
+use rsc_syntax::{Doc, Edition, Kind, lex};
 
 /// A stand-in is the first byte of the real text, its number in digits, filler, and the last byte.
 const FILL: u8 = 0x0F;
@@ -62,6 +62,26 @@ pub(crate) fn split_blanks(row: &[u8]) -> (&[u8], &[u8]) {
 pub(crate) fn blanks(row: &[u8], tab: usize) -> usize {
     let blanks = split_blanks(row).0.iter();
     blanks.map(|b| if *b == b'\t' { tab } else { 1 }).sum()
+}
+
+/// Each row of a source, and if it moves with its statement. The first row does not, and a row in a literal or in a
+/// documentation comment keeps its bytes.
+fn moving_rows(source: &[u8], edition: Edition) -> impl Iterator<Item = (&[u8], bool)> {
+    let mut fixed = lex(source, edition)
+        .filter(|t| match t.kind {
+            Kind::Literal(_) => true,
+            Kind::BlockComment(doc) => doc != Doc::None,
+            _ => false,
+        })
+        .map(|t| t.range)
+        .peekable();
+    let mut at = 0;
+    source.split(|b| *b == b'\n').map(move |row| {
+        while fixed.next_if(|r| r.end <= at).is_some() {}
+        let moves = at > 0 && fixed.peek().is_none_or(|r| r.start >= at);
+        at += row.len() + 1;
+        (row, moves)
+    })
 }
 
 /// Write the indentation of a row that moves with its statement from the row `own` to `to`. The blanks of a row can hold
@@ -379,6 +399,12 @@ impl<'a> Engine<'a> {
             .sum()
     }
 
+    /// Does each row of a source start at a multiple of `tab_spaces`?
+    fn is_neat(&self, source: Text) -> bool {
+        moving_rows(self.buf.get(source), self.edition)
+            .all(|(row, moves)| !moves || blanks(row, self.cfg.tab).is_multiple_of(self.cfg.tab))
+    }
+
     /// The source `lo..hi` of a statement that keeps it. All rows move with the statement.
     pub(crate) fn unchanged(&mut self, lo: u32, hi: u32, indent: Indent) -> Text {
         let source = Text::source(lo, hi);
@@ -404,28 +430,17 @@ impl<'a> Engine<'a> {
                 Text::source(lo, hi)
             };
         };
-        let mut fixed = lex(s, self.edition)
-            .filter(|t| match t.kind {
-                Kind::Literal(_) => true,
-                Kind::BlockComment(doc) => doc != Doc::None,
-                _ => false,
-            })
-            .map(|t| t.range)
-            .peekable();
         let mut out = Vec::with_capacity(s.len() + 64);
-        let mut at = 0;
-        for row in s.split(|b| *b == b'\n') {
-            while fixed.next_if(|r| r.end <= at).is_some() {}
-            if at > 0 {
+        for (i, (row, moves)) in moving_rows(s, self.edition).enumerate() {
+            if i > 0 {
                 out.push(b'\n');
             }
-            if at == 0 || fixed.peek().is_some_and(|r| r.start < at) {
+            if !moves {
                 out.extend_from_slice(row);
             } else if !row.trim_ascii().is_empty() {
                 shift(&mut out, row, own, indent, self.cfg);
                 out.extend_from_slice(row.trim_ascii_start());
             }
-            at += row.len() + 1;
         }
         self.buf.bytes(&if has_loose_end(&out) { trim_rows(&out) } else { out })
     }
@@ -475,8 +490,10 @@ impl<'a> Engine<'a> {
             self.need,
         ) = outer;
         let t = self.expand(t?);
-        // rustfmt takes another layout for the statement around this one when a row is too wide.
-        let keeps = self.measured && !self.kept_by_rustfmt && self.past_limit(source, indent) == 0;
+        // A neat source that fits is better than a layout that cannot fit. rustfmt also lays out the statement around a
+        // source that fits.
+        let keeps =
+            !self.kept_by_rustfmt && self.past_limit(source, indent) == 0 && (self.measured || self.is_neat(source));
         (!keeps || self.past_limit(t, indent) == 0).then_some(t)
     }
 }
