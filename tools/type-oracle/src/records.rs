@@ -4,7 +4,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::Path,
+    path::{MAIN_SEPARATOR, Path},
 };
 
 use rsc_analysis::store::{
@@ -127,12 +127,13 @@ pub(crate) fn compare(tcx: TyCtxt<'_>, library: &[u8]) -> Result<Report, String>
     Ok(report)
 }
 
-/// The path of the file of a span, and its first byte there.
+/// The path of the file of a span, with the `/` of a record on each host, and its first byte there.
 fn spot(tcx: TyCtxt<'_>, span: Span) -> Option<(String, usize)> {
     let map = tcx.sess.source_map();
     let file = Some(map.lookup_source_file(span.lo())).filter(|_| !span.is_dummy())?;
     let path = file.name.display(RemapPathScopeComponents::DIAGNOSTICS).to_string();
-    Some((path, file.original_relative_byte_pos(span.lo()).0 as usize))
+    let at = file.original_relative_byte_pos(span.lo()).0 as usize;
+    Some((path.replace(MAIN_SEPARATOR, "/"), at))
 }
 
 fn root(s: &Store, d: D) -> D {
