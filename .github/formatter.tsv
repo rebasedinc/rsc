@@ -1,6 +1,6 @@
 crate	settings	exact	accepts	edits	kept
 Inflector@0.11.4	default	44	0	6	648
-addr2line@0.27.1	default	14	2	0	0
+addr2line@0.27.1	default	16	0	0	34
 addr2line@0.27.1	max	15	1	0	0
 addr2line@0.27.1	narrow	12	4	0	0
 adler2@2.0.1	default	6	0	0	0
@@ -103,7 +103,7 @@ atomic-waker@1.1.2	default	6	0	0	0
 atomic@0.6.1	default	8	0	0	292
 atty@0.2.14	default	4	0	0	0
 autocfg@1.5.2	default	30	0	0	0
-aws-config@1.15.0	default	84	48	0	316
+aws-config@1.15.0	default	86	46	0	320
 aws-credential-types@1.4.0	default	22	0	0	0
 aws-credential-types@1.4.0	max	22	0	0	0
 aws-credential-types@1.4.0	narrow	20	2	0	0
@@ -793,7 +793,7 @@ phf_shared@0.14.0	default	6	0	0	210
 pico-args@0.5.0	default	8	0	0	0
 pin-project-internal@1.2.0	default	16	0	0	464
 pin-project-internal@1.2.0	max	16	0	0	464
-pin-project-internal@1.2.0	narrow	11	5	0	464
+pin-project-internal@1.2.0	narrow	11	5	0	466
 pin-project-lite@0.2.19	default	14	0	0	2726
 pin-project@1.2.0	default	46	0	0	42
 pin-utils@0.1.1	default	10	0	0	22
@@ -874,7 +874,7 @@ pyo3-macros-backend@0.30.1	default	24	16	0	2144
 pyo3-macros-backend@0.30.1	max	22	18	0	2144
 pyo3-macros-backend@0.30.1	narrow	20	20	0	2208
 pyo3-macros@0.30.1	default	0	2	0	26
-pyo3@0.30.1	default	338	57	19	4282
+pyo3@0.30.1	default	340	55	19	4286
 quanta@0.13.0	default	30	0	0	4
 quick-error@2.0.1	default	4	0	0	1334
 quick-xml@0.43.0	default	50	22	0	4616
@@ -1055,7 +1055,7 @@ slab@0.4.12	narrow	10	0	0	0
 slotmap@1.1.1	default	20	0	0	454
 slotmap@1.1.1	max	20	0	0	454
 slotmap@1.1.1	narrow	20	0	0	454
-smallvec@2.0.0	default	53	1	0	156
+smallvec@2.0.0	default	54	0	0	161
 smawk@0.3.3	default	18	0	0	0
 smol_str@0.3.7	default	9	3	0	50
 smol_str@0.3.7	max	9	3	0	50
@@ -1363,7 +1363,7 @@ zbus@6.9.0	default	486	4	0	1610
 zbus_macros@6.9.0	default	16	2	0	1626
 zbus_macros@6.9.0	max	16	2	0	1626
 zbus_macros@6.9.0	narrow	13	5	0	1628
-zbus_names@4.3.5	default	18	4	0	36
+zbus_names@4.3.5	default	20	2	0	38
 zerocopy-derive@0.8.66	default	92	14	0	2874
 zerocopy-derive@0.8.66	max	92	14	0	2874
 zerocopy-derive@0.8.66	narrow	86	18	2	2874

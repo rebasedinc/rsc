@@ -11,6 +11,7 @@ The [comparison](../formatter.md#qualification) separates a layout that rustfmt 
 Rustfmt keeps the source of a statement, item or header that cannot fit the line limit ([issue 3863](https://github.com/rust-lang/rustfmt/issues/3863)).
 The formatter gives it the layout of the same statement with a shorter string or name. So the length of one string moves no other row.
 Neat code that fits stays when a row of its layout does not fit. In neat code, each row starts at a multiple of `tab_spaces`.
+Inside a chain, a macro call or a value behind `=`, each statement that fits stays then.
 
 - A [method with a long literal](../../../crates/rsc-fmt/tests/fixtures/method-literal/2024.rs) occupies 234 columns in rustfmt. The formatter splits it, and only the 113-column string exceeds the limit.
 - A [raw string argument](../../../crates/rsc-fmt/tests/fixtures/macro-wrap/raw-retained-default.rs) gets its own row of 121 columns instead of a row of 138.
