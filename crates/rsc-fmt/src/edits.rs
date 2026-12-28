@@ -3,8 +3,9 @@
 use crate::guard;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::cmp::Ordering::{Equal, Greater, Less};
 use core::ops::Range;
-use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode, SyntaxTree, parse};
+use rsc_syntax::{Edition, Element, Kind, NodeKind, SyntaxNode, SyntaxTree, parse};
 
 /// The edits that give the code of `range` its layout. Each edit holds rows of `tree` and the rows of `layout` that take
 /// their place, in the order of the source.
@@ -15,29 +16,13 @@ use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode, SyntaxTree, parse};
 /// other. The edits of the complete source give the complete layout.
 #[must_use]
 pub fn edits(tree: &SyntaxTree<'_>, layout: &[u8], range: Range<usize>) -> Vec<(Range<usize>, Range<usize>)> {
-    let source = tree.source();
-    let (parts, same) = parts(source, layout, item_rows(tree.root()));
-    let [old, new] = parts.map(|text| guard::rows(&parse(&text, tree.edition())));
-    let places: BTreeMap<_, _> = new.into_iter().collect();
-    let cuts = old
-        .into_iter()
-        .filter_map(|(above, row)| Some((row, *places.get(&above)?)));
-    // Each cut of the parts is two in the complete texts: in front of the items that are not in the parts and behind them.
-    let (mut same, mut left_out) = (same.into_iter().peekable(), 0);
-    let cuts = cuts.flat_map(|(old, new)| {
-        let front = (old + left_out, new + left_out);
-        let is_cut = same
-            .peek()
-            .is_none_or(|[old, new]| front.0 < old.start || front == (old.start, new.start));
-        while let Some([item, _]) = same.next_if(|[item, _]| item.start <= old + left_out) {
-            left_out += item.len();
-        }
-        let behind = (old + left_out, new + left_out);
-        [if is_cut { front } else { behind }, behind]
-    });
+    let (source, edition) = (tree.source(), tree.edition());
+    let ([old, new], same) = parts(source, layout, item_rows(tree.root()));
+    // The rows of an item can also stand in a string or in the input of a macro, so an item can have a wrong pair.
+    let cuts = cuts([&old, &new], &same, edition).or_else(|| cuts([source, layout], &[], edition));
     let mut start = (0, 0);
     let mut edits: Vec<(Range<usize>, Range<usize>)> = Vec::new();
-    for end in cuts.chain([(source.len(), layout.len())]) {
+    for end in cuts.into_iter().flatten().chain([(source.len(), layout.len())]) {
         // Two digests can be equal by accident. Then the rows of the layout are not in order.
         let Some(new) = layout.get(start.1..end.1) else {
             continue;
@@ -65,6 +50,33 @@ pub fn edits(tree: &SyntaxTree<'_>, layout: &[u8], range: Range<usize>) -> Vec<(
         start = end;
     }
     edits
+}
+
+/// The places in a source and in its layout with the same program and comments in front of them. `parts` are both texts
+/// without the `left_out` items. Nothing comes back when a place is in front of such an item in only one of the texts.
+fn cuts(parts: [&[u8]; 2], left_out: &[[Range<usize>; 2]], edition: Edition) -> Option<Vec<(usize, usize)>> {
+    let [old, new] = parts.map(|text| guard::rows(&parse(text, edition)));
+    let places: BTreeMap<_, _> = new.into_iter().collect();
+    let (mut items, mut above, mut cuts) = (left_out.iter().peekable(), 0, Vec::new());
+    for (front, row) in old {
+        let Some(place) = places.get(&front) else {
+            continue;
+        };
+        // A cut of the parts at a left out item is two in the complete texts: in front of the item and behind it.
+        while let Some([old, new]) = items.peek() {
+            let cut = (row + above, place + above);
+            match (cut.0.cmp(&old.start), cut.1.cmp(&new.start)) {
+                (Less, Less) => break,
+                (Equal, Equal) => cuts.push(cut),
+                (Greater, Greater) => {}
+                _ => return None,
+            }
+            above += old.len();
+            items.next();
+        }
+        cuts.push((row + above, place + above));
+    }
+    Some(cuts)
 }
 
 /// The rows of each item up to the next item in the same body: in the body of a node, and in each module, implementation,

@@ -953,8 +953,9 @@ fn f() { let x = 1; g(x) }
 /// An editor replaces only the selected rows, and each edit keeps the program. Two imports or modules that change places
 /// change together, and so do the two braces of a new block. An edit of one of these rows alone lost an import or left an
 /// open brace. An import that joins the unchanged one above it changes alone: a cut between the two selected the rest of
-/// the file. An unchanged function separates the edits around it. The other layouts are of rustfmt, which joins imports,
-/// sorts modules and writes blank rows.
+/// the file. An unchanged function separates the edits around it. A string that holds the rows of an item is not the
+/// item: the edit of the item once took rows from the middle of the layout. The other layouts are of rustfmt, which joins
+/// imports, sorts modules and writes blank rows.
 #[test]
 fn edits_format_the_selected_rows() {
     // The string passes the column 100 behind the arrow, and it fits in a block.
@@ -972,6 +973,8 @@ fn edits_format_the_selected_rows() {
     let joined = "use a::{b, c};\nuse a::c;\nfn  f() {}\nfn  g() {}\n".to_owned();
     let mixed = "fn  a() {}\n\n\n\nfn b() {}\n\nfn  c() {}\n\nfn d() {}\nfn  e() {}\n".to_owned();
     let spaced = b"fn a() {}\n\nfn b() {}\n\nfn c() {}\n\nfn d() {}\n\nfn e() {}\n";
+    let quoted = "const A:u8=1;\nfn  f() {\n    g(\"\nconst A:u8=1;\n\");\n}\n".to_owned();
+    let quoted_layout = b"const A: u8 = 1;\nfn f() {\n    g(\"\nconst A:u8=1;\n\");\n}\n";
     // The selected text, and each text of the source that changes with its new rows.
     for (source, target, selected, changes) in [
         (&source, &*target, "// Above", &[("  // Above.", "    // Above.")][..]),
@@ -998,6 +1001,8 @@ fn edits_format_the_selected_rows() {
         (&mixed, spaced, "a()", &[("fn  a", "fn a")]),
         (&mixed, spaced, "c()", &[("fn  c", "fn c")]),
         (&mixed, spaced, "e()", &[("fn  e", "fn e")]),
+        (&quoted, quoted_layout, "A", &[("A:u8=1", "A: u8 = 1")]),
+        (&quoted, quoted_layout, "f()", &[("fn  f", "fn f")]),
     ] {
         let at = source.find(selected).expect("the selected text");
         let tree = parse(source.as_bytes(), Edition::E2021);
