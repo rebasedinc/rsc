@@ -1561,7 +1561,7 @@ number = 7215
 defect = "A C string that is too long for a row stops the layout of a constant"
 source = '''
 const HELP : & CStr =
-        c"Select a seat with the arrow keys, or type its number and press the enter key to take it for one hour." ;
+  c"Select a seat with the arrow keys, or type its number and press the enter key to take it for one hour." ;
 '''
 expected = '''
 const HELP: &CStr =

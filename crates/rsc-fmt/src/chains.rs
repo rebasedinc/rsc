@@ -388,21 +388,22 @@ impl<'a> Engine<'a> {
         {
             let count = self.buf.lines(t);
             let could = self.buf.first_width(t) <= budget;
-            if could && count >= 5 && cost == 0 {
-                chosen = Some(t);
-                fits = all_one;
+            let long = could && count >= 5;
+            let other = if long && cost == 0 {
+                None
             } else {
                 let row = child.sub_width(overhead)?;
-                match self.least(|e| e.link(last, row)) {
-                    Some((n, new)) if n < cost || n == cost && (!could || self.buf.lines(new) < count) => {
-                        chosen = Some(new);
-                    }
-                    // The text has the indentation of the receiver. rustfmt puts such a text also on a row of its own.
-                    _ if self.kept_by_rustfmt && all_one && !could => {}
-                    _ => {
-                        chosen = Some(t);
-                        fits = could && all_one;
-                    }
+                self.least(|e| e.link(last, row))
+            };
+            match other {
+                Some((n, new)) if n < cost || n == cost && !long && (!could || self.buf.lines(new) < count) => {
+                    chosen = Some(new);
+                }
+                // The text has the indentation of the receiver. rustfmt puts such a text also on a row of its own.
+                _ if self.kept_by_rustfmt && all_one && !could => {}
+                _ => {
+                    chosen = Some(t);
+                    fits = could && all_one;
                 }
             }
         }

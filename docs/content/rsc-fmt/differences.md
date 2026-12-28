@@ -9,8 +9,8 @@ The [comparison](../formatter.md#qualification) separates a layout that rustfmt 
 ## When rustfmt leaves a statement unformatted
 
 Rustfmt keeps the source of a statement, item or header that cannot fit the line limit ([issue 3863](https://github.com/rust-lang/rustfmt/issues/3863)).
-The formatter uses the layout with the fewest columns past the limit. It keeps the source only when the source has fewer.
-A comma at the end of a row does not count.
+The formatter gives it the layout of the same statement with a shorter string or name. So the length of one string moves no other row.
+The source stays when each of its rows fits.
 
 - A [method with a long literal](../../../crates/rsc-fmt/tests/fixtures/method-literal/2024.rs) occupies 234 columns in rustfmt. The formatter splits it, and only the 113-column string exceeds the limit.
 - A [raw string argument](../../../crates/rsc-fmt/tests/fixtures/macro-wrap/raw-retained-default.rs) gets its own row of 121 columns instead of a row of 138.

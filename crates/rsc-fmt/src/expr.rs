@@ -873,7 +873,7 @@ impl<'a> Engine<'a> {
         let (same, next) = match (same, next) {
             (Some((a, s)), Some((b, _))) if a < b => (Some(s), None),
             (Some((a, _)), Some((b, n))) if b < a => (None, Some(n)),
-            (Some((a, s)), Some(_)) if a > 0 => (Some(s), None),
+            (Some((a, s)), Some(_)) if a > 0 && !self.buf.is_multi(s) => (Some(s), None),
             _ => (same.map(|s| s.1), next.map(|n| n.1)),
         };
         match (same, next) {

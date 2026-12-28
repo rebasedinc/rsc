@@ -208,10 +208,14 @@ impl<'a> Engine<'a> {
 
     /// `rewrite_closure_expr`.
     fn closure_expr(&mut self, id: Id, decl: Text, shape: Shape) -> R {
-        let t = self.expr(id, shape)?;
         // A comment in front of the body goes into the braces.
         let bare = !self.adopted.contains_key(&id);
         let may_use_rows = bare && !self.cfg.options.force_multiline_blocks && self.may_use_rows(id);
+        let t = if may_use_rows {
+            self.unmeasured(|e| e.expr(id, shape))?
+        } else {
+            self.expr(id, shape)?
+        };
         if self.buf.is_multi(t) && !self.keeps_tokens() && !may_use_rows {
             return None;
         }

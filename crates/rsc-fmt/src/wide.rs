@@ -181,9 +181,20 @@ impl<'a> Engine<'a> {
         found.text()
     }
 
-    /// Run a rule, and then the same rule for one row, when the shape has no room for its parts.
+    /// Run a rule whose caller measures the first row. rustfmt does not measure each part, so a text of the normal rules
+    /// stays also when that row is too wide.
+    pub(crate) fn unmeasured(&mut self, mut f: impl FnMut(&mut Self) -> R) -> R {
+        if self.relaxed
+            && let Some(t) = self.strictly(&mut f)
+        {
+            return Some(self.clip_rows(t));
+        }
+        f(self)
+    }
+
+    /// The same, and then the rule for one row, when the shape has no room for its parts.
     pub(crate) fn or_one_row(&mut self, shape: Shape, mut f: impl FnMut(&mut Self, Shape) -> R) -> R {
-        let t = f(self, shape);
+        let t = self.unmeasured(|e| f(e, shape));
         if t.is_some() || !self.relaxed {
             return t;
         }
@@ -202,17 +213,12 @@ impl<'a> Engine<'a> {
     /// Run a rule for a part that has rows of its own. The caller sees rows that fit, because its choices cannot change
     /// them.
     pub(crate) fn freely(&mut self, mut f: impl FnMut(&mut Self) -> R) -> R {
-        if !self.relaxed {
-            return f(self);
-        }
-        if let Some(t) = self.strictly(&mut f) {
-            return Some(self.clip_rows(t));
-        }
-        let limit = core::mem::replace(&mut self.allow, INFINITE);
-        let need = self.need;
-        let t = self.least(f);
-        (self.allow, self.need) = (limit, need);
-        t.map(|(_, t)| self.clip_rows(t))
+        self.unmeasured(|e| {
+            let (limit, need) = (core::mem::replace(&mut e.allow, INFINITE), e.need);
+            let t = e.least(&mut f);
+            (e.allow, e.need) = (limit, need);
+            t.map(|(_, t)| e.fixed_rows(t))
+        })
     }
 
     /// The rows past their limits: the start, the bytes and the limit of each. With them comes the largest number of
@@ -348,17 +354,10 @@ impl<'a> Engine<'a> {
     }
 
     /// The columns past the limit in all rows of a text whose first row starts at `indent`.
-    fn past_limit(&self, t: Text, indent: usize, with_commas: bool) -> usize {
+    fn past_limit(&self, t: Text, indent: usize) -> usize {
         let rows = self.buf.get(t).split(|b| *b == b'\n').map(|row| row.trim_ascii_end());
         rows.enumerate()
-            .map(|(i, row)| {
-                let row = if with_commas {
-                    row
-                } else {
-                    row.strip_suffix(b",").unwrap_or(row)
-                };
-                (self.buf.row_columns(row) + if i == 0 { indent } else { 0 }).saturating_sub(self.cfg.max)
-            })
+            .map(|(i, row)| (self.buf.row_columns(row) + if i == 0 { indent } else { 0 }).saturating_sub(self.cfg.max))
             .sum()
     }
 
@@ -366,7 +365,7 @@ impl<'a> Engine<'a> {
     pub(crate) fn unchanged(&mut self, lo: u32, hi: u32, indent: Indent) -> Text {
         let source = Text::source(lo, hi);
         // rustfmt lays out an outer statement when the rows of this one fit where they are.
-        let fits = self.nested && !self.kept_by_rustfmt && self.past_limit(source, indent.width(), true) == 0;
+        let fits = self.nested && !self.kept_by_rustfmt && self.past_limit(source, indent.width()) == 0;
         let own = (!fits).then(|| self.ast.row_front(lo));
         self.moved_rows(lo, hi, own, indent)
     }
@@ -413,8 +412,9 @@ impl<'a> Engine<'a> {
         self.buf.bytes(&if has_loose_end(&out) { trim_rows(&out) } else { out })
     }
 
-    /// The layout of a statement without one, unless the source `lo..hi` has fewer columns past the limit. The rule
-    /// gets a number of columns that it must leave free.
+    /// The layout of a statement without one, unless the rows of the source `lo..hi` fit. It is the layout of the same
+    /// statement with a shorter string or name. So the length of one string moves no other row. The rule gets a number
+    /// of columns that it must leave free.
     pub(crate) fn wide_stmt(
         &mut self,
         lo: u32,
@@ -427,20 +427,19 @@ impl<'a> Engine<'a> {
         }
         let source = self.unchanged(lo, hi, indent);
         let indent = indent.width();
-        if self.past_limit(source, indent, true) == 0 {
+        if self.past_limit(source, indent) == 0 {
             return None;
         }
         let outer = (self.kept_by_rustfmt, self.relaxed, self.allow, self.need);
         self.kept_by_rustfmt = true;
         // rustfmt can measure a part from the indentation of its parent, or without the semicolon behind it. A layout
         // for a few columns less then fits.
-        let mut t = (1..=4).find_map(|free| f(self, free).filter(|t| self.past_limit(*t, indent, true) == 0));
+        let mut t = (1..=4).find_map(|free| f(self, free).filter(|t| self.past_limit(*t, indent) == 0));
         if t.is_none() {
             (self.relaxed, self.allow, self.need) = (true, INFINITE, NOTHING);
             t = self.least(|e| f(e, 0)).map(|t| t.1);
         }
         (self.kept_by_rustfmt, self.relaxed, self.allow, self.need) = outer;
-        let t = self.expand(t?);
-        (self.past_limit(t, indent, false) <= self.past_limit(source, indent, false)).then_some(t)
+        Some(self.expand(t?))
     }
 }

@@ -130,8 +130,11 @@ fn pushed<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         && ty(value).is_some_and(integer_type)
     {
         let name = src(dest);
-        hit.replace(REVIEW, format!(
-            r#"std::fmt::Write::write_fmt(&mut {name}, format_args!("{{}}", {value})).expect("writing an integer to a String cannot fail")"#
-        ));
+        hit.replace(
+            REVIEW,
+            format!(
+                r#"std::fmt::Write::write_fmt(&mut {name}, format_args!("{{}}", {value})).expect("writing an integer to a String cannot fail")"#
+            ),
+        );
     }
 }

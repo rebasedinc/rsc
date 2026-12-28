@@ -3620,26 +3620,156 @@ builder(first_argument,second_argument,third_argument,another_argument,final_arg
     }
 }
 
-/// A statement keeps its rows when its layout has more columns past the limit. The rows move with the statement.
-/// Rustfmt moves only the first row. The blanks of a row can be spaces or tabs.
+/// A statement that cannot fit gets its layout, also when its source has fewer columns past the limit. The formatter kept
+/// such a source. The length of one name then decided over the layout of a closure. Rustfmt keeps the source.
 #[test]
-fn a_kept_statement_moves_all_its_rows() {
-    let source = br##"fn check(){
+fn a_statement_that_cannot_fit_gets_its_layout() {
+    let source = b"fn check(){
 widget.update(cx, |view, cx| {
     view.pending.iter().any(|item| { item.id == id }) && view.seen.iter().any(|item| {
           matches!(item, SomeLongPath::LongEntryName { worktree, .. } if worktree.absolute_path == *expected_path)
     })
 })
 }
-"##;
-    let expected = br##"fn check() {
+";
+    let expected = b"fn check() {
     widget.update(cx, |view, cx| {
-        view.pending.iter().any(|item| { item.id == id }) && view.seen.iter().any(|item| {
-              matches!(item, SomeLongPath::LongEntryName { worktree, .. } if worktree.absolute_path == *expected_path)
-        })
+        view.pending.iter().any(|item| item.id == id)
+            && view.seen.iter().any(|item| {
+                matches!(item, SomeLongPath::LongEntryName { worktree, .. } if worktree.absolute_path == *expected_path)
+            })
     })
 }
-"##;
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// The length of a string moves no other row. A statement with a string that cannot fit gets the layout that rustfmt gives
+/// for a string that ends in front of the last column. The formatter took another place for the call, the closure or the
+/// arm around the string. The pinned rustfmt gives each of these layouts for the short string.
+#[test]
+fn the_length_of_a_string_moves_no_other_row() {
+    let layouts = [
+        (
+            StyleEdition::E2021,
+            100,
+            Heuristics::Max,
+            r#"impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ParseError::MissingHeaderLine { height, width, depth, largest } => {
+                f.write_fmt(format_args!(
+                    "@ {height} {width} {depth} {largest}"
+                ))
+            }
+        }
+    }
+}
+"#,
+        ),
+        (
+            StyleEdition::E2021,
+            80,
+            Heuristics::Off,
+            r#"impl Image {
+    fn stride(channels: u8, width: u32) -> usize {
+        let height_stride =
+            (channels as usize).checked_mul(width as usize).expect(
+                "@",
+            );
+    }
+}
+"#,
+        ),
+        (
+            StyleEdition::E2024,
+            100,
+            Heuristics::Max,
+            r#"fn read() -> Result<(), Error> {
+    let lookup = chunks.offset_by_identifier(chunk::lookup::ID, |offset| {
+        chunk::lookup::is_valid(&offset, object_hash, number_of_objects).then_some(offset).ok_or(
+            Error::InvalidChunkSize {
+                id: chunk::lookup::ID,
+                message: "@",
+            },
+        )
+    })??;
+}
+"#,
+        ),
+        (
+            StyleEdition::E2024,
+            80,
+            Heuristics::Off,
+            r#"fn read() -> Result<(), Error> {
+    match key.as_escaped_str() {
+        "code" => {
+            if let Some(value) = tokens.next() {
+                if value.is_text() {
+                    code =
+                        Some(value.to_unescaped_string_text().map_err(|e| {
+                            invalid_input(format!(
+                                "@ {e}"
+                            ))
+                        })?)
+                }
+            }
+        }
+    }
+}
+"#,
+        ),
+        (
+            StyleEdition::E2021,
+            100,
+            Heuristics::Default,
+            r#"fn listen() {
+    let handler = new_server
+        .set_request_handler::<lsp::request::CodeActionOrCommandOfTheReque, _, _>(
+            |_, _| async move {
+                panic!(
+                    "@"
+                )
+            },
+        );
+}
+"#,
+        ),
+    ];
+    for (style_edition, max, heuristics, layout) in layouts {
+        let options = Options {
+            style_edition,
+            ..width(max, heuristics)
+        };
+        let row = layout.lines().find(|row| row.contains('@')).expect("a string");
+        for length in [max - row.len(), 140] {
+            let expected = layout.replace('@', &"x".repeat(length));
+            let source: Vec<_> = expected.split_whitespace().collect();
+            check_options(source.join(" ").as_bytes(), expected.as_bytes(), options);
+        }
+    }
+}
+
+/// A macro call keeps its rows when its input is no Rust code. The rows move with the statement. Rustfmt moves only the
+/// first row. The blanks of a row can be spaces or tabs.
+#[test]
+fn a_kept_statement_moves_all_its_rows() {
+    let source = b"fn check(){
+report!(item => {
+    view.pending; any(|item| { item.id == id }) && view.seen
+          first => second,
+})
+}
+";
+    let expected = b"fn check() {
+    report!(item => {
+        view.pending; any(|item| { item.id == id }) && view.seen
+              first => second,
+    })
+}
+";
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
         let options = Options::new(style);
@@ -8761,10 +8891,10 @@ fn returned_error() {
 
 /// A return path can exceed a full row. The parameters then get rows, because that layout has fewer columns past the limit.
 /// Rustfmt keeps the signature without the space in front of the brace. With the space, it edits the result.
-/// A signature that stays keeps its row. It moved into the documentation, and the file had no layout.
+/// Without parameters, style 2021 breaks the parentheses, and style 2024 puts the arrow on the next row.
 #[test]
 fn long_result_path() {
-    check_launch!("value-layout/long-result-path");
+    check_launch!("value-layout/long-result-path", by_style);
 }
 
 /// A nested binding still reserves its semicolon.
@@ -8817,11 +8947,11 @@ fn fallback_arm() {
     check_launch!("chain-width/fallback-arm");
 }
 
-/// Style 2021 keeps a macro in place when its message cannot fit on a separate row.
-/// The nested return moved the macro in both styles.
+/// The only argument of a call with a long name gets a row of its own, also when the message in it cannot fit. Rustfmt gives
+/// this layout for a shorter message. In style 2021 the formatter kept the source.
 #[test]
 fn wide_message() {
-    check_launch!("chain-width/wide-message", by_style);
+    check_launch!("chain-width/wide-message");
 }
 
 /// An arm can move a block below a long callee.

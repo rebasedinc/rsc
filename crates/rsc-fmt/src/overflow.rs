@@ -268,8 +268,8 @@ impl<'a> Engine<'a> {
                 };
                 let at = Shape { width, ..one_line }.offset_left(offset);
                 found = at.and_then(|at| self.least(|e| e.last_with_overflow(d, last, at)));
-                // The limit of a call does not count when no layout fits.
-                if !limited || limit > one_line.width || self.allow == 0 || found.is_some_and(|(n, _)| n == 0) {
+                // The limit of a call does not count when it leaves no layout.
+                if !limited || limit > one_line.width || self.allow == 0 || found.is_some() {
                     break;
                 }
                 limit = INFINITE;
