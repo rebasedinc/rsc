@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 
 use crate::store::{
-    AUTO, D, DEFAULT, Def, FREES, HIDDEN, K, Kind, L, LIFETIME, LOCAL, METHOD, NEGATIVE, NO, PRIMS, PUBLIC, SKIP_ARRAY,
-    SKIP_BOXED, Store, T, TUPLE, Terms, UNIT, UNSTABLE, constant_flag,
+    AUTO, BadRecord, D, DEFAULT, Def, FREES, HIDDEN, K, Kind, L, LIFETIME, LOCAL, METHOD, NEGATIVE, NO, PRIMS, PUBLIC,
+    Record, SKIP_ARRAY, SKIP_BOXED, Store, T, TUPLE, Terms, UNIT, UNSTABLE, constant_flag,
 };
 use rustc_attr_ir::find_attr;
 use rustc_hir::{
@@ -26,6 +26,8 @@ pub(crate) struct Writer<'tcx> {
     place: fn(TyCtxt<'_>, Span) -> Option<usize>,
     pub(crate) store: Store,
     ids: HashMap<DefId, D>,
+    /// The definition of rustc for each one of the store.
+    defs: Vec<DefId>,
     /// The definitions of other crates without facts.
     queue: Vec<DefId>,
     /// The index of each parameter without the lifetimes.
@@ -44,6 +46,7 @@ impl<'tcx> Writer<'tcx> {
             place,
             store: Store::default(),
             ids: HashMap::new(),
+            defs: Vec::new(),
             queue: Vec::new(),
             indices: HashMap::new(),
         }
@@ -106,6 +109,7 @@ impl<'tcx> Writer<'tcx> {
         }
         let d = self.store.define(def);
         self.ids.insert(id, d);
+        self.defs.push(id);
         if of == Kind::Impl {
             self.store.change(d).ty = self.ty(tcx.type_of(id).skip_binder(), id);
         }
@@ -460,6 +464,23 @@ impl<'tcx> Writer<'tcx> {
             .iter()
             .chain(other)
             .for_each(|i| _ = self.def(*i));
+    }
+
+    /// The name of a definition, or the start of the file of a crate.
+    pub(crate) fn span(&self, d: D) -> Option<Span> {
+        let id = *self.defs.get(d as usize)?;
+        if id.is_crate_root() {
+            let span = self.tcx.def_span(id);
+            let file = self.tcx.sess.source_map().lookup_source_file(span.lo());
+            return Some(span.with_lo(file.start_pos));
+        }
+        self.tcx.def_ident_span(id)
+    }
+
+    /// The record of these definitions. `spot` gives the path of the file and the first byte of a span there.
+    pub(crate) fn export(&self, spot: impl Fn(Span) -> Option<(String, u32)>) -> Result<Record, BadRecord> {
+        let (types, own) = self.store.export(0)?;
+        Ok(Record::new(types, own.into_iter().map(|d| spot(self.span(d)?))))
     }
 
     /// Write each crate that this one uses: the public names, each impl, and what these name.

@@ -5,9 +5,9 @@ use std::ops::Range;
 
 use rsc_analysis::{
     Source,
-    draft::{Called, Defined, Draft, Drafts, What, code},
+    draft::{Called, Defined, Draft, Drafts, Named, Spot, What, code},
     outline,
-    store::Store,
+    store::{Store, place},
     typed,
 };
 use rsc_resolve::{Input, expand::Expanded};
@@ -97,7 +97,7 @@ fn ask<T>(saved: &str, marked: &str, question: impl FnOnce(&mut Drafts<'_>, &Dra
     for (name, text, crates) in [("other", OTHER, &[][..]), ("again", AGAIN, &["other"])] {
         let record = |source: &Source<'_>| typed::record(name, source, store.clone()).expect("a record");
         let record = read(name, text.as_bytes(), crates, &store, record);
-        let load = &mut |of: &str| (of == name).then(|| record.clone());
+        let load = &mut |of: &str| (of == name).then(|| record.types.clone());
         let root = store.load(name, load).expect("a crate");
         store.know(&format!("crate {name}"), root);
     }
@@ -620,7 +620,7 @@ fn calls() {
         };
         let name = path.rsplit("::").next();
         assert_eq!(saved.get(called.name), name, "{body}");
-        if let Some((file, at)) = called.callee.and_then(|callee| callee.place) {
+        if let Some(Spot::Crate(file, at)) = called.callee.and_then(|callee| callee.place) {
             let own = if name == Some("more") {
                 ("more.rs", MORE.as_bytes())
             } else {
@@ -728,5 +728,157 @@ fn types() {
             found.iter().map(last).collect::<Vec<_>>().join(" ")
         });
         assert_eq!(names.as_deref(), expected, "{body}");
+    }
+}
+
+/// Contract: a name of the code names the definition that rustc finds for it, with the place of its own name, or the
+/// local with its type. A name that needs an unknown type names nothing. Defect: "go to definition" opens another item
+/// after an edit that nobody saved.
+#[test]
+fn named() {
+    let cases = [
+        // The items of the crate: the path, then the text at the place.
+        ("takes«»(1);", Some(("crate::takes", "takes(size"))),
+        ("let a = takes«»;", Some(("crate::takes", "takes(size"))),
+        ("m«»::other();", Some(("crate::m", "m {"))),
+        ("S«»::new(1);", Some(("crate::S", "S { a"))),
+        ("S::new«»(1);", Some(("crate::S::new", "new(size"))),
+        ("S::ONE«»;", Some(("crate::S::ONE", "ONE: S"))),
+        ("S::new(1).is_ok«»();", Some(("crate::S::is_ok", "is_ok(&self"))),
+        ("S::new(1).a«»;", Some(("crate::S::a", "a: u8, ok"))),
+        ("E::One.ok«»;", Some(("crate::S::ok", "ok: bool }"))),
+        ("Of(1).0«»;", Some(("crate::Of::0", "T);"))),
+        ("S { a«»: 1, ok: true };", Some(("crate::S::a", "a: u8, ok"))),
+        (
+            "let S { ok«»: yes, .. } = S::ONE;",
+            Some(("crate::S::ok", "ok: bool }")),
+        ),
+        ("if let E::Two«»(1) = E::One {}", Some(("crate::E::Two", "Two(u8)"))),
+        (
+            "use E::*; match E::One { One«» => {} _ => {} }",
+            Some(("crate::E::One", "One, Two")),
+        ),
+        (
+            "impl E { fn g(&self) { match self { Self::One«» => {} _ => {} } } }",
+            Some(("crate::E::One", "One, Two")),
+        ),
+        (
+            "impl m::Far for E { fn far(&self) { Self::Two«»(1); } }",
+            Some(("crate::E::Two", "Two(u8)")),
+        ),
+        ("impl S { fn g(&self) { Self::ok«»; } }", None),
+        ("let a: Of«»<u8>;", Some(("crate::Of", "Of<T>(T)"))),
+        ("let a: Option<S«»>;", Some(("crate::S", "S { a"))),
+        ("impl S { fn g() { Self«»::new(1); } }", Some(("crate::S", "S { a"))),
+        (
+            "use m::Far; S::ONE.far«»();",
+            Some(("crate::m::Far::far", "far(&self)")),
+        ),
+        ("fn g<T: m::Far«»>() {}", Some(("crate::m::Far", "Far { fn"))),
+        ("fn g<T: Clone>(a: T«») {}", Some(("crate::g::T", "T: Clone"))),
+        ("impl<T> Of<T> { fn g(a: T«») {} }", Some(("crate::Of::T", "T> Of<T>"))),
+        ("own«»!();", Some(("crate::own", "own {"))),
+        ("use m::Far«»;", Some(("crate::m::Far", "Far { fn"))),
+        (
+            "use m::{Private as Far, Far«» as Near};",
+            Some(("crate::m::Far", "Far { fn")),
+        ),
+        ("struct P { p«»: u8 }", Some(("crate::P::p", "p: u8 }"))),
+        ("enum P { One, Two«»(u8) }", Some(("crate::P::Two", "Two(u8) }"))),
+        (
+            "impl m::Far for E { fn far«»(&self) {} }",
+            Some(("crate::m::Far::far", "far(&self)")),
+        ),
+        ("struct P«»;", Some(("crate::P", "P;"))),
+        ("mod p { fn q«»() {} }", Some(("crate::p::q", "q()"))),
+        ("trait P { fn p«»(); }", Some(("crate::P::p", "p();"))),
+        ("impl E { fn p«»() {} }", Some(("crate::E::p", "p()"))),
+        ("macro_rules! p«» { () => {} }", Some(("crate::p", "p {"))),
+        (
+            "const N: usize = 1; struct P<const M: usize>; let a: P<N«»>;",
+            Some(("crate::N", "N: usize")),
+        ),
+        ("fn g<const M: usize>() { M«»; }", Some(("crate::g::M", "M: usize"))),
+        ("fn g(a: &dyn m::Far«») {}", Some(("crate::m::Far", "Far { fn"))),
+        ("fn g(a: impl m::Far«») {}", Some(("crate::m::Far", "Far { fn"))),
+        ("let a = |b: S| b.a«»;", Some(("crate::S::a", "a: u8, ok"))),
+        ("let a: <S as m::Far>::far«»;", None),
+        (
+            "<S as m::Far>::far«»(&S::ONE);",
+            Some(("crate::m::Far::far", "far(&self)")),
+        ),
+        ("Of::<u8>::byte«»;", Some(("crate::Of::byte", "byte(&self)"))),
+        ("assert!(S::new(1).ok«»);", Some(("crate::S::ok", "ok: bool }"))),
+        // The items of other crates.
+        ("other::Buried«»;", Some(("other::deep::Buried", "Buried; pub"))),
+        ("use other::Grotto«»;", Some(("other::deep::Cave", "Cave; }"))),
+        ("other«»::Buried;", Some(("other", "\n    pub mod deep"))),
+        ("other::other_call«»!();", Some(("other::other_call", "other_call {"))),
+        // The record of the standard library in the tests has no places.
+        ("String«»::new();", Some(("alloc::string::String", ""))),
+        ("std«»::mem::drop(1);", Some(("std", ""))),
+        ("std::mem::drop«»(1);", Some(("core::mem::drop", ""))),
+        ("\"\".rfind«»('a');", Some(("core::str::<impl str>::rfind", ""))),
+        ("vec«»![1];", Some(("alloc::macros::vec", ""))),
+        ("std::mem«»::drop(1);", Some(("core::mem", ""))),
+        ("use std::process«»::{Command, Stdio};", Some(("std::process", ""))),
+        ("use std::{fmt«»::Debug, mem};", Some(("alloc::fmt", ""))),
+        ("use m::Far as Near«»;", Some(("crate::m::Far", "Far { fn"))),
+        ("use {m::{Far«»}, std::mem};", Some(("crate::m::Far", "Far { fn"))),
+        ("fn g(a: impl m::Far) { a«»; }", Some(("impl m::Far", "a: impl"))),
+        (
+            "fn g(a: impl Iterator<Item = u8>) { a«»; }",
+            Some(("impl Iterator<Item = u8>", "a: impl")),
+        ),
+        ("fn g(a: &impl m::Far) { a«»; }", Some(("&impl m::Far", "a: &impl"))),
+        (
+            "fn g<T: Iterator>(a: T::Item«») {}",
+            Some(("core::iter::traits::iterator::Iterator::Item", "")),
+        ),
+        // The locals: the type, then the text at the place.
+        ("let a = 1u8; a«»;", Some(("u8", "a = 1u8"))),
+        ("let a = 1u8; own!(a«»);", Some(("u8", "a = 1u8"))),
+        ("let a = 1; S { a«», ok: true };", Some(("u8", "a = 1;"))),
+        ("let a = 1u8; println!(\"{a«»}\");", Some(("u8", "a = 1u8"))),
+        ("let a = unknown(); a«»;", Some(("", "a = unknown"))),
+        // Nothing.
+        ("unknown«»();", None),
+        ("unknown().get«»();", None),
+        ("S::ONE.unknown«»;", None),
+        ("u8«»::MAX;", None),
+    ];
+    for (body, expected) in cases {
+        let draft = [ITEMS, "fn f() { ", body, " }"].concat();
+        let saved = draft.replace(['«', '»'], "");
+        let found = ask(&saved, &draft, |drafts, draft| drafts.named(draft, false));
+        let outline = outline(saved.as_bytes(), &code(&parse(saved.as_bytes(), EDITION)));
+        let other = read("other", OTHER.as_bytes(), &[], &Store::standard(), |source| {
+            typed::record("other", source, Store::standard())
+                .expect("a record")
+                .places
+        });
+        // A place without an expected text has at least one letter.
+        let length = expected.map_or(0, |(_, text)| text.len()).max(1);
+        let shown = found.map(|named| match named {
+            Named::Local(name, ty) => (ty.unwrap_or_default(), saved.as_bytes()[name.start..].to_vec()),
+            Named::Item(Defined { path, place: at }, _) => {
+                let text = match &at {
+                    Some(Spot::Crate(file, at)) if file == "lib.rs" => &outline[*at..],
+                    Some(Spot::Record(record, row)) if record == "other" => {
+                        &OTHER.as_bytes()[place(&other, *row).expect("a place").1..]
+                    }
+                    _ => b"",
+                };
+                (path, text.to_vec())
+            }
+        });
+        let shown = shown.map(|(path, text)| {
+            (
+                path,
+                String::from_utf8_lossy(&text[..length.min(text.len())]).into_owned(),
+            )
+        });
+        let expected = expected.map(|(path, text)| (path.to_owned(), text.to_owned()));
+        assert_eq!(shown, expected, "{body}");
     }
 }

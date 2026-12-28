@@ -322,8 +322,8 @@ pub(crate) enum Print<'p> {
     Names,
     /// Each type by its path, with the paths of the types of the other crates.
     Paths(&'p Paths),
-    /// Each type by its name, for an editor. A function pointer has no ABI.
-    Editor,
+    /// Each type by its name, for an editor, in the code of an item. A function pointer has no ABI.
+    Editor(D),
 }
 
 /// The text of a type as rustc prints it in a diagnostic, or none for a part that has no known text here.
@@ -334,10 +334,11 @@ pub(crate) fn text(w: &mut World<'_>, t: T, by: Print<'_>) -> Option<String> {
     Some(match kind {
         K::Prim => PRIMS[d as usize].to_owned(),
         K::Val => terms.number_of(t)?.to_string(),
-        K::Param => {
-            let name = w.cx.s.names.text(terms.word(t, 1));
-            (name != "impl Trait").then(|| name.to_owned())?
-        }
+        K::Param => match (w.cx.s.names.text(terms.word(t, 1)), by) {
+            ("impl Trait", Print::Editor(item)) => w.unnamed(item, t)?,
+            ("impl Trait", _) => return None,
+            (name, _) => name.to_owned(),
+        },
         K::Ref => one_of("&", "&mut ") + &text(w, args[0], by)?,
         K::Ptr => one_of("*const ", "*mut ") + &text(w, args[0], by)?,
         K::Slice | K::Array => format!("[{}]", texts(w, &args, by)?.join("; ")),
@@ -367,12 +368,12 @@ pub(crate) fn text(w: &mut World<'_>, t: T, by: Print<'_>) -> Option<String> {
             let args = arguments(w, d, &args, by)?;
             name + &listed(w, d, args)?
         }
-        K::FnPtr if matches!(by, Print::Editor) => {
+        K::FnPtr if matches!(by, Print::Editor(_)) => {
             let parts = texts(w, &args, by)?;
             one_of("fn", "unsafe fn") + &called(&parts[1..], &parts[0])
         }
-        K::Dyn if matches!(by, Print::Editor) => "dyn ".to_owned() + &bounds(w, (&args, true), by)?,
-        K::Alias if matches!(by, Print::Editor) && w.cx.s.kind(d) == Kind::Opaque => {
+        K::Dyn if matches!(by, Print::Editor(_)) => "dyn ".to_owned() + &bounds(w, (&args, true), by)?,
+        K::Alias if matches!(by, Print::Editor(_)) && w.cx.s.kind(d) == Kind::Opaque => {
             let list = w.cx.s.list(w.cx.s.def(d).bounds).to_vec();
             let list: Vec<T> = list.into_iter().map(|c| w.cx.s.t.subst(c, t)).collect();
             "impl ".to_owned() + &bounds(w, (&list, false), by)?

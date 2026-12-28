@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
 };
 
-pub use record::BadRecord;
+pub use record::{BadRecord, Record, place};
 
 /// A term: the place of its head in the words.
 pub type T = u32;
@@ -929,6 +929,15 @@ impl Store {
             own.into_iter().max().unwrap_or(0),
             later.into_iter().min().unwrap_or(NO),
         )
+    }
+
+    /// The name of the record that holds a definition, and the number of the definition there. The last record that starts
+    /// before the definition holds it. The standard library and the crate itself have no name.
+    #[must_use]
+    pub fn recorded(&self, d: D) -> (S, u32) {
+        let records = self.records.iter().filter(|r| r.1 <= d);
+        let (name, first) = *records.max_by_key(|r| r.1).unwrap_or(&(NO, 0));
+        (name, d - first)
     }
 
     /// The definition that the compiler knows by this name, or [`NO`].

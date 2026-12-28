@@ -671,12 +671,10 @@ impl<'a> Body<'_, 'a> {
             }
             N::Field | N::TupleField => {
                 let t = self.check(kids[0], Want::Any);
-                let (on, field) = self
-                    .w
-                    .field(self.at, t, self.name(id))
-                    .unwrap_or((Terms::ERROR, Terms::ERROR));
+                let found = self.w.field(self.at, t, self.name(id));
+                let (on, _, ty) = found.unwrap_or((Terms::ERROR, NO, Terms::ERROR));
                 self.adjusted.push((kids[0], on, false));
-                field
+                ty
             }
             N::Await | N::Try => {
                 let t = self.check(kids[0], Want::Any);
@@ -1344,27 +1342,10 @@ impl<'a> Body<'_, 'a> {
     }
 
     fn constant_param(&mut self, name: &str) -> T {
-        let mut d = self.at.d;
-        while d != NO {
-            if let Some(site) = self.w.site(d) {
-                let ast = self.w.src.ast(site.file);
-                let generics = ast.item_of(site.id).generics;
-                for &p in if generics == NONE { &[] } else { ast.kids(generics) } {
-                    if self.w.src.name(site.file, p) == name && ast.get(p).flags & a::CONST != 0 {
-                        return self.w.ty(
-                            At {
-                                file: site.file,
-                                start: site.start,
-                                d,
-                            },
-                            ast.kid(p, 1),
-                        );
-                    }
-                }
-            }
-            d = self.w.cx.holder(d);
-        }
-        Terms::ERROR
+        let Some((Site { file, start, d, .. }, p)) = self.w.parameter(self.at.d, name) else {
+            return Terms::ERROR;
+        };
+        self.w.ty(At { file, start, d }, self.w.src.ast(file).kid(p, 1))
     }
 
     /// The path of a pattern or of a struct expression names a definition.

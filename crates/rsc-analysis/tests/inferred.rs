@@ -74,7 +74,7 @@ fn store_of(crates: &[(&str, &str)]) -> Store {
             continue;
         }
         let record = check_record::with(source, &store, |_, code| typed::record(name, code, store.clone()));
-        let record = record.expect("a complete record");
+        let record = record.expect("a complete record").types;
         let load = &mut |of: &str| (of == name).then(|| record.clone());
         let root = store.load(name, load).expect("a complete record");
         store.know(&format!("crate {name}"), root);
@@ -1286,7 +1286,7 @@ fn displays() {
 /// misses code that uses a dependency, or it reports correct code.
 #[test]
 fn records() {
-    let store = check_record::used(check_record::record()).expect("a complete record");
+    let store = check_record::used(&check_record::record().types).expect("a complete record");
     for (marked, expected) in [
         ("fn f(a: used::Point) { «a.parts»; }", "[f64; 2]"),
         ("fn f(a: used::Point<u8, 3>) { «a.map(|p| p > 1)»; }", "Point<bool, 3>"),
@@ -1491,7 +1491,7 @@ fn macros_of_other_crates() {
 /// damaged stops the linter. The corpus holds changes that did this, and the fuzz target `record` looks for more.
 #[test]
 fn damaged_records() -> io::Result<()> {
-    let record = check_record::record();
+    let record = &check_record::record().types;
     for len in 0..record.len() {
         assert!(check_record::used(&record[..len]).is_err(), "{len} bytes");
     }

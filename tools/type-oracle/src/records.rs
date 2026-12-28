@@ -4,12 +4,16 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    path::Path,
 };
 
 use rsc_analysis::store::{
     AUTO, D, DEFAULT, HIDDEN, K, Kind, LIFETIME, METHOD, NEGATIVE, NO, PUBLIC, Store, T, TUPLE, Terms, UNIT, UNSTABLE,
+    place,
 };
+use rsc_resolve::expand::OUT_DIR;
 use rustc_middle::ty::TyCtxt;
+use rustc_span::{RemapPathScopeComponents, Span};
 
 use crate::{EXACT, NONE, PART, Report, WRONG, record::Writer};
 
@@ -39,6 +43,15 @@ pub(crate) fn compare(tcx: TyCtxt<'_>, library: &[u8]) -> Result<Report, String>
         }
     }
     roots.sort_unstable();
+    let places: HashMap<String, Vec<u8>> = roots
+        .iter()
+        .map(|(root, _)| {
+            let record = own.names.text(own.recorded(*root).0).to_owned();
+            let places = fs::read(Path::new(&record).with_extension("places")).unwrap_or_default();
+            (record, places)
+        })
+        .collect();
+    let spans: Vec<Option<Span>> = (0..writer.store.count()).map(|d| writer.span(d)).collect();
     let (rustc, mut report) = (&mut writer.store, Report::default());
     let known: HashMap<D, String> = roots.iter().map(|(_, b)| (*b, rustc.path_of(*b))).collect();
     let named = reach(rustc, roots.iter().map(|r| r.1));
@@ -65,17 +78,36 @@ pub(crate) fn compare(tcx: TyCtxt<'_>, library: &[u8]) -> Result<Report, String>
             paired.extend(same);
             continue;
         }
+        let (record, row) = own.recorded(a);
+        let ours = place(&places[own.names.text(record)], row);
+        let theirs = |b: D| spot(tcx, (*spans.get(b as usize)?)?);
+        let moved = |b| match (ours, theirs(b)) {
+            (Some((path, at)), Some((file, byte))) => {
+                at != byte || !file.ends_with(path.strip_prefix(OUT_DIR).unwrap_or(path))
+            }
+            (ours, theirs) => ours.is_some() || theirs.is_some(),
+        };
         let facts = facts(&mut own, a);
-        let all = same.into_iter().map(|b| (differ(&facts, self::facts(rustc, b)), b));
-        let ((class, text), b) = all
+        let all = same
+            .into_iter()
+            .map(|b| (differ(&facts, self::facts(rustc, b)), moved(b), b));
+        let ((class, text), moved, b) = all
             .min()
-            .unwrap_or(((WRONG, "rustc has no such definition".into()), NO));
+            .unwrap_or(((WRONG, "rustc has no such definition".into()), true, NO));
         paired.insert(b);
         // A type can have several inherent impls.
         if b != NO
             && let Some(rest) = keys.get_mut(&key(rustc, b))
         {
             rest.retain(|other| *other != b);
+        }
+        if b != NO && !vague {
+            let class = match ours {
+                _ if !moved => EXACT,
+                None => NONE,
+                Some(_) => WRONG,
+            };
+            report.add(krate, "places", class, || format!("{name}\t{ours:?} {:?}", theirs(b)));
         }
         // Nothing shows which impl of rustc has the unknown part.
         let class = if vague { class.min(PART) } else { class };
@@ -93,6 +125,14 @@ pub(crate) fn compare(tcx: TyCtxt<'_>, library: &[u8]) -> Result<Report, String>
         }
     }
     Ok(report)
+}
+
+/// The path of the file of a span, and its first byte there.
+fn spot(tcx: TyCtxt<'_>, span: Span) -> Option<(String, usize)> {
+    let map = tcx.sess.source_map();
+    let file = Some(map.lookup_source_file(span.lo())).filter(|_| !span.is_dummy())?;
+    let path = file.name.display(RemapPathScopeComponents::DIAGNOSTICS).to_string();
+    Some((path, file.original_relative_byte_pos(span.lo()).0 as usize))
 }
 
 fn root(s: &Store, d: D) -> D {

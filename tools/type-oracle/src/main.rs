@@ -139,7 +139,7 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
     let library = run.join("library.types");
     if !library.exists() {
         writer.record();
-        return write(&library, writer.store.export(0).map_err(|e| e.to_string())?);
+        return write(&library, writer.export(|_| None).map_err(|e| e.to_string())?.types);
     }
     let root = tcx.sess.local_crate_source_file();
     let root = root
@@ -201,10 +201,9 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
     if let Some(out) = &tcx.sess.io.output_dir {
         let file = out.join(format!("lib{name}{}.types", tcx.sess.opts.cg.extra_filename));
         if tcx.crate_types().contains(&CrateType::Rlib) {
-            write(
-                &file,
-                record(name.as_str(), &source, store.clone()).map_err(|e| e.to_string())?,
-            )?;
+            let record = record(name.as_str(), &source, store.clone()).map_err(|e| e.to_string())?;
+            write(&file, record.types)?;
+            write(&file.with_extension("places"), record.places)?;
         }
         append(&run.join("records"), &format!("{}\n", file.display()))?;
     }

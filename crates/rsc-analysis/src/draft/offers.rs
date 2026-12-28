@@ -88,7 +88,7 @@ pub(super) struct Holders {
 }
 
 /// A name that a scope gives, and its definition or [`NO`].
-type Given<'n> = (&'n str, What, D);
+pub(super) type Given<'n> = (&'n str, What, D);
 
 /// The namespace of a name: a type, a value or a macro.
 const fn space(what: What) -> u8 {
@@ -207,7 +207,7 @@ impl World<'_> {
 
     /// The names that code in a scope can use without a path, but no local one. The nearest ones come first, each with
     /// its distance.
-    fn in_reach(&self, scope: Option<usize>) -> Vec<(Given<'_>, usize)> {
+    pub(super) fn in_reach(&self, scope: Option<usize>) -> Vec<(Given<'_>, usize)> {
         let (krate, s) = (self.src.krate, &self.cx.s);
         let mut groups: Vec<Vec<Given<'_>>> = Vec::new();
         let from = scope.and_then(|scope| krate.normal(scope)).unwrap_or(0);
@@ -237,7 +237,7 @@ impl World<'_> {
         let first = locals.len();
         for (steps, (name, what, t)) in locals.into_iter().enumerate() {
             if (list.wanted)(&name) && seen.insert((name.clone(), space(what))) {
-                let path = text(self, t, Print::Editor).unwrap_or_default();
+                let path = text(self, t, Print::Editor(at.d)).unwrap_or_default();
                 let offer = self.offer(name, (what, NO), steps, list, |_| t);
                 out.push(Offer { path, ..offer });
             }
@@ -359,18 +359,21 @@ impl World<'_> {
     }
 
     /// The names after a path that has only names: those of a module, or the variants of an enum.
-    pub(super) fn after_path(&mut self, at: At, path: &[&str], list: &Listing<'_>) -> Option<Vec<Offer>> {
+    pub(super) fn given_after(&mut self, at: At, path: &[&str]) -> Option<Vec<Given<'_>>> {
         let (krate, scope) = (self.src.krate, self.src.names(at)?);
-        let found = match krate.opens(scope, path) {
+        Some(match krate.opens(scope, path) {
             _ if path == [""] => self.given_crates().collect(),
             Some(inner) => self.given_in(inner, krate.normal(scope)?),
             None => match self.resolve(at, path, false) {
                 (Res::Def(d), used) if used == path.len() => self.given_by(d).collect(),
                 _ => return None,
             },
-        };
+        })
+    }
+
+    pub(super) fn after_path(&mut self, at: At, path: &[&str], list: &Listing<'_>) -> Option<Vec<Offer>> {
         let mut seen = BTreeSet::new();
-        let found = found.into_iter().filter(|(name, what, _)| {
+        let found = self.given_after(at, path)?.into_iter().filter(|(name, what, _)| {
             !["_", CURSOR].contains(name) && (list.wanted)(name) && seen.insert((*name, space(*what)))
         });
         let found: Vec<_> = found.map(|(name, what, d)| (name.to_owned(), what, d)).collect();

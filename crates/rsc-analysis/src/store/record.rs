@@ -30,6 +30,45 @@ impl fmt::Display for BadRecord {
 
 impl std::error::Error for BadRecord {}
 
+/// What a crate gives the crates that use it, as two notes. The digest of `types` names it for each of these crates. An
+/// edit of a function body can move a definition, so the places are no part of it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Record {
+    /// The names, the impls and the definitions. [`Store::load`] reads them.
+    pub types: Vec<u8>,
+    /// The place of the name of each definition in `types`. [`place`] reads it.
+    pub places: Vec<u8>,
+}
+
+impl Record {
+    /// `spots` gives the path of the file and the first byte of the name for each definition of `types`, in their order.
+    pub fn new<P: AsRef<str>>(types: Vec<u8>, spots: impl Iterator<Item = Option<(P, u32)>>) -> Self {
+        let (mut files, mut words) = (Names::new(Vec::new(), Vec::new()), vec![FORMAT, 0]);
+        for spot in spots {
+            words.extend(spot.map_or([NO; 2], |(path, at)| [files.add(path.as_ref()), at]));
+            words[1] += 1;
+        }
+        let mut places: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let files: Vec<&str> = (0..row(files.spans.len())).map(|s| files.text(s)).collect();
+        places.extend(files.join("\0").as_bytes());
+        Self { types, places }
+    }
+}
+
+/// The path of the file with the name of a definition, and the first byte of the name there. `row` is the number of the
+/// definition in the record with these `places`. A definition that a macro of another crate gives has no place.
+#[must_use]
+pub fn place(places: &[u8], row: u32) -> Option<(&str, usize)> {
+    let word = |at: usize| Some(u32::from_le_bytes(*places.get(at * 4..)?.first_chunk()?) as usize);
+    let (row, rows) = (
+        row as usize,
+        word(1).filter(|_| places.starts_with(&FORMAT.to_le_bytes()))?,
+    );
+    let files = places.get(rows.checked_add(1)?.checked_mul(8)?..)?;
+    let (file, at) = (word(2 + 2 * row).filter(|_| row < rows)?, word(3 + 2 * row)?);
+    Some((str::from_utf8(files).ok()?.split('\0').nth(file)?, at))
+}
+
 /// The first word of a record: `rsc`, then the version of the format.
 const FORMAT: u32 = 0x7273_6304;
 /// The words of the header: the format, then the number of rows in each table.
@@ -205,11 +244,11 @@ impl Store {
 
     /// The record of the crate whose definitions start at `first`, its root module. It holds what another crate can
     /// name, each impl for that, and what these name. The record of the standard library starts at 0. It has several
-    /// crates and the known names.
+    /// crates and the known names. The second result is each definition of the crate in the record, in its order there.
     ///
     /// # Errors
     /// A type has too many levels.
-    pub fn export(&self, first: D) -> Result<Vec<u8>, BadRecord> {
+    pub fn export(&self, first: D) -> Result<(Vec<u8>, Vec<D>), BadRecord> {
         let mut to = Self::default();
         let mut copy = Copier::new(self, &mut to, vec![NO; self.defs.len()]);
         copy.own = first;
@@ -245,7 +284,8 @@ impl Store {
                 !useful
             });
             if impls.len() == before {
-                return to.write();
+                let own = copy.exported;
+                return Ok((to.write()?, own));
             }
         }
     }
@@ -263,6 +303,8 @@ struct Copier<'a> {
     own: D,
     /// The new definitions that have no facts yet.
     queue: Vec<D>,
+    /// Each definition of the crate that the other store has, in its order there.
+    exported: Vec<D>,
     /// The modules whose names another crate can use. Each other module only holds definitions.
     open: Map<D, ()>,
 }
@@ -277,6 +319,7 @@ impl<'a> Copier<'a> {
             names: vec![NO; from.names.spans.len()],
             own: 0,
             queue: Vec::new(),
+            exported: Vec::new(),
             open: Map::default(),
         }
     }
@@ -293,14 +336,13 @@ impl<'a> Copier<'a> {
             let def = *self.from.def(d);
             let mut new = Def::new(def.kind, NO, NO);
             if d < self.own {
-                // The last record that starts before the definition holds it.
-                let records = self.from.records.iter().filter(|r| r.1 <= d);
-                let (name, first) = *records.max_by_key(|r| r.1).unwrap_or(&(NO, 0));
-                (new.kind, new.name, new.before) = (Kind::Extern, self.name(name), d - first);
+                let (name, at) = self.from.recorded(d);
+                (new.kind, new.name, new.before) = (Kind::Extern, self.name(name), at);
                 (new.flags, new.of) = (def.kind as u32, row(self.from.arity(d)));
             } else {
                 (new.name, new.parent) = (self.name(def.name), self.def(def.parent));
                 self.queue.extend((def.kind != Kind::Mod).then_some(d));
+                self.exported.push(d);
             }
             self.defs[d as usize] = self.to.define(new);
         }

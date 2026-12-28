@@ -162,6 +162,15 @@ impl<'a> Source<'a> {
         token.map_or(NO, |(.., span)| row(span.range.start))
     }
 
+    /// The path of the file that gives a token, and its first byte there. A token of a macro of another crate has none.
+    pub(crate) fn origin(&self, file: u32, at: u32) -> Option<(&'a str, u32)> {
+        let Some(tokens) = self.tokens(file) else {
+            return Some((self.files().nth(file as usize)?, at));
+        };
+        let (.., span) = tokens.at(at as usize, 0).filter(|(.., span)| span.unit == 0)?;
+        Some((self.krate.expansion()?.path(span.file)?, row(span.range.start)))
+    }
+
     /// Whether a name can mean a local of its scope. The names that a macro writes and those of its caller are different.
     pub(crate) fn means(&self, file: u32, local: u32, name: u32) -> bool {
         self.tokens(file).is_none()
@@ -508,6 +517,7 @@ impl<'a> World<'a> {
                 if let Some(&d) = module.and_then(|module| self.modules.get(&module)) {
                     let hidden = src.marked(file, id, "doc", "hidden");
                     self.cx.s.change(d).flags |= if hidden { HIDDEN } else { 0 };
+                    self.sites[(d - self.first) as usize] = Site { d, file, id, start };
                 }
                 if it.form == Form::Foreign {
                     // A macro such as `wasm_bindgen` gives each item of the block another type.
@@ -561,6 +571,17 @@ impl<'a> World<'a> {
             Self::impls(ast, ast.kids(id), out);
             out.extend((ast.get(id).kind == N::TyImpl).then_some(id));
         }
+    }
+
+    /// The code of the `impl Trait` that gives a function a parameter. rustc prints the parameter so.
+    pub(crate) fn unnamed(&self, d: D, param: T) -> Option<String> {
+        let site = self.site(d)?;
+        let (ast, mut all) = (self.src.ast(site.file), Vec::new());
+        Self::impls(ast, ast.kids(site.id), &mut all);
+        let given = |id: &Id| self.hidden.get(&pair(site.file, *id)) == Some(&param);
+        let node = ast.get(all.into_iter().find(given)?);
+        let code = self.src.text(site.file, (node.lo, node.hi)).split_whitespace();
+        Some(code.collect::<Vec<_>>().join(" "))
     }
 
     /// The generic parameters of an item that are no lifetimes.
@@ -1067,6 +1088,17 @@ impl<'a> World<'a> {
         None
     }
 
+    /// The node of the generic parameter with a name of an item or of its holders, with the site of the item that has it.
+    pub(crate) fn parameter(&self, d: D, name: &str) -> Option<(Site, Id)> {
+        let holders = std::iter::successors(Some(d), |d| Some(self.cx.holder(*d))).take_while(|d| *d != NO);
+        holders.filter_map(|d| self.site(d)).find_map(|site| {
+            let ast = self.src.ast(site.file);
+            let generics = Some(ast.item_of(site.id).generics).filter(|id| *id != NONE)?;
+            let named = |p: &&Id| self.src.name(site.file, **p) == name;
+            Some((site, *ast.kids(generics).iter().find(named)?))
+        })
+    }
+
     /// The definition of an item or a variant of the crate, by its first byte.
     pub(crate) fn local(&self, file: usize, start: usize) -> D {
         self.at.get(&pair(row(file), row(start))).copied().unwrap_or(NO)
@@ -1170,7 +1202,7 @@ impl<'a> World<'a> {
     }
 
     /// The record of the crate with a name. It changes no answer of the solver.
-    pub(crate) fn record(&mut self, name: &str) -> Result<Vec<u8>, BadRecord> {
+    pub(crate) fn record(&mut self, name: &str) -> Result<Record, BadRecord> {
         // Only the record gives a module of the crate the names that another crate can use.
         let modules: Vec<_> = self.modules.values().map(|d| (*d, *self.cx.s.def(*d))).collect();
         self.exports();
@@ -1179,7 +1211,29 @@ impl<'a> World<'a> {
         (root.name, root.flags) = (name, root.flags | (edition * LIFETIME));
         let record = self.cx.s.export(self.first);
         modules.into_iter().for_each(|(d, def)| *self.cx.s.change(d) = def);
-        record
+        let (types, own) = record?;
+        Ok(Record::new(types, own.into_iter().map(|d| self.spot(d))))
+    }
+
+    /// The path of the file with the name of a definition of the crate, and the first byte of the name there. The rules
+    /// of a macro of the crate can have the name. The place of the crate is the start of its file, and that of a field
+    /// without a name is its start, unless a macro gives the type of the field. An `impl` has no place.
+    pub(crate) fn spot(&self, d: D) -> Option<(&'a str, u32)> {
+        if d == self.first {
+            return Some((self.src.files().next()?, 0));
+        }
+        let site = self.site(d)?;
+        let ast = self.src.ast(site.file);
+        let at = match (self.cx.s.kind(d), ast.get(site.id)) {
+            (Kind::Field, field) if field.a == field.b => {
+                let open = ast.item_of(self.site(self.cx.s.def(d).parent)?.id).open;
+                let context = |at: u32| Some(self.src.tokens(site.file)?.at(at as usize, 0)?.2.context);
+                Some(field.lo).filter(|at| context(*at) == context(open))?
+            }
+            (Kind::Field, field) => field.a,
+            _ => Some(ast.item_of(site.id).name).filter(|(a, b)| a < b)?.0,
+        };
+        self.src.origin(site.file, at)
     }
 
     /// The longest start of a path that names one thing, with its length.
@@ -1666,7 +1720,7 @@ impl<'a> World<'a> {
     }
 
     /// `t::Item`. With `own`, the code writes `Self`, so the trait of the impl comes first.
-    fn assoc_ty(&mut self, at: At, t: T, seg: Id, own: bool) -> T {
+    pub(crate) fn assoc_ty(&mut self, at: At, t: T, seg: Id, own: bool) -> T {
         let name = self.src.name(at.file, seg);
         let mut lists = vec![self.scope.to_vec()];
         if self.cx.s.t.kind(t) == K::Alias {

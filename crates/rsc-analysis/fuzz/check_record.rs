@@ -1,11 +1,12 @@
-//! Each 8 bytes change one word in the record of a crate: the place of the word, then its new value, little-endian. The
-//! record gives an error, or another crate can use it, and a third crate can use the record of that one.
+//! Each 8 bytes change one word in each note of the record of a crate: the place of the word, then its new value,
+//! little-endian. The types give an error, or another crate can use them, and a third crate can use the record of that
+//! one. The places give a place or none.
 
 use std::sync::OnceLock;
 
 use rsc_analysis::{
     Source, Types,
-    store::{BadRecord, Store},
+    store::{BadRecord, Record, Store, place},
     typed,
 };
 use rsc_resolve::{Crate, Input, expand::Expanded};
@@ -102,23 +103,28 @@ pub(crate) fn used(record: &[u8]) -> Result<Store, BadRecord> {
 }
 
 /// The record of the crate `used`.
-pub(crate) fn record() -> &'static [u8] {
-    static RECORD: OnceLock<Vec<u8>> = OnceLock::new();
+pub(crate) fn record() -> &'static Record {
+    static RECORD: OnceLock<Record> = OnceLock::new();
     RECORD.get_or_init(|| {
         let store = Store::standard();
-        with(USED, &store, |_, code| typed::record("used", code, store.clone())).expect("a complete record")
+        let record = with(USED, &store, |_, code| typed::record("used", code, store.clone()));
+        record.expect("a complete record")
     })
 }
 
 pub(crate) fn input(bytes: &[u8]) {
-    let mut record = record().to_vec();
-    let words = record.as_chunks_mut::<4>().0;
-    for change in bytes.as_chunks::<8>().0 {
-        let (place, value) = change.split_first_chunk().expect("two words");
-        let place = u32::from_le_bytes(*place) as usize % words.len();
-        words[place].copy_from_slice(value);
+    let Record { mut types, mut places } = record().clone();
+    for note in [&mut types, &mut places] {
+        let words = note.as_chunks_mut::<4>().0;
+        for change in bytes.as_chunks::<8>().0 {
+            let (at, value) = change.split_first_chunk().expect("two words");
+            let at = u32::from_le_bytes(*at) as usize % words.len();
+            words[at].copy_from_slice(value);
+        }
     }
-    if let Ok(mut store) = used(&record) {
+    let [.., outside] = [0, 1, u32::MAX].map(|row| place(&places, row));
+    assert_eq!(outside, None);
+    if let Ok(mut store) = used(&types) {
         let user = with(USER, &store, |facts, code| {
             let record = typed::record("user", code, store.clone()).expect("a complete record");
             // The types in the bodies change nothing in the record.
@@ -129,7 +135,7 @@ pub(crate) fn input(bytes: &[u8]) {
             record
         });
         store
-            .load("user", &mut |_| Some(user.clone()))
+            .load("user", &mut |_| Some(user.types.clone()))
             .expect("a complete record");
     }
 }

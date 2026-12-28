@@ -34,7 +34,7 @@ pub use ty::{INTEGERS, Selection, SelfKind, Ty};
 ///
 /// # Errors
 /// A type has too many levels.
-pub fn record(name: &str, source: &Source<'_>, store: Store) -> Result<Vec<u8>, BadRecord> {
+pub fn record(name: &str, source: &Source<'_>, store: Store) -> Result<Record, BadRecord> {
     World::new(store, source).record(name)
 }
 
@@ -246,7 +246,7 @@ impl<'a> Types<'a> {
     ///
     /// # Errors
     /// A type has too many levels.
-    pub fn record(&self, name: &str) -> Result<Vec<u8>, BadRecord> {
+    pub fn record(&self, name: &str) -> Result<Record, BadRecord> {
         self.world.borrow_mut().record(name)
     }
 
@@ -1253,7 +1253,7 @@ impl<'a> Typed<'a> {
         let mut t = node.or_else(local).or_else(stated)?;
         let mut w = self.world();
         for field in fields {
-            (_, t) = w.field(self.at, t, field)?;
+            (.., t) = w.field(self.at, t, field)?;
         }
         Some(self.types.show(&mut w, t)).filter(|t| *t != Ty::Unknown)
     }

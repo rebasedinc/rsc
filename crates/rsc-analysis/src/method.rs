@@ -232,24 +232,25 @@ impl World<'_> {
         None
     }
 
-    /// The field that `t.name` selects: the type that has it, after each `Deref`, and its type.
-    pub(crate) fn field(&mut self, at: At, t: T, name: &str) -> Option<(T, T)> {
+    /// The field that `t.name` selects: the type that has it, after each `Deref`, the field, and its type. A tuple has a
+    /// field without a definition.
+    pub(crate) fn field(&mut self, at: At, t: T, name: &str) -> Option<(T, D, T)> {
         let mut step = Some(t);
         for _ in 0..32 {
             let t = self.cx.resolved(step?);
             let found = match self.cx.s.t.kind(t) {
-                K::Tuple => name
-                    .parse()
-                    .ok()
-                    .and_then(|i: usize| self.cx.s.t.args(t).get(i).copied()),
+                K::Tuple => {
+                    let part = name.parse().ok().and_then(|i: usize| self.cx.s.t.args(t).get(i));
+                    part.map(|part| (NO, *part))
+                }
                 K::Adt => {
                     let field = self.field_of(self.cx.s.t.def(t), name).filter(|f| self.sees(at, *f));
-                    field.map(|f| self.field_ty(t, f))
+                    field.map(|f| (f, self.field_ty(t, f)))
                 }
                 _ => None,
             };
-            if let Some(field) = found {
-                return Some((t, field));
+            if let Some((field, ty)) = found {
+                return Some((t, field, ty));
             }
             step = self.cx.deref(t, false);
         }

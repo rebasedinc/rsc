@@ -304,7 +304,7 @@ pub fn check_crate(
     package: &Package<'_>,
     asked: impl Fn(&str) -> bool,
     level: impl Fn(Entry<'static>) -> Level,
-) -> (Vec<(usize, Found)>, Option<Vec<u8>>) {
+) -> (Vec<(usize, Found)>, Option<rsc_analysis::store::Record>) {
     let types = rsc_analysis::Types::new(facts, code, store);
     // A type with too many levels leaves the library without a record.
     let record = package.library.and_then(|name| types.record(name).ok());
