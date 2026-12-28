@@ -26,7 +26,7 @@ The target writes one. [Pinned target](expected/struct_field_doc_comment.rs) · 
 ## Comment preservation
 
 Both default styles use the following targets. Each target starts with the original reference.
-The [comment contract](../../../../../docs/content/formatter.md#comment-preservation) specifies the difference. Compare every other byte with the reference.
+The [comment contract](../../../../../docs/content/rsc-fmt/differences.md#comment-preservation) specifies the difference. Compare every other byte with the reference.
 Report these twelve profiles separately from corrections with compiler evidence.
 
 | Input | Reference behavior | Exact target |
@@ -42,7 +42,7 @@ Report these twelve profiles separately from corrections with compiler evidence.
 
 Compare all 859 profiles byte for byte. The original targets stay in `expected`, `style-2021` and `style-2024`.
 A corrected target changes only the construct for which a compiler example demonstrates a different result.
-The [formatter guide](../../../../../docs/content/formatter.md#when-rustfmt-changes-program-behavior) describes the reproductions.
+The [list of differences](../../../../../docs/content/rsc-fmt/differences.md#when-rustfmt-changes-program-behavior) describes the reproductions.
 
 | Input | Observable difference | Exact target |
 | --- | --- | --- |
