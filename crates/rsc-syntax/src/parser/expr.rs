@@ -711,7 +711,7 @@ impl Parser<'_> {
         false
     }
 
-    fn prefix_operator(&mut self, structs: bool) {
+    fn prefix_operator(&mut self, structs: bool, boundary: Boundary) {
         let op = self.mark();
         let reference = self.at(b"&");
         self.bump();
@@ -729,7 +729,15 @@ impl Parser<'_> {
         }
         self.finish(op, N::Operator);
         let previous = self.tree.errors.len();
-        self.binary(13, structs, Boundary::Expression);
+        // The block of the operand still ends a statement. A braced macro call does only at the start.
+        let inner = match boundary {
+            Boundary::Statement | Boundary::MatchArm => Boundary::MatchArm,
+            _ => Boundary::Expression,
+        };
+        let block = self.binary(13, structs, inner);
+        if block && inner == Boundary::MatchArm && (self.at(b"(") || self.at(b"[")) {
+            self.missing("parenthesized operand");
+        }
         if lifetime && !self.rejected_since(previous) {
             self.diagnostic_span(op.token, self.end, E::Expected("borrow without a lifetime"));
         }
@@ -1152,7 +1160,7 @@ impl Parser<'_> {
             self.internal_syntax();
             N::Expression
         } else if matches!(self.word(), b"-" | b"!" | b"*" | b"&") {
-            self.prefix_operator(structs);
+            self.prefix_operator(structs, boundary);
             N::Prefix
         } else if self.literal() {
             self.bump();

@@ -1187,6 +1187,41 @@ fn async_block_does_not_end_a_statement() {
     assert_eq!(parse(b"fn f() { unsafe {} g(); }", Edition::E2024).diagnostics(), []);
 }
 
+/// A block behind `&`, `-`, `!` or `*` still ends a statement or an arm, so no call or index can follow it. The formatter
+/// put such a closure body in braces, and rustc rejected its result. Behind `let`, the same text is one expression.
+#[test]
+fn the_block_of_a_prefix_operand_ends_a_statement() {
+    for operand in [
+        "&unsafe { a }[0]",
+        "-{ a }(0)",
+        "!match a { _ => b }[0]",
+        "&&if a { b } else { c }(0)",
+    ] {
+        for (source, valid) in [
+            (format!("fn f() {{ {operand} }}"), false),
+            (format!("fn f() {{ match a {{ _ => {operand}, }} }}"), false),
+            (format!("fn f() {{ let a = {operand}; }}"), true),
+            (format!("fn f() {{ || {operand} }}"), true),
+        ] {
+            let tree = parse(source.as_bytes(), Edition::E2024);
+            assert_eq!(tree.diagnostics().is_empty(), valid, "{source}");
+        }
+    }
+    for source in [
+        "&unsafe { a }.b[0]",
+        "&unsafe { a }?[0]",
+        "&{ a } as u8",
+        "&async { a }(0)",
+        "&m! { a }[0]",
+    ] {
+        let source = format!("fn f() {{ {source} }}");
+        assert!(
+            parse(source.as_bytes(), Edition::E2024).diagnostics().is_empty(),
+            "{source}"
+        );
+    }
+}
+
 /// An invalid loop alternative includes the entire branch. A valid if alternative must stay outside it.
 #[test]
 fn expression_loop_alternatives() {
