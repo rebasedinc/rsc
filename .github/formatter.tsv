@@ -610,7 +610,7 @@ jsonpath-rust@1.0.13	narrow	40	2	0	440
 jsonptr@0.8.2	default	20	2	0	152
 jsonptr@0.8.2	max	20	2	0	152
 jsonptr@0.8.2	narrow	15	7	0	152
-jsonschema@0.67.0	default	171	107	0	7753
+jsonschema@0.67.0	default	171	107	0	7755
 jsonwebtoken@12.0.0	default	58	4	2	124
 keccak@0.2.4	default	24	0	0	116
 lazy_static@1.5.1	default	14	0	0	144
