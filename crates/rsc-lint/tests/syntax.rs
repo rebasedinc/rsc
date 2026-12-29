@@ -1,6 +1,8 @@
 //! Macro, method and call patterns of workspace rules through each public entry point.
 
-use rsc_lint::{DefinitionProblem, Finding, Limits, ModuleError, RuleFile, Rules, UNFULFILLED_EXPECTATION};
+use rsc_lint::{
+    DefinitionProblem, Finding, Level, Limits, ModuleError, RuleFile, Rules, UNFULFILLED_EXPECTATION, Work,
+};
 use rsc_syntax::{Edition, parse};
 
 const RULES: &[u8] = b"v1 workspace::no_dbg macro dbg => Remove the debug macro.
@@ -147,6 +149,46 @@ fn an_edit_gives_the_clean_findings() {
     assert_eq!(rules.recheck(&plain, Limits::default()).unwrap().findings(), clean);
 }
 
+/// Changing severity rescanned every imported call. Replay must still reject a forbidden expectation.
+/// Replacing the selected path under the same rule name must discard the earlier matches.
+#[test]
+fn a_level_change_reuses_calls() {
+    let tree = parse(
+        br#"use std::process::exit;
+        #[cfg_attr(any(), expect(workspace::stop, reason = "Test."))]
+        fn hidden() { exit(1); }
+        fn run() { exit(2); }"#,
+        Edition::E2024,
+    );
+    let select = |level| {
+        Rules::compile(
+            &[RuleFile {
+                name: "project",
+                bytes: b"v1 workspace::stop call std::process::exit => Stop.",
+            }],
+            |name, original| if name == "workspace::stop" { level } else { original },
+        )
+        .unwrap()
+    };
+    let limits = Limits::default();
+    let warn = select(Level::Warn);
+    let saved = warn.check_file(&tree, limits).unwrap();
+    let deny = select(Level::Deny);
+    let updated = deny.recheck(&saved, limits).unwrap();
+    assert_eq!(updated.findings(), deny.check(&tree, limits).unwrap());
+    assert_eq!(updated.work(), Work::default());
+    assert_eq!(updated.findings()[0].level, Level::Deny);
+    let forbid = select(Level::Forbid);
+    assert_eq!(
+        forbid.recheck(&updated, limits).unwrap_err(),
+        forbid.check(&tree, limits).unwrap_err()
+    );
+    let changed = compile(b"v1 workspace::stop call std::process::abort => Stop.");
+    let fresh = changed.recheck(&updated, limits).unwrap();
+    assert_eq!(fresh.findings(), changed.check(&tree, limits).unwrap());
+    assert_eq!(fresh.findings()[0].rule, UNFULFILLED_EXPECTATION);
+}
+
 /// An expectation on `mod tests;` covers the child file. A recheck that keeps or drops syntax rules needs no tree.
 /// A module records only the uses of its own syntax rules, so a recheck with a new syntax rule needs a new preparation.
 #[test]
@@ -249,15 +291,164 @@ fn rules_follow_the_imports_of_their_module() {
 fn an_import_edit_gives_the_clean_findings() {
     let rules = compile(b"v1 workspace::no_exit call std::process::exit => E.\n");
     let before = parse(b"use std::process::exit;\nfn f() {\n    exit(1);\n}\n", Edition::E2024);
-    let saved = rules.check_file(&before, Limits::default()).unwrap();
+    let limits = Limits::default();
+    let saved = rules.check_file(&before, limits).unwrap();
+    let module = rules.module_revision(&before, limits.work).unwrap();
     assert_eq!(saved.findings().len(), 1);
     for (source, reused) in [
         (&b"use other::exit;\nfn f() {\n    exit(1);\n}\n"[..], false),
         (b"use std::process::exit;\nfn g() {}\nfn f() {\n    exit(1);\n}\n", true),
     ] {
         let tree = parse(source, Edition::E2024);
-        let updated = saved.update(&tree, Limits::default()).unwrap();
-        assert_eq!(updated.findings(), rules.check(&tree, Limits::default()).unwrap());
+        let updated = saved.update(&tree, limits).unwrap();
+        let prepared = module.update(&tree, limits.work).unwrap().into_prepared();
+        let linked = prepared.check(0, limits, |_, _| None).unwrap();
+        assert_eq!(updated.findings(), rules.check(&tree, limits).unwrap());
+        assert_eq!(updated.findings(), linked[&0]);
         assert_eq!(updated.work().reused_items > 0, reused);
     }
+}
+
+/// Moving a sibling aligned identical calls in different modules. One call lost its warning on edit.
+/// A parent import affects a child with `use super::*`. A child with its own import can keep its findings.
+#[test]
+fn moved_modules_use_their_own_imports() {
+    let rules = compile(b"v1 workspace::no_exit call std::process::exit => E.\n");
+    let limits = Limits::default();
+    let own = "mod own { use std::process::exit; fn f() { exit(1); } }";
+    let other = "mod other { use std::hint::black_box as exit; fn f() { exit(1); } }";
+    let child = "mod child { use super::*; fn f() { exit(2); } }";
+    let check = |left: &str, right: &str, expected| {
+        let [before, after] = [left, right].map(|source| parse(source.as_bytes(), Edition::E2024));
+        let saved = rules.check_file(&before, limits).unwrap();
+        let module = rules.module_revision(&before, limits.work).unwrap();
+        let updated = saved.update(&after, limits).unwrap();
+        let prepared = module.update(&after, limits.work).unwrap().into_prepared();
+        let clean = rules.check(&after, limits).unwrap();
+        assert_eq!(clean.len(), expected);
+        assert_eq!(updated.findings(), clean);
+        assert_eq!(prepared.check(0, limits, |_, _| None).unwrap()[&0], clean);
+        assert_eq!(updated.work().reused_items, prepared.work().reused_items);
+        updated.work().reused_items
+    };
+    let a = format!("{own}{other}fn g() {{}}");
+    let b = format!("fn g() {{}}{own}{other}");
+    check(&a, &b, 1);
+    check(&b, &a, 1);
+    let a = format!("use std::process::exit;{own}{child}");
+    let b = format!("use std::hint::black_box as exit;{own}{child}");
+    assert_eq!(check(&a, &b, 1), 1);
+    assert_eq!(check(&b, &a, 2), 1);
+}
+
+/// An item hides a value import throughout its block. A new alias changed an unchanged nested call.
+/// Reusing that function kept the old warning. The next function must still use the module import.
+#[test]
+fn block_items_hide_imports() {
+    let rules = compile(b"v1 workspace::no_exit call std::process::exit => Return an error.\n");
+    let source = "use std::process::exit;
+        mod m { use super::*; fn exit(_: i32) {} fn call() { exit(1); } }
+        mod t { use super::*; struct exit(i32); fn call() { exit(6); } }
+        fn run() {
+            { exit(2); fn exit(_: i32) {} }
+            { const exit: fn(i32) -> i32 = std::hint::black_box; exit(3); }
+            { struct exit(i32); exit(7); }
+            mod inner { fn exit(_: i32) {} fn call() { exit(8); } }
+            mod own { use std::process::exit; fn call() { exit(9); } }
+            fn nested() { exit(4); }
+            use std::hint::{black_box as quit};
+        }
+        fn outside() { exit(5); }";
+    let changed = source.replace("as quit", "as exit");
+    let before = parse(source.as_bytes(), Edition::E2024);
+    let after = parse(changed.as_bytes(), Edition::E2024);
+    let limits = Limits::default();
+    let saved = rules.check_file(&before, limits).unwrap();
+    let at = |call: &str| {
+        let start = source.find(call).unwrap();
+        start..start + 4
+    };
+    let name = "workspace::no_exit";
+    saved
+        .verify_example(name, &[at("exit(9)"), at("exit(4)"), at("exit(5)")])
+        .unwrap();
+    let updated = saved.update(&after, limits).unwrap();
+    updated.verify_example(name, &[at("exit(9)"), at("exit(5)")]).unwrap();
+    assert_eq!(updated.findings(), rules.check(&after, limits).unwrap());
+    assert_eq!(updated.update(&before, limits).unwrap().findings(), saved.findings());
+}
+
+/// A local module changes the target of an unchanged call. A value with the same name leaves it alone.
+/// Unit constructors, record literals and types used to match a hidden import.
+#[test]
+fn qualified_imports() {
+    let rules = compile(
+        b"v1 workspace::bag path left::Bag => Use another bag.\nv1 workspace::exit call std::process::exit => Return an error.\n",
+    );
+    let source = "mod left { pub struct Bag; } use left::Bag; use std::process;
+        fn host() {
+            mod another { pub fn exit(_: i32) {} }
+            fn child() { process::exit(1); }
+            { struct Bag; let _: Bag = Bag; }
+            { struct Bag { n: i32 } let _: Bag = Bag { n: 1 }; }
+        }
+        fn real() { fn Bag() {} let _: Option<Bag> = None; fn process() {} process::exit(2); }";
+    let changed = source.replace("mod another", "mod process");
+    let before = parse(source.as_bytes(), Edition::E2024);
+    let after = parse(changed.as_bytes(), Edition::E2024);
+    let limits = Limits::default();
+    let saved = rules.check_file(&before, limits).unwrap();
+    let updated = saved.update(&after, limits).unwrap();
+    let calls: Vec<_> = source
+        .match_indices("process::exit")
+        .map(|(i, s)| i..i + s.len())
+        .collect();
+    saved.verify_example("workspace::exit", &calls).unwrap();
+    updated.verify_example("workspace::exit", &calls[1..]).unwrap();
+    assert_eq!(
+        rows(updated.findings(), &changed),
+        [
+            ("workspace::bag", "left::Bag"),
+            ("workspace::bag", "Bag"),
+            ("workspace::exit", "process::exit")
+        ]
+    );
+    assert_eq!(updated.findings(), rules.check(&after, limits).unwrap());
+}
+
+/// A local hides a value import in its scope. Expanding the local as the import gave a false project warning.
+/// A nested function and the next call outside the block still use the import.
+#[test]
+fn locals_hide_imports_in_their_own_scope() {
+    let rules = compile(b"v1 workspace::no_exit call std::process::exit => Return an error.\n");
+    let source = "use std::process::exit;
+fn run(exit: fn(i32)) { exit(1); }
+fn test() {
+    {
+        let exit = |_: i32| {};
+        fn inner() { exit(2); }
+        exit(3);
+        dbg!(exit(4));
+    }
+    exit(5);
+}";
+    let tree = parse(source.as_bytes(), Edition::E2024);
+    let saved = rules.check_file(&tree, Limits::default()).unwrap();
+    let at = |call: &str| {
+        let start = source.find(call).unwrap();
+        start..start + 4
+    };
+    saved
+        .verify_example("workspace::no_exit", &[at("exit(2)"), at("exit(5)")])
+        .unwrap();
+    let edited = source.replace("let exit", "let quit");
+    let next = parse(edited.as_bytes(), Edition::E2024);
+    let updated = saved.update(&next, Limits::default()).unwrap();
+    updated
+        .verify_example(
+            "workspace::no_exit",
+            &[at("exit(2)"), at("exit(3)"), at("exit(4)"), at("exit(5)")],
+        )
+        .unwrap();
+    assert_eq!(updated.findings(), rules.check(&next, Limits::default()).unwrap());
 }

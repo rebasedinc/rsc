@@ -175,7 +175,7 @@ impl<'a> Body<'a> {
     /// The name in the declaration without `mut` of the local that a path or its fields name.
     pub(super) fn immutable(&self, n: Node<'a>) -> Option<Span> {
         self.declaration(n)
-            .filter(|name| !slice(n, 0..name.start).trim_end().ends_with("mut"))
+            .filter(|name| self.binding_mutable(name) == Some(false))
     }
 
     /// Whether the function can use the local of a path after it. Another place counts as used.

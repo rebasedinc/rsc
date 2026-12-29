@@ -164,17 +164,23 @@ fn implementation<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
         let Some(def) = def.map(|(_, def)| def) else { return };
         let whole = declared(i);
         let derive = || {
+            let attr = if word(i, "const") {
+                cx.krate.facts.feature("derive_const").then_some("derive_const")?
+            } else {
+                "derive"
+            };
             let at = declared(def).start;
-            (at..at, format!("#[derive(Default)]\n{}", indent(def)))
+            Some((at..at, format!("#[{attr}(Default)]\n{}", indent(def))))
         };
         // The pinned `check_enum` needs `#[default]` on a variant, stable since Rust 1.62.
         if cx.minor >= 62
             && let Some(v) = default_variant(def, i)
+            && let Some(derive) = derive()
         {
             let at = declared(v).start;
             let mark = (at..at, format!("#[default]\n{}", indent(v)));
             out.add("clippy::derivable_impls", "this `impl` can be derived", whole.clone())
-                .parts(MACHINE, vec![(whole, String::new()), derive(), mark]);
+                .parts(MACHINE, vec![(whole, String::new()), derive, mark]);
             return;
         }
         if !word(def, "struct") || name(def) != Some(t) {
@@ -198,8 +204,9 @@ fn implementation<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
                             && v.child_nodes().skip(1).all(|c| matches!(src(c), "false" | "0"))
                     }) =>
             {
+                let Some(derive) = derive() else { return };
                 out.add("clippy::derivable_impls", "this `impl` can be derived", whole.clone())
-                    .parts(MACHINE, vec![(whole, String::new()), derive()]);
+                    .parts(MACHINE, vec![(whole, String::new()), derive]);
             }
             _ => {}
         }
@@ -378,6 +385,7 @@ fn shorthand<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     }
     for part in parts(n).windows(3) {
         if let [(field, name), (":", _), (value, end)] = part
+            && !field.starts_with(|c: char| c.is_ascii_digit())
             && symbol(field) == symbol(value)
         {
             out.add(

@@ -1,22 +1,62 @@
 //! Read the `use` items of the modules of one file, so that a written path can name the item that it imports.
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
+use rsc_analysis::Locals;
 use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode};
 
-use crate::attribute::trivia;
+use crate::{Form, attribute::trivia};
+
+// Skip visibility, attributes and the body. All ranges belong to the original file.
+fn tokens(item: SyntaxNode<'_>) -> impl Iterator<Item = (Kind, Range<usize>)> {
+    item.children().filter_map(|element| match element {
+        Element::Token(kind, range) if !trivia(kind) => Some((kind, range)),
+        Element::Token(..) | Element::Node(_) => None,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Space {
+    Type,
+    Value,
+}
+
+// A tuple or unit struct binds its name in both namespaces. A record struct binds only a type.
+fn declared<'t>(item: SyntaxNode<'_>, source: &'t [u8], names: &mut BTreeSet<(Space, &'t [u8])>) {
+    let mut words = tokens(item).map(|(kind, range)| (kind, &source[range]));
+    let Some((_, kind)) = words.find(|(_, text)| {
+        matches!(
+            *text,
+            b"fn" | b"const" | b"static" | b"struct" | b"enum" | b"union" | b"type" | b"mod" | b"trait"
+        )
+    }) else {
+        return;
+    };
+    let Some((_, name)) = words.find(|(k, _)| matches!(k, Kind::Ident | Kind::RawIdent)) else {
+        return;
+    };
+    let name = name.strip_prefix(b"r#").unwrap_or(name);
+    if matches!(kind, b"fn" | b"const" | b"static") {
+        names.insert((Space::Value, name));
+    } else {
+        names.insert((Space::Type, name));
+        if kind == b"struct" && matches!(words.next(), Some((_, b"(" | b";"))) {
+            names.insert((Space::Value, name));
+        }
+    }
+}
 
 /// One leaf of a `use` tree: its whole path, the range of its written segments and the name that it binds.
 /// A glob binds `*`. A rename to `_` binds no name.
 pub(crate) type Leaf<'t> = (Vec<&'t [u8]>, Range<usize>, Option<&'t [u8]>);
 
 /// Each leaf of a `use` item. `self` in a group names the group's own path.
-pub(crate) fn leaves<'t>(item: SyntaxNode<'t>, source: &'t [u8]) -> Vec<Leaf<'t>> {
+pub(crate) fn leaves<'t>(item: SyntaxNode<'_>, source: &'t [u8]) -> Vec<Leaf<'t>> {
     let mut out = Vec::new();
-    let mut tokens = item.children().filter_map(|element| match element {
-        Element::Token(kind, range) if !trivia(kind) => Some((kind, range)),
-        Element::Token(..) | Element::Node(_) => None,
-    });
+    let mut tokens = tokens(item);
     if tokens.next().is_none_or(|(_, range)| &source[range] != b"use") {
         return out;
     }
@@ -61,78 +101,164 @@ pub(crate) fn leaves<'t>(item: SyntaxNode<'t>, source: &'t [u8]) -> Vec<Leaf<'t>
     out
 }
 
-/// The `use` bindings of the file and of its inline modules, in preorder. A `use` in a function body is not read.
-#[derive(Debug, Default)]
-pub(crate) struct Imports<'t> {
-    modules: Vec<Module<'t>>,
-    ranges: Vec<Range<usize>>,
+// A module starts a new scope, including a module declared inside a block.
+fn module(node: SyntaxNode<'_>) -> bool {
+    match node.kind() {
+        NodeKind::File => true,
+        NodeKind::Item => {
+            let mut words = tokens(node).map(|(_, r)| &node.source()[r]);
+            words.next() == Some(&b"mod"[..]) && words.nth(1) == Some(&b"{"[..])
+        }
+        _ => false,
+    }
 }
 
+/// Bindings are visible throughout their scope, even before the declaration.
 #[derive(Debug, PartialEq)]
-struct Module<'t> {
-    parent: Option<usize>,
-    name: &'t [u8],
-    /// `use super::*` makes the bindings of the parent visible.
+struct Scope<'t> {
+    block: bool,
     inherits: bool,
     names: BTreeMap<&'t [u8], Vec<&'t [u8]>>,
+    declared: BTreeSet<(Space, &'t [u8])>,
 }
 
-impl<'t> Imports<'t> {
-    pub(crate) fn read(root: SyntaxNode<'t>, source: &'t [u8]) -> Self {
-        let mut imports = Self::default();
-        imports.module(root, None, b"", source);
-        imports
-    }
-
-    // The parser bounds the depth of inline modules.
-    fn module(&mut self, body: SyntaxNode<'t>, parent: Option<usize>, name: &'t [u8], source: &'t [u8]) {
-        let index = self.modules.len();
-        self.modules.push(Module {
-            parent,
-            name,
-            inherits: false,
-            names: BTreeMap::new(),
-        });
-        self.ranges.push(body.range());
-        for item in body.child_nodes().filter(|n| n.kind() == NodeKind::Item) {
+impl<'t> Scope<'t> {
+    fn read(body: SyntaxNode<'_>, source: &'t [u8]) -> Self {
+        let block = body.kind() == NodeKind::Block;
+        let mut inherits = block;
+        let mut names = BTreeMap::new();
+        let items = || body.child_nodes().filter(|n| n.kind() == NodeKind::Item);
+        for item in items() {
             for (path, _, binding) in leaves(item, source) {
-                let module = &mut self.modules[index];
                 match binding {
-                    Some(b"*") => module.inherits |= path == [&b"super"[..]],
+                    Some(b"*") => inherits |= path == [&b"super"[..]],
                     Some(binding) => {
-                        module.names.insert(binding, path);
+                        names.insert(binding, path);
                     }
                     None => {}
                 }
             }
-            let mut words = item.children().filter_map(|element| match element {
-                Element::Token(kind, range) if !trivia(kind) => Some(&source[range]),
-                Element::Token(..) | Element::Node(_) => None,
-            });
-            if let (Some(b"mod"), Some(inner), Some(b"{")) = (words.next(), words.next(), words.next()) {
-                self.module(item, Some(index), inner, source);
+        }
+        let mut local = BTreeSet::new();
+        if inherits {
+            for item in items() {
+                declared(item, source, &mut local);
             }
+        }
+        Self {
+            block,
+            inherits,
+            names,
+            declared: local,
+        }
+    }
+}
+
+/// The walk visits nodes in source order. Retain only open scopes and the local facts they need.
+#[derive(Debug)]
+pub(crate) struct Imports<'t> {
+    pub(crate) enabled: bool,
+    type_at: Option<usize>,
+    scopes: Vec<(usize, Scope<'t>)>,
+    items: Vec<(SyntaxNode<'t>, Option<Locals>)>,
+}
+
+impl<'t> Imports<'t> {
+    pub(super) fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            type_at: None,
+            scopes: Vec::new(),
+            items: Vec::new(),
         }
     }
 
-    /// Replace the first segment of a written path at `at` with the path of the `use` that binds it.
-    pub(crate) fn expand(&self, at: usize, words: &mut Vec<&'t [u8]>) {
+    pub(super) fn enter(&mut self, owner: SyntaxNode<'_>, source: &'t [u8]) {
+        if !self.enabled {
+            return;
+        }
+        // A record literal or type starts at its path. The walk visits the enclosing node first.
+        if matches!(owner.kind(), NodeKind::Type | NodeKind::Aggregate)
+            || owner.kind() == NodeKind::Pattern && tokens(owner).any(|(_, r)| &source[r] == b"{")
+        {
+            self.type_at = Some(owner.range().start);
+            return;
+        }
+        if owner.kind() != NodeKind::Block && !module(owner) {
+            return;
+        }
+        let scope = Scope::read(owner, source);
+        if !scope.block || !scope.names.is_empty() || !scope.declared.is_empty() {
+            let range = owner.range();
+            self.scopes
+                .truncate(self.scopes.partition_point(|(end, _)| *end > range.start));
+            self.scopes.push((range.end, scope));
+        }
+    }
+
+    /// An item cannot capture the local bindings of an enclosing function.
+    pub(super) fn item(&mut self, item: SyntaxNode<'t>) {
+        if self.enabled {
+            let at = item.range().start;
+            self.items
+                .truncate(self.items.partition_point(|(n, _)| n.range().end > at));
+            self.items.push((item, None));
+        }
+    }
+
+    /// Replace the first segment with the path bound by its module. Block imports can only hide it.
+    pub(super) fn expand(&mut self, form: Form, at: usize, words: &mut Vec<&'t [u8]>) {
         let Some(&first) = words.first() else {
             return;
         };
-        let mut module = self.ranges.iter().rposition(|range| range.contains(&at));
-        while let Some(index) = module {
-            let current = &self.modules[index];
-            if let Some(path) = current.names.get(first) {
+        let space = if words.len() > 1 || form == Form::Path && self.type_at == Some(at) {
+            Some(Space::Type)
+        } else {
+            (form != Form::Macro).then_some(Space::Value)
+        };
+        let mut parent = false;
+        for (end, scope) in self.scopes.iter().rev() {
+            // `use super::*` reads the parent module, skipping any intervening block.
+            if at >= *end || parent && scope.block {
+                continue;
+            }
+            if let Some(path) = scope.names.get(first) {
+                if scope.block {
+                    return;
+                }
+                if form != Form::Macro
+                    && words.len() == 1
+                    && let Some((item, locals)) = self.items.iter_mut().rev().find(|(n, _)| n.range().contains(&at))
+                    && locals.get_or_insert_with(|| Locals::of(*item)).at(at).is_some()
+                {
+                    return;
+                }
                 words.splice(..1, path.iter().copied());
                 return;
             }
-            module = current.parent.filter(|_| current.inherits);
+            if !scope.inherits || space.is_some_and(|s| scope.declared.contains(&(s, first))) {
+                return;
+            }
+            parent |= !scope.block;
         }
     }
 
-    /// Whether two revisions bind the same names in the same modules. Offsets do not count.
-    pub(super) fn same(&self, other: &Imports<'_>) -> bool {
-        self.modules == other.modules
+    /// Compare only aligned modules on the path of an edit. The walk just entered `owner`.
+    pub(crate) fn changed(&self, owner: SyntaxNode<'_>, prior: SyntaxNode<'_>) -> bool {
+        if !self.enabled || !matches!(owner.kind(), NodeKind::File | NodeKind::Item) {
+            return false;
+        }
+        match (module(owner), module(prior)) {
+            (true, true) => self
+                .scopes
+                .last()
+                .is_none_or(|(_, current)| *current != Scope::read(prior, prior.source())),
+            (false, false) => false,
+            _ => true,
+        }
+    }
+
+    pub(crate) fn independent(child: SyntaxNode<'_>) -> bool {
+        module(child) && !Scope::read(child, child.source()).inherits
     }
 }

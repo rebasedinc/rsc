@@ -264,7 +264,7 @@ pub(super) fn nonzero<'a>(body: &Body<'a>, n: Node<'a>, path: Node<'a>, value: N
     let Some((owner, _)) = src(path).rsplit_once("::") else {
         return;
     };
-    if body.minor < 83 || !body.compiled(n) {
+    if body.minor < 83 || !body.compiled(n) || !body.authored(n, |p| word(p, "unsafe")) {
         return;
     }
     // An `unsafe` block with only this call goes too.

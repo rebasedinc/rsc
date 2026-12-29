@@ -101,7 +101,7 @@ impl Predicate {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Pattern {
     rule: usize,
     predicate: Predicate,
@@ -109,7 +109,7 @@ struct Pattern {
 }
 
 // Skip all missing-reason rules together. Only the placement rule also needs a native target.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Eq, PartialEq)]
 struct Patterns {
     workspace: usize,
     all: Vec<Pattern>,

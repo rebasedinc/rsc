@@ -127,6 +127,13 @@ fn unit(n: Node<'_>) -> bool {
 
 /// The type of the struct of the crate that a path names.
 fn structure<'a>(body: &Body<'a>, path: Node<'a>) -> Option<Ty> {
+    // The pattern can name a type alias even when the type resolves to a struct.
+    if let Some(rsc_resolve::Named::Local(file, at)) =
+        body.typed.named(path.range().start, &defaults::words(path), false)
+        && body.definition(file, at).is_some_and(|d| form(d) == Form::Alias)
+    {
+        return None;
+    }
     let (own, variant) = body.typed.constructor(path)?;
     let (_, item) = body.typed.types().declaration(&own)?;
     (variant.is_none() && word(item, "struct")).then_some(own)

@@ -88,7 +88,8 @@ fn operated<'a>(body: &Body<'a>, o: &Operation<'a>) -> Option<(&'a str, Node<'a>
     // An index of a type of the library borrows the target, and the other operand can borrow it as well.
     let borrows = !(plain(&own) && plain(&to)) && src(o.left).contains(['[', '*']) && token(other, base).is_some();
     // Only an unstable feature lets an operator of the crate run in a constant.
-    let allowed = body.constant(o.node).is_none()
+    let in_impl = around.is_some_and(|i| form(i) == Form::Impl && word(i, "const"));
+    let allowed = body.constant(o.node).is_none() && (!in_impl || primitive())
         || facts.feature("const_ops") && {
             let all = types.implementations(&to, &path);
             !all.is_empty() && all.iter().all(|(_, i)| word(*i, "const"))

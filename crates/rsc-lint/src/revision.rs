@@ -6,7 +6,7 @@ use rsc_syntax::{NodeKind, SyntaxNode, SyntaxTree};
 
 use crate::{
     CheckError, Finding, Level, Limits, Rule, Rules,
-    check::{Capture, Evaluation, Event, opaque},
+    check::{Capture, Evaluation, Event, imports::Imports, opaque},
 };
 
 /// Work performed by this request. Reading an existing result performs no lint work.
@@ -68,9 +68,8 @@ impl<'rules> Rules<'rules> {
 
     /// Apply this policy to the original tree of a completed check.
     ///
-    /// Reuse matches by qualified name, attribute, and predicate. Only changed or newly enabled
-    /// predicates run. A policy with syntax rules checks the tree again. The result borrows the new definitions
-    /// and the original tree.
+    /// Reuse the recorded events when only levels or messages change and the enabled patterns stay the same.
+    /// A changed selection with syntax rules checks the tree again. Attribute rules alone can reuse individual matches.
     ///
     /// # Errors
     /// Returns the same errors as [`Rules::check_file`]. The earlier result stays valid.
@@ -79,7 +78,7 @@ impl<'rules> Rules<'rules> {
         previous: &CheckedFile<'_, '_, 't>,
         limits: Limits,
     ) -> Result<CheckedFile<'p, 'rules, 't>, CheckError<'rules>> {
-        if !previous.rules.needs_syntax() || !self.needs_syntax() || !self.by_syntax.is_empty() {
+        if !previous.rules.needs_syntax() || !self.needs_syntax() {
             return self.check_file(previous.tree, limits);
         }
         self.revise(previous.tree, limits, |evaluation| {
@@ -182,10 +181,6 @@ impl<'p, 'rules> CheckedFile<'p, 'rules, '_> {
                 work: Work::default(),
             });
         }
-        // A match can follow a `use` outside its item. Changed imports need a clean evaluation.
-        if self.rules.changed_imports(self.tree, tree) {
-            return self.rules.check_file(tree, limits);
-        }
         self.rules.revise(tree, limits, |evaluation| {
             evaluation.walk_edit(root, self.tree.root(), |eval, item, prior| {
                 eval.reuse_events(item, prior, &self.completed.events)
@@ -218,6 +213,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
         previous: SyntaxNode<'_>,
         reuse: impl Fn(&mut Self, Range<usize>, Range<usize>) -> Result<(), CheckError<'a>>,
     ) -> Result<(), CheckError<'a>> {
+        let follows = self.imports.enabled;
         let mut pending = vec![(root, Step::Check(Some(previous)))];
         let mut old = Vec::new();
         while let Some((owner, step)) = pending.pop() {
@@ -231,14 +227,16 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                     self.walk(owner)?;
                     continue;
                 }
-                // A macro call walks its group after its path, so it is checked whole.
-                Step::Check(Some(_)) if self.reads_groups(owner) => {
+                // A block item can change a binding inside an unchanged nested function.
+                // A macro call walks its group after its path.
+                Step::Check(Some(_)) if follows && owner.kind() == NodeKind::Block || self.reads_groups(owner) => {
                     self.walk(owner)?;
                     continue;
                 }
                 Step::Check(Some(parent)) => parent,
             };
             self.visit(owner)?;
+            let changed = self.imports.changed(owner, parent);
             let base = pending.len();
             for child in owner.child_nodes().filter(|node| !opaque(node.kind())) {
                 pending.push((child, Step::Check(None)));
@@ -256,7 +254,9 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             }
             let total = children.len();
             for (i, (child, step)) in children.iter_mut().enumerate() {
-                *step = align(*child, &old, i, total, &mut self.remaining)?;
+                if !changed || Imports::independent(*child) {
+                    *step = align(*child, &old, i, total, &mut self.remaining)?;
+                }
             }
             children.reverse();
         }

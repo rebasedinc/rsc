@@ -185,7 +185,7 @@ pub(super) fn unbuffered<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output)
     let typed = body.typed;
     let buffered = |ty: Ty| typed.holds(&ty, "io::BufRead");
     let direct =
-        typed.selects(call.node, "io::Read::bytes") && typed.ty(call.receiver).and_then(buffered) == Some(false);
+        typed.selects(call.node, "io::Read::bytes") && typed.placed(call.receiver).and_then(buffered) == Some(false);
     if direct {
         out.add(
             "clippy::unbuffered_bytes",

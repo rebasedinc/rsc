@@ -343,6 +343,21 @@ impl<'a> Cx<'a> {
         std::iter::successors(own.then(|| n.parent(parents)).flatten(), |p| p.parent(parents))
     }
 
+    // The smallest node that contains the name in this file.
+    fn holding(&self, name: &Span) -> Option<Node<'a>> {
+        let (_, tree) = self.krate.facts.files().nth(self.file)?;
+        tree.holding(name, &self.krate.files[self.file].parents)
+    }
+
+    // A comment can separate `mut` from its binding. An unknown binding proves neither case.
+    fn binding_mutable(&self, name: &Span) -> Option<bool> {
+        let node = self.holding(name)?;
+        let pattern = std::iter::once(node)
+            .chain(self.parents(node))
+            .find(|p| matches!(p.kind(), N::Pattern | N::Parameter))?;
+        Some(word(pattern, "mut"))
+    }
+
     // The nodes around a node up to and with `end`, the innermost first.
     fn between<'n>(&self, end: Node<'_>, n: Node<'n>) -> impl Iterator<Item = Node<'n>> + use<'n, 'a> {
         let from = end.positions().start;
@@ -795,9 +810,9 @@ fn identifier(n: Node<'_>) -> bool {
 }
 // A local, a field chain of one or an integer literal. It has no call, no index and no side effect.
 fn place(n: Node<'_>) -> bool {
-    n.text()
-        .iter()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+    src(n)
+        .split('.')
+        .all(|field| field != "await" && field.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
 
 // Only two unguarded arms can become a binding with an early exit.

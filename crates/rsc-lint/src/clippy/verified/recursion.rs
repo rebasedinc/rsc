@@ -45,12 +45,14 @@ pub(super) const ROWS: &[Row] = &[
 // A call of the `main` function of a program. A crate without the standard library can call it again.
 fn entered<'a>(body: &Body<'a>, call: Node<'a>, out: &mut Output) {
     let path = first(call).filter(|p| p.kind() == N::Path && src(*p).ends_with("main"));
-    let root = body.other(0).filter(|_| body.krate.no_std == Some(false));
+    let root = body
+        .other(0)
+        .filter(|_| body.krate.no_std == Some(false) && body.krate.package.library.is_none());
     let (Some(path), Some(root), None) = (path, root, arg(call)) else {
         return;
     };
     let main = items(root.root).find(|i| form(*i) == Form::Fn && name(*i) == Some("main") && root.active(*i));
-    if main.is_some_and(|m| body.typed.function(path) == Some((0, m.range().start))) {
+    if main.is_some_and(|m| body.typed.function(path) == Some((0, m.range().start))) && !body.in_test_function(call) {
         let message = format!("recursing into entrypoint `{}`", src(path));
         out.add("clippy::main_recursion", message, path.range());
     }

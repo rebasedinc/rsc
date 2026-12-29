@@ -30,12 +30,11 @@ pub(super) const ROWS: &[Row] = &[
     ),
     Row("blocks_in_conditions", Check::Body(&[Form::If, Form::Match], braces)),
     Row(
-        "manual_range_patterns needless_borrowed_reference ref_patterns rest_pattern_accessible_field \
-         unnecessary_rest_pattern",
+        "manual_range_patterns needless_borrow needless_borrowed_reference ref_binding_to_reference ref_patterns \
+         rest_pattern_accessible_field unnecessary_rest_pattern",
         Check::Node(&[Form::Pattern, Form::PatternField], pattern),
     ),
     Row("useless_let_if_seq", Check::Node(&[Form::Block], initialized)),
-    Row("ref_binding_to_reference", Check::Node(&[Form::Fn], referenced)),
 ];
 
 fn statement<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
@@ -122,33 +121,6 @@ fn alternative<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
             end - text.trim_start().len()..end,
         )
         .replace(MACHINE, "");
-    }
-}
-
-fn referenced<'a>(_: &Cx<'a>, f: Node<'a>, out: &mut Output) {
-    for p in params(f) {
-        if let Some(pat) = child(p, N::Pattern)
-            && let Some(key) = src(pat).strip_prefix("&ref ")
-            && child(p, N::Type).is_some_and(|t| src(t).starts_with("&&"))
-            && let Some(b) = child(f, N::Block)
-            && let Some((a, z)) = two_uses(b, key)
-            && b.source()[z.start - 1] == b'*'
-        {
-            let r = pat.range().start + 1..pat.range().end;
-            out.add(
-                "clippy::ref_binding_to_reference",
-                "this pattern creates a reference to a reference",
-                r.clone(),
-            )
-            .parts(
-                MACHINE,
-                vec![
-                    (r, key.into()),
-                    (a, format!("&{key}")),
-                    (z.start - 1..z.end, key.into()),
-                ],
-            );
-        }
     }
 }
 
@@ -313,13 +285,6 @@ fn condition<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
 }
 fn pattern<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let s = src(n);
-    // Clippy reports a shared `ref` binding only. A field pattern such as `S { ref a, .. }` binds by reference too.
-    if s.starts_with("ref ") && !s.starts_with("ref mut ") {
-        out.add("clippy::ref_patterns", "usage of ref pattern", n.range());
-    }
-    if n.kind() == N::PatternField {
-        return;
-    }
     // An or-pattern needs one binding mode in each alternative.
     let alternative = || {
         let around = cx
@@ -327,6 +292,19 @@ fn pattern<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
             .take_while(|p| matches!(p.kind(), N::Pattern | N::PatternField));
         std::iter::once(n).chain(around).any(|p| word(p, "|"))
     };
+    if s.starts_with("ref") && word(n, "ref") && !word(n, "mut") {
+        out.add("clippy::ref_patterns", "usage of ref pattern", n.range());
+        if !word(n, "@")
+            && !alternative()
+            && let Some((rule, parts)) = referenced(cx, n)
+        {
+            out.add(rule, "this pattern creates a reference to a reference", n.range())
+                .parts(MACHINE, parts);
+        }
+    }
+    if n.kind() == N::PatternField {
+        return;
+    }
     if s.starts_with('&')
         && !s.starts_with("&mut")
         && let Some(inner) = one(n)
@@ -380,13 +358,58 @@ fn pattern<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     }
 }
 
+// Removing `ref` changes only the uses of this binding. The type of a use includes both shared references.
+fn referenced(cx: &Cx<'_>, pat: Node<'_>) -> Option<(&'static str, Vec<(Span, String)>)> {
+    use rsc_analysis::Ty;
+
+    let typed = cx.typed(cx.inner?)?;
+    let locals = typed.locals();
+    let (name, index) = locals.within(pat.range()).next()?;
+    let mut uses = locals.names(index).peekable();
+    if locals.partial() || uses.next()? != name || name.end != pat.range().end {
+        return None;
+    }
+    let Ty::Ref(false, inner) = typed.ty(cx.holding(uses.peek()?)?)? else {
+        return None;
+    };
+    if !matches!(*inner, Ty::Ref(false, _)) {
+        return None;
+    }
+    let mut rule = "clippy::needless_borrow";
+    let mut parts = vec![(pat.range(), slice(pat, name).into())];
+    for at in uses {
+        let path = cx.holding(&at)?;
+        if path.kind() != N::Path
+            || path.range() != at
+            || cx.parents(path).any(|p| matches!(p.kind(), N::TokenTree | N::Argument))
+        {
+            return None;
+        }
+        if typed.dereferences(path).is_some_and(|(count, _)| count >= 2) {
+            continue;
+        }
+        let value = cx.enclosed(path);
+        let parent = cx.parents(value).next()?;
+        if parent.kind() == N::Prefix && child(parent, N::Operator).is_some_and(|op| src(op) == "*") {
+            parts.push((cx.span(parent), src(value).into()));
+        } else if binding(parent).is_some_and(|(p, v)| src(p) == "_" && v.range() == value.range()) {
+            // The borrow of the new local cannot escape a discarded value.
+            rule = "clippy::ref_binding_to_reference";
+            parts.push((value.range(), format!("&{}", src(value))));
+        } else {
+            return None;
+        }
+    }
+    Some((rule, parts))
+}
+
 // The pinned `needless_borrowed_reference` for `&`: a `ref` binding, or a tuple, struct or slice pattern whose
 // elements are `ref` bindings or `_`. The edit removes the `&` and each `ref`. `&mut ref mut` needs later uses.
 fn borrowed(n: Node<'_>, inner: Node<'_>, out: &mut Output) {
     const RULE: &str = "clippy::needless_borrowed_reference";
     // The start of the name of a `ref` binding without a subpattern.
     let name = |p: Node<'_>| {
-        let binding = src(p).starts_with("ref ") && !src(p).starts_with("ref mut ") && token(p, "@").is_none();
+        let binding = word(p, "ref") && !word(p, "mut") && !word(p, "@");
         p.tokens().last().map(|(_, r)| r.start).filter(|_| binding)
     };
     if let Some(at) = name(inner) {

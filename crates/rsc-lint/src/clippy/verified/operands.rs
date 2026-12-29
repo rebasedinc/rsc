@@ -84,7 +84,9 @@ fn nonzero<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let typed = body.typed;
     let Some(ty) = typed.ty(x) else { return };
     let Some(integer) = nonzero_integer(&ty) else { return };
-    if only.is_some_and(|unsigned| UNSIGNED.contains(&integer) != unsigned)
+    // The receiver and the call must have the same expansion context.
+    if called(x).is_some()
+        || only.is_some_and(|unsigned| UNSIGNED.contains(&integer) != unsigned)
         || left.is_some_and(|a| {
             // The operators of `NonZero` take no reference.
             !matches!(ty, Ty::Std("NonZero", _))

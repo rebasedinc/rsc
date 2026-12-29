@@ -1,5 +1,6 @@
 use super::*;
 use eager::eager;
+use rsc_analysis::Ty;
 
 pub(super) const ROWS: &[Row] = &[
     Row(
@@ -120,33 +121,43 @@ fn matched<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
 // Whether the pinned `question_mark` reads a place. It skips a const context, and an async function, whose body is a
 // closure without a stated result type. It is off where `question_mark_used` is on.
 fn tried(cx: &Cx<'_>, n: Node<'_>) -> bool {
-    cx.inner.is_some_and(|f| !word(f, "async") && !word(f, "const"))
+    let Some(f) = cx.inner else { return false };
+    // A return leaves the function. A question mark in a try block only leaves the block.
+    !word(f, "async")
+        && !word(f, "const")
         && !cx.on("clippy::question_mark_used", n.range().start)
+        && !cx
+            .between(f, n)
+            .take_while(|p| !closure(*p))
+            .any(|p| p.kind() == N::Expression && (word(p, "try") || word(p, "const")))
 }
 
 // The pinned `check_is_none_or_err_and_early_return`: `if x.is_none() { return None; }` without `else` and outside an
-// `else if`, on a stated `Option`. The edit borrows a value that is not `Copy`, and an unknown type gets no edit.
+// `else if`. The edit borrows a place that is not `Copy`, and an unknown type gets no edit.
 fn early_return<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     if let Some((c, body, None)) = branches(n)
         && let Some(v) = method(c, "is_none")
         && one(body)
             .and_then(one)
             .is_some_and(|r| word(r, "return") && first(r).and_then(|v| variant(src(v))) == Some(("None", None)))
-        && let Some(t) = cx.inner.and_then(|f| ty(f, src(v)))
-        && let Some(t) = t.strip_prefix("Option<").and_then(|t| t.strip_suffix('>'))
         && cx.chained(n).is_none()
         && tried(cx, n)
+        && let Some(typed) = cx.inner.and_then(|f| cx.typed(f))
+        && let Some(t @ Ty::Std("Option", _)) = typed.ty(v)
+        && typed.method(&t, "is_none").is_some_and(|m| m.library)
     {
         let hit = out.add(
             "clippy::question_mark",
             "this block may be rewritten with the `?` operator",
             n.range(),
         );
-        let copy = integer_type(t) || matches!(t, "bool" | "char" | "f32" | "f64") || t.starts_with('&');
-        if copy {
-            hit.replace(MACHINE, format!("{}?;", src(v)));
-        } else if matches!(t.split('<').next(), Some("String" | "Vec" | "Box")) {
-            hit.replace(MACHINE, format!("{}.as_ref()?;", src(v)));
+        if let Some(copy) = typed.holds(&t, "marker::Copy") {
+            let borrow = if copy || matches!(form(v), Form::Call | Form::Method) {
+                ""
+            } else {
+                ".as_ref()"
+            };
+            hit.replace(MACHINE, format!("{}{borrow}?;", src(v)));
         }
     }
 }
@@ -378,11 +389,33 @@ fn try_match<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let Some(pattern) = variant(src(keep)).and_then(|(_, inner)| inner) else {
         return;
     };
-    let open = |c: Node<'_>| closure(c) && (form(c) == Form::Async || !word(c, "-"));
-    if !tried(cx, n) || cx.inner.is_some_and(|f| cx.between(f, n).any(open)) {
+    let open = |c| closure(c) && child(c, N::Type).is_none_or(|t| token(t, "_").is_some());
+    let Some(f) = cx.inner.filter(|f| tried(cx, n) && !cx.between(*f, n).any(open)) else {
+        return;
+    };
+    let Some(ty) = cx.typed(f).and_then(|typed| typed.placed(v)) else {
+        return;
+    };
+    if !matches!(ty.peeled(), Ty::Std("Option" | "Result", _)) {
         return;
     }
-    let scrutinee = src(v);
+    let hit = out.add(
+        "clippy::question_mark",
+        "this `match` expression can be replaced with `?`",
+        n.range(),
+    );
+    let mut scrutinee = Cow::Borrowed(src(v));
+    if let Ty::Ref(mutable, inner) = &ty {
+        // `&mut place?` borrows a temporary. Even `&place?` can move the value or change its address.
+        if !matches!(inner.as_ref(), Ty::Std("Option" | "Result", _)) || plain_binding(pattern) != Some(pattern) {
+            return;
+        }
+        let place = references::prefix(v).and_then(|(op, p)| matches!(op, "&" | "&mut").then_some(p));
+        if !place.is_some_and(|p| matches!(form(p), Form::Call | Form::Method)) {
+            let method = if *mutable { "as_mut" } else { "as_ref" };
+            scrutinee = format!("{}.{method}()", text::receiver(place.unwrap_or(v))).into();
+        }
+    }
     let edit = if plain_binding(pattern).is_some_and(|name| src(peeled(value)) == name) {
         format!("{scrutinee}?")
     } else {
@@ -401,12 +434,7 @@ fn try_match<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
             format!("{{\n{inner}let {pattern} = {scrutinee}?;\n{inner}{body}\n{outer}}}")
         }
     };
-    out.add(
-        "clippy::question_mark",
-        "this `match` expression can be replaced with `?`",
-        n.range(),
-    )
-    .replace(MACHINE, edit);
+    hit.replace(MACHINE, edit);
 }
 
 // The macros of the standard library whose expansion holds no `return` and no `?`.

@@ -7,7 +7,10 @@ const ASSERTIONS: [&str; 4] = ["assert_eq", "assert_ne", "debug_assert_eq", "deb
 
 /// The pinned `eq_op`: `a == a`.
 pub(super) fn same(body: &Body<'_>, o: &Operation<'_>, out: &mut Output) {
-    if !matches!(o.sign, "+" | "*" | "%" | "<<" | ">>") && equal::typed(body, o.left, o.right) {
+    if !matches!(o.sign, "+" | "*" | "%" | "<<" | ">>")
+        && equal::typed(body, o.left, o.right)
+        && !body.in_test_function(o.node)
+    {
         let message = format!("equal expressions as operands to `{}`", o.sign);
         out.add("clippy::eq_op", message, body.span(o.node));
     }
@@ -25,7 +28,7 @@ pub(super) fn asserted(body: &Body<'_>, n: Node<'_>, out: &mut Output) {
     if body.krate.types.defines_macro(name) {
         return;
     }
-    if equal::typed(body, a, b) {
+    if equal::typed(body, a, b) && !body.in_test_function(n) {
         let message = format!("identical args used in this `{name}!` macro call");
         out.add("clippy::eq_op", message, a.range().start..b.range().end);
     }

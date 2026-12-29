@@ -76,7 +76,12 @@ fn check<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
         };
         (None, value)
     };
-    if src(bare(value)) == "()" || body.typed.ty(value) != Some(Ty::Tuple(Vec::new())) || conditional(n) {
+    let plain = bare(value);
+    if src(plain) == "()"
+        || plain.kind() == N::Postfix && word(plain, "await")
+        || body.typed.ty(value) != Some(Ty::Tuple(Vec::new()))
+        || conditional(n)
+    {
         return;
     }
     let whole = declared(n);

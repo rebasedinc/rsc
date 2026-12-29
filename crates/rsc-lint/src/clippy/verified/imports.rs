@@ -36,9 +36,9 @@ fn import<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
     };
     let (original, alias) = path
         .split_once(" as ")
-        .map_or((path, None), |(item, name)| (item, Some(name)));
+        .map_or((path, None), |(item, name)| (item.trim(), Some(name.trim())));
     for [path, rename] in cx.config.pairs("enforced-import-renames") {
-        if original == path && alias != Some(rename) {
+        if original == path && alias != Some("_") && alias != Some(rename) {
             out.add(
                 "clippy::missing_enforced_import_renames",
                 "this import should be renamed",

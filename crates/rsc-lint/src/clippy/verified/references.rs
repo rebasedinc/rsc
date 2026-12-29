@@ -125,11 +125,17 @@ fn check<'a>(body: &Body<'a>, n: Node<'a>, auto: bool, out: &mut Output) {
     let receiver = call.filter(|c| c.method_receiver().is_some_and(|r| r.range() == outer.range()));
     // The compiler borrows a receiver by itself. Another place needs one reference, or two where a new `&mut` of the
     // same value can move it.
-    let needed = match receiver {
-        Some(call) if typed.borrows_receiver(call) != Some(true) => return,
-        Some(_) => 1,
-        None if mutable && !stated.is_some_and(|e| e.ty.is_ref()) => 3,
-        None => 2,
+    // Removing the last reference can select a different method that takes `self`.
+    let auto_borrow = receiver.and_then(|call| {
+        let ty = typed.ty(outer)?;
+        let name = method_name(call)?;
+        let selected = typed.method(&ty, name)?;
+        Some(typed.borrows_receiver(call)? && (selected.inherent || typed.method(ty.peeled(), name)? == selected))
+    });
+    let needed = match auto_borrow {
+        Some(true) => 1,
+        _ if mutable && !stated.is_some_and(|e| e.ty.is_ref()) => 3,
+        _ => 2,
     };
     let Some(mut removable) = count.checked_sub(needed) else {
         return;

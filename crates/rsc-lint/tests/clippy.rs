@@ -457,6 +457,26 @@ fn with_checked(
     hits.into_iter().for_each(visit);
 }
 
+/// The early pass reads each file with the attributes of its mod item.
+/// A crate allowance hid a child warning. The later pass still needs that allowance.
+#[test]
+fn early_file_levels() {
+    let root = "#![allow(warnings)] mod visible; #[allow(warnings)] mod hidden;
+        #[cfg(all(unix))] fn local() {}";
+    let child = "#[cfg(all(windows))] fn f() {} fn g(n: u32) -> u32 { n + 0 }";
+    let case = Case {
+        files: &[("visible.rs", child), ("hidden.rs", child)],
+        ..Case::new(root, rsc_syntax::Edition::E2024)
+    };
+    let mut hits = Vec::new();
+    with_checked(
+        &case,
+        |r| matches!(r, "clippy::non_minimal_cfg" | "clippy::identity_op"),
+        |hit| hits.push((hit.rule, hit.range)),
+    );
+    assert_eq!(hits, [("clippy::non_minimal_cfg", 6..18)]);
+}
+
 /// A child can override a rule without resetting the parent's warnings group.
 /// Applying the group at the declaration loses the original rule and can assign an expectation to the wrong file.
 #[test]
@@ -923,9 +943,142 @@ fn package_directives_per_target() {
     }
 }
 
+/// A trait owns the warning for its cell. A name check missed a rename, flagged a local type and repeated the warning.
+#[test]
+fn cell_declarations() {
+    let source = b"use std::cell::Cell as Slot;
+        trait T { type Data; const FLAG: Slot<Self::Data>; }
+        impl T for () { type Data = u8; const FLAG: Slot<u8> = Slot::new(0); }
+        struct Cell<T>(T);
+        const LOCAL: Cell<i32> = Cell(1);
+        const COUNT: Slot<u32> = Slot::new(2);
+        fn count() -> u32 { COUNT.get() }";
+    let tree = parse(source, rsc_syntax::Edition::E2024);
+    let hits = check(tree.root(), |rule| rule.ends_with("_interior_mutable_const"));
+    let names: Vec<_> = hits.iter().map(|h| &source[h.range.clone()]).collect();
+    assert_eq!(names, [b"FLAG".as_slice(), b"COUNT", b"COUNT"]);
+}
+
+/// A question mark in a try block exits only that block. Moving a mutable reference prevented its next use.
+/// An inferred error type could no longer be inferred after the edit.
+#[test]
+fn question_mark_targets() {
+    let source = b"#![feature(try_blocks)]
+        fn check(a: Option<&mut i32>, b: Option<i32>) -> Option<i32> {
+            let x: Option<i32> = try { if b.is_none() { return None; } 0 };
+            if a.is_none() { return None; }
+            a.copied().or(x)
+        }
+        fn errors() {
+            let f = |a: Result<u8, ()>| -> Result<(), _> {
+                let _x = match a { Ok(x) => x, Err(e) => return Err(e) };
+                Ok(())
+            };
+        }";
+    let tree = parse(source, rsc_syntax::Edition::E2024);
+    let hits = check(tree.root(), |r| r == "clippy::question_mark");
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
+    assert_eq!(&source[hit.range.clone()], b"if a.is_none() { return None; }");
+    assert_eq!(
+        hit.edits,
+        [(hit.range.clone(), finding::MACHINE, "a.as_ref()?;".into())]
+    );
+}
+
+/// A borrowed match must keep the address of its payload. `&mut x?` changed only a copy of the integer.
+#[test]
+fn borrowed_match_keeps_the_place() {
+    let source = b"fn update(mut x: Option<i32>, y: &Option<String>) -> Option<i32> {
+        let n = match &mut x { Some(a) => a, None => return None };
+        let text = match y { Some(a) => a, None => return None };
+        *n += text.len() as i32;
+        x
+    }";
+    let tree = parse(source, rsc_syntax::Edition::E2024);
+    let hits = check(tree.root(), |r| r == "clippy::question_mark");
+    assert_eq!(hits.len(), 2);
+    for (hit, text) in hits.iter().zip(["x.as_mut()?", "y.as_ref()?"]) {
+        assert_eq!(hit.edits, [(hit.range.clone(), finding::MACHINE, text.into())]);
+    }
+}
+
+/// The last borrow selects the trait method. Removing it selected a method that requires an argument.
+#[test]
+fn receiver_overloads() {
+    let source = b"trait Shared { fn run(&self); }
+        struct A;
+        impl A { fn run(self, n: u8) {} }
+        impl Shared for A { fn run(&self) {} }
+        fn call() { (&A).run(); (&&A).run(); }";
+    let tree = parse(source, rsc_syntax::Edition::E2024);
+    let hits = check(tree.root(), |r| r == "clippy::needless_borrow");
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
+    assert_eq!(&source[hit.range.clone()], b"(&&A)");
+    assert_eq!(hit.edits, [(hit.range.clone(), finding::MACHINE, "(&A)".into())]);
+}
+
+/// A tuple field has no shorthand. Removing a second await or a const impl made callers fail to compile.
+#[test]
+fn shorthand_edits() {
+    let source = b"#![feature(const_trait_impl, const_default)]
+        use std::future::Future;
+        struct Pair(u32);
+        struct Count { n: u32 }
+        fn pair(n: u32) { let _ = Pair { 0: 0 }; let _ = Count { n: n }; }
+        fn both(f: impl Future<Output=impl Future<Output=u32>>) -> impl Future<Output=u32> {
+            async { f.await.await }
+        }
+        fn once(f: impl Future<Output=u32>) -> impl Future<Output=u32> { async { f.await } }
+        const impl Default for Count { fn default() -> Self { Count { n: 0 } } }
+        const ZERO: Count = Count::default();";
+    let tree = parse(source, rsc_syntax::Edition::E2024);
+    let hits = check(tree.root(), |rule| {
+        matches!(
+            rule,
+            "clippy::redundant_field_names" | "clippy::redundant_async_block" | "clippy::derivable_impls"
+        )
+    });
+    let edits: Vec<_> = hits.iter().flat_map(|h| h.edits.iter().map(|e| e.2.as_str())).collect();
+    assert_eq!(edits, ["n", "f"]);
+}
+
+/// An active test can contain a function. Its calls to main and its parameter names escaped the test filter.
+/// A regular function in the same file still checks both rules.
+#[test]
+fn nested_test_calls() {
+    let source = "fn main() {}
+        fn run(foo: u8) { main(); }
+        #[test] fn example() { fn inner(foo: u8) { main(); } inner(1); }";
+    let case = Case {
+        cfg: &|name, _| Some(name == "test"),
+        ..Case::new(source, rsc_syntax::Edition::E2024)
+    };
+    let mut spans = Vec::new();
+    let selected = |rule: &str| matches!(rule, "clippy::main_recursion" | "clippy::disallowed_names");
+    with_checked(&case, selected, |h| spans.push(h.range));
+    assert_eq!(spans, [28..31, 39..43]);
+}
+
+/// Clippy requires review for a range expression. The preview treated it like a named range.
+#[test]
+fn range_expressions_need_review() {
+    let source = b"fn f(r:std::ops::Range<u8>){
+        let _ = ((0..42)).len() == 0;
+        let _ = (0u8..=42).len() != 0;
+        let _ = r.len() == 0;
+    }";
+    let tree = parse(source, rsc_syntax::Edition::E2024);
+    let hits = check(tree.root(), |rule| rule == "clippy::len_zero");
+    let modes: Vec<_> = hits.iter().flat_map(|hit| hit.edits.iter().map(|e| e.1)).collect();
+    assert_eq!(modes, [finding::REVIEW, finding::REVIEW, finding::MACHINE]);
+}
+
 /// Contract: a finding proves its edit only when the new code keeps the behavior. Each row has the replaced text, the
 /// proposal of the driver and the text that a host can write without a review. No proposal removes a comment. Defect:
-/// `--fix` removes a panic, a comment or a length check, it calls another method, or it runs a destructor later.
+/// An edit removed a panic, a comment or a length check, called another method or ran a destructor later.
+/// A comment after `mut` hid reassignment after a length check.
 #[test]
 fn proved_edits() {
     let get = [
@@ -946,6 +1099,17 @@ fn proved_edits() {
         }
         fn last(s:&[i32])->Option<&i32> { if s.is_empty() {return None;} s.get(s.len()-1) }
         fn second(s:&[i32])->Option<&i32> { if s.is_empty() {return None;} s[1..].iter().next() }
+        fn reset(mut /* input */ s:&[i32])->Option<&i32> {
+            if s.is_empty() {return None;}
+            s=&[];
+            s[1..].iter().next()
+        }
+        fn rebound(input:&[i32])->Option<&i32> {
+            let mut /* local */ s=input;
+            if s.is_empty() {return None;}
+            s=&[];
+            s.get(s.len()-1)
+        }
         fn hidden(s:&[i32])->Option<&i32> { if !s.is_empty() {return None;} s.get(s.len()-1) }
         fn again(s:&[i32], t:&[i32])->Option<i32> { if s.is_empty() {return None;} let s=t; s.get(s.len()-1).copied() }
         fn cleared(s:&mut Vec<i32>)->Option<&i32> { if s.is_empty() {return None;} s.clear(); s.get(s.len()-1) }
@@ -966,6 +1130,27 @@ fn proved_edits() {
         struct Named([i32;2]); impl Named { fn first(&self)->Option<&i32> {self.0.last()} }
         impl std::ops::Deref for Named { type Target=[i32]; fn deref(&self)->&[i32] {&self.0} }
         fn named(n:&Named) { let _=n.get(0); }",
+        "trait Pick { fn first(&self) -> Option<&u8>; }
+        impl Pick for [u8;2] { fn first(&self) -> Option<&u8> { self.as_slice().last() } }
+        trait Size { fn len(&self) -> usize; }
+        impl Size for [u8;2] { fn len(&self) -> usize { 1 } }
+        trait Reversed { fn iter(&self) -> std::iter::Rev<std::slice::Iter<'_,u8>>; }
+        impl Reversed for [u8;3] {
+            fn iter(&self) -> std::iter::Rev<std::slice::Iter<'_,u8>> { self.as_slice().iter().rev() }
+        }
+        fn returning() {}
+        fn access(pair: &[u8;2], s: &[u8], a: [u8;3], b: [u8;4]) {
+            let _ = [\"/* why */\",\"two\"][1..].iter() /* why */.next();
+            let _ = [1, /* why */ 2][1..].iter() /* why */.next();
+            let _ = [1, /* why */ 2][1..].iter().next();
+            let _ = a.iter().next();
+            let _ = b.iter().next();
+            let _ = pair[0..].iter().next();
+            let _ = pair[1..].iter().next();
+            let _ = pair.get(pair.len()-1);
+            if s.is_empty() { returning(); }
+            let _ = s[1..].iter().next();
+        }",
     ];
     let iterate = [
         "fn opaque(mut s: impl Iterator<Item = u8> + Clone) {
@@ -995,7 +1180,7 @@ fn proved_edits() {
     type Row = (&'static str, &'static str, &'static str, Option<&'static str>);
     let (first, last, next) = ("get_first", "get_last_with_len", "iter_next_slice");
     let same = |rule, text, edit| (rule, text, edit, Some(edit));
-    let expected: [&[Row]; 6] = [
+    let expected: [&[Row]; 7] = [
         &[
             (first, "s.get(0)", "s.first()", None),
             same(first, "s.get(0)", "s.first()"),
@@ -1012,6 +1197,8 @@ fn proved_edits() {
             (next, "p[3..].iter().next()", "p.get(3)", None),
             same(last, "s.get(s.len()-1)", "s.last()"),
             same(next, "s[1..].iter().next()", "s.get(1)"),
+            (next, "s[1..].iter().next()", "s.get(1)", None),
+            (last, "s.get(s.len()-1)", "s.last()", None),
             (last, "s.get(s.len()-1)", "s.last()", None),
             (last, "s.get(s.len()-1)", "s.last()", None),
             (last, "s.get(s.len()-1)", "s.last()", None),
@@ -1031,6 +1218,17 @@ fn proved_edits() {
             (first, "s.get(0)", "s.first()", None),
             same(first, "r.get(0)", "r.first()"),
             (first, "n.get(0)", "n.first()", None),
+        ],
+        &[
+            (next, "[\"/* why */\",\"two\"][1..].iter() /* why */.next()", "", None),
+            (next, "[1, /* why */ 2][1..].iter() /* why */.next()", "", None),
+            same(next, "[1, /* why */ 2][1..].iter().next()", "[1, /* why */ 2].get(1)"),
+            (next, "a.iter().next()", "a.first()", None),
+            same(next, "b.iter().next()", "b.first()"),
+            (next, "pair[0..].iter().next()", "pair.first()", None),
+            same(next, "pair[1..].iter().next()", "pair.get(1)"),
+            (last, "pair.get(pair.len()-1)", "pair.last()", None),
+            (next, "s[1..].iter().next()", "s.get(1)", None),
         ],
         &[
             ("iter_nth_zero", "s.nth(0)", "s.next()", None),
@@ -1085,11 +1283,10 @@ fn proved_edits() {
         for (source, expected) in get.iter().chain(&iterate).zip(expected) {
             let mut got = Vec::new();
             with_checked(&Case::new(source, edition), selected, |mut hit| {
-                let (rule, proved, correction) = (hit.rule, hit.proved, hit.correction.clone());
-                let whole = hit.range.clone();
-                let (range, _, text) = hit.edits.pop().unwrap_or((whole, "", String::new()));
-                let written = proved.then(|| correction.unwrap_or_else(|| text.clone()));
-                got.push((rule, source.get(range).unwrap(), text, written));
+                assert!(hit.proved || hit.correction.is_none());
+                let (range, _, text) = hit.edits.pop().unwrap_or((hit.range, "", String::new()));
+                let written = hit.proved.then(|| hit.correction.unwrap_or_else(|| text.clone()));
+                got.push((hit.rule, source.get(range).unwrap(), text, written));
             });
             let rows = got.iter().map(|(rule, old, new, written)| {
                 (rule.trim_start_matches("clippy::"), *old, &**new, written.as_deref())

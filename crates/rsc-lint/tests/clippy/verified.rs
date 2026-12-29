@@ -79,6 +79,49 @@ fn hits_with(config: &str, rule: &str, source: &str) -> Vec<String> {
         .collect()
 }
 
+/// Comments hid mutable bindings. Replacing a prefix check or removing a repeated test used an old string.
+#[test]
+fn changed_bindings() {
+    let source = r#"fn text(mut /* input */ line: &str, s: &str) -> usize {
+        if line.starts_with('a') { line = "bb"; return line[1..].len(); }
+        if s.starts_with('a') { return s[1..].len(); }
+        0
+    }
+    fn condition(input: String) -> u8 {
+        let mut /* local */ s = input;
+        if s.is_empty() { 1 }
+        else if { s.clear(); false } { 2 }
+        else if s.is_empty() { 3 } else { 4 }
+    }"#;
+    assert_eq!(hits("clippy::manual_strip", source), ["s[1..]"]);
+    assert!(hits("clippy::ifs_same_cond", source).is_empty());
+}
+
+/// Counting spellings rewrote a new binding and borrowed a method result. Both edits failed with E0308.
+#[test]
+fn ref_binding() {
+    let source = r#"fn shadow(&ref x: &&String, y: Box<u8>) -> u8 { let x = y; *x }
+    fn receiver(&ref x: &&String) -> usize { let n: usize = x.len(); n + (*(x)).len() }
+    fn captured(&ref x: &&str) { println!("{x}"); }
+    fn escaped<'a>(&ref x: &'a &'a u8) -> &'a &'a u8 { x }
+    struct Label<'a, 'b> { x: &'a &'b str }
+    fn field(&ref x: &&str) { let _ = Label { x }; let _ = *x; }
+    fn mutable(ref x: &mut String) { let _ = x; }"#;
+    let case = Case::new(source, Edition::E2024);
+    let mut edits = Vec::new();
+    with_checked(
+        &case,
+        |r| matches!(r, "clippy::ref_binding_to_reference" | "clippy::needless_borrow"),
+        |hit| {
+            assert_eq!(hit.rule, "clippy::needless_borrow");
+            for (range, _, text) in hit.edits {
+                edits.push((source.get(range).unwrap(), text));
+            }
+        },
+    );
+    assert_eq!(edits, [("ref x", "x".into()), ("(*(x))", "(x)".into())]);
+}
+
 /// Attribute and trait changes can move the start of a signature.
 #[test]
 fn signatures() {

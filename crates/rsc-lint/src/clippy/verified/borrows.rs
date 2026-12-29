@@ -1,4 +1,16 @@
 use super::*;
+use rsc_resolve::Named;
+
+fn cell(cx: &Cx<'_>, item: Node<'_>) -> bool {
+    let Some(path) = child(item, N::Type).and_then(|t| child(t, N::Path)) else {
+        return false;
+    };
+    let named = cx
+        .krate
+        .facts
+        .named(cx.file, item.range().start, &defaults::words(path), false);
+    matches!(named, Some(Named::Foreign(p)) if matches!(p.as_str(), "std::cell::Cell" | "core::cell::Cell"))
+}
 
 pub(super) const ROWS: &[Row] = &[
     Row(
@@ -7,8 +19,13 @@ pub(super) const ROWS: &[Row] = &[
     ),
     Row(
         "declare_interior_mutable_const",
-        Check::Node(&[Form::Const], |_, i, out| {
-            if child(i, N::Type).is_some_and(|t| src(t).starts_with("Cell<"))
+        Check::Node(&[Form::Const], |cx, i, out| {
+            // A trait that declares the cell already owns this warning.
+            if cell(cx, i)
+                && !cx
+                    .parents(i)
+                    .next()
+                    .is_some_and(|p| form(p) == Form::Impl && word(p, "for"))
                 && let Some(r) = ident(i)
             {
                 out.add(
@@ -30,9 +47,12 @@ pub(super) const ROWS: &[Row] = &[
     Row("assigning_clones", Check::Node(&[Form::Binary], assignment)),
     Row(
         "borrow_interior_mutable_const",
-        Check::Node(&[Form::Method], |cx, n, out| {
+        Check::Body(&[Form::Method], |cx, n, out| {
             if let Some(v) = method(n, "get")
-                && items(cx.root).any(|s| name(s) == Some(src(v)) && word(s, "const") && src(s).contains("Cell<"))
+                && v.kind() == N::Path
+                && let Some(Named::Local(file, at)) = cx.typed.named(v.range().start, &defaults::words(v), true)
+                && let Some(item) = cx.definition(file, at).filter(|i| form(*i) == Form::Const)
+                && cx.other(file).is_some_and(|view| cell(&view, item))
             {
                 out.add(
                     "clippy::borrow_interior_mutable_const",

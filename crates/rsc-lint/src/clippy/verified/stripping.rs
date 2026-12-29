@@ -91,7 +91,7 @@ fn check<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let mut found = Vec::new();
     strip.find(then, User::Other, &mut found);
     found.sort_by_key(|r| r.start);
-    let Some(first) = found.first().cloned().filter(|_| !strip.changed(then)) else {
+    let Some(first) = found.first().cloned().filter(|_| !strip.changed(body, then)) else {
         return;
     };
     let hit = out.add("clippy::manual_strip", format!("stripping a {kind} manually"), first);
@@ -241,12 +241,12 @@ impl<'n> Strip<'_, '_, 'n> {
     }
 
     // Whether the block can change the tested text. Only a `mut` local or a mutable reference lets it.
-    fn changed(&self, then: Node<'_>) -> bool {
+    fn changed(&self, cx: &Cx<'_>, then: Node<'_>) -> bool {
         let Some(local) = self.local.and_then(|i| self.typed.locals().get(i)) else {
             return false;
         };
         let exclusive = matches!(self.typed.ty(self.target), Some(Ty::Ref(true, _)));
-        if !exclusive && !slice(then, 0..local.name.start).trim_end().ends_with("mut") {
+        if !exclusive && cx.binding_mutable(&local.name) == Some(false) {
             return false;
         }
         unwraps::mutated(then, self.target, self.typed)

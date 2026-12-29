@@ -67,19 +67,44 @@ fn represented<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
     }
 }
 
+// The gap needs an upper bound for every competing variant. One unknown field can hide a tie.
+fn variant_gap(cx: &Cx<'_>, i: Node<'_>) -> Option<u64> {
+    let active = |n: Node<'_>| cx.krate.facts.active(cx.file, &n.range());
+    let (mut first, mut second, mut count) = (0, 0, 0);
+    for variant in fields(i) {
+        if !active(variant)? {
+            continue;
+        }
+        let mut size = 0u64;
+        for field in fields(variant) {
+            if active(field)? {
+                size = size.checked_add(bytes(src(child(field, N::Type)?))?)?;
+            }
+        }
+        if size > first {
+            std::mem::swap(&mut first, &mut size);
+        }
+        second = second.max(size);
+        count += 1;
+    }
+    (count > 1).then_some(first - second)
+}
+
 fn variants<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
     if cx.item.is_some() {
         return;
     }
-    let mut sizes: Vec<_> = fields(i).filter_map(|v| bytes(src(child(v, N::Field)?))).collect();
-    sizes.sort_unstable_by_key(|size| std::cmp::Reverse(*size));
-    if let [a, b, ..] = sizes[..]
-        && a - b > cx.limit("enum-variant-size-threshold") as u64
+    if child(i, N::Generics).is_none()
+        && variant_gap(cx, i).is_some_and(|gap| gap > cx.limit("enum-variant-size-threshold") as u64)
+        && matches!(
+            cx.krate.facts.named(cx.file, i.range().start, &["u8"], false),
+            Some(rsc_resolve::Named::Free)
+        )
     {
         out.add(
             "clippy::large_enum_variant",
             "large size difference between variants",
-            i.range(),
+            declared(i),
         );
     }
     if src(i).starts_with("#[repr(usize)]") {

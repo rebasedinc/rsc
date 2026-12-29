@@ -233,6 +233,9 @@ pub(super) fn sorted<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mu
         report(format!("sort{suffix}"), String::new(), MACHINE);
         return;
     }
+    let Some(library) = body.krate.facts.library() else {
+        return;
+    };
     let mut value = src(unwrapped(key)).to_owned();
     // The value of a name that no `&` pattern holds is a reference to the key.
     let held = names_of.iter().any(|(x, _, borrowed)| *x == name && *borrowed);
@@ -256,7 +259,7 @@ pub(super) fn sorted<'a>(body: &Body<'a>, call: &Call<'a>, f: Node<'a>, out: &mu
         }
     }
     if reverse {
-        value = format!("{}::cmp::Reverse({value})", body.library());
+        value = format!("{library}::cmp::Reverse({value})");
     }
     let mode = if reverse { REVIEW } else { MACHINE };
     report(
@@ -339,8 +342,8 @@ pub(super) fn ends<'a>(body: &Body<'a>, call: &Call<'a>, index: Node<'a>, out: &
     } else {
         return;
     };
-    // The subtraction panics on an empty sequence.
-    let safe = method == front || body.least(call.receiver) > 0;
+    // A trait can supply a different length. Subtraction can panic on an empty sequence.
+    let safe = method == front || body.least(call.receiver) > 0 && body.trusted(call.receiver, "len");
     out.add(rule, message, body.span(call.node))
         .proved(safe && body.trusted(call.receiver, method))
         .replace(MACHINE, format!("{source}.{method}()"));
@@ -367,8 +370,12 @@ pub(super) fn head<'a>(body: &Body<'a>, call: &Call<'a>, iter: &Call<'a>, out: &
         let (Some(start), Some(value)) = (start, first(source)) else {
             return;
         };
-        // An index after the end panics.
-        let safe = start <= body.least(value) && body.trusted(value, get);
+        // Only a nonzero index needs a length check. Check the method that the edit calls.
+        let safe = if start == 0 {
+            body.trusted(value, method)
+        } else {
+            start <= body.least(value) && body.trusted(value, get)
+        };
         let value = src(value);
         // The driver proposes a shared borrow for each index.
         correction = (safe && start > 0 && get != "get").then(|| format!("{value}.{get}({start})"));
@@ -389,7 +396,7 @@ pub(super) fn head<'a>(body: &Body<'a>, call: &Call<'a>, iter: &Call<'a>, out: &
         }
         (
             "an array",
-            body.trusted(iter.receiver, method),
+            body.trusted(iter.receiver, iter.name) && body.trusted(iter.receiver, method),
             format!("{}.{method}()", src(iter.receiver)),
         )
     };
@@ -516,7 +523,7 @@ impl<'a> Body<'a> {
             branches(one(statement).unwrap_or(statement)).is_some_and(|(test, then, _)| {
                 Call::any(test).is_some_and(|c| {
                     c.name == "is_empty" && self.fixed(c.receiver) == local && self.trusted(c.receiver, c.name)
-                }) && first(then).is_some_and(|s| src(s).starts_with("return"))
+                }) && first(then).and_then(one).is_some_and(|e| word(e, "return"))
             })
         };
         let before = |block: Node<'a>| {
@@ -750,7 +757,12 @@ pub(super) fn emptied<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
 
 /// The pinned `chunks_exact_to_as_chunks`: chunks of a constant size.
 pub(super) fn chunks<'a>(body: &Body<'a>, call: &Call<'a>, size: Node<'a>, out: &mut Output) {
-    let constant = |n| body.typed.value(n).is_some() || body.typed.constant(n) || body.typed.parameter(n);
+    // A parameter alone is a valid const argument. An associated constant such as `Size::<N>::WIDTH` is not.
+    let constant = |n| {
+        body.typed.parameter(n)
+            || (body.typed.value(n).is_some() || body.typed.constant(n))
+                && !nodes(n, N::Path).any(|p| body.typed.parameter(p))
+    };
     // The size of a type without a parameter.
     let measured = |n: Node<'a>| {
         let path = first(n).filter(|p| n.kind() == N::Postfix && src(n).ends_with("()") && p.kind() == N::Path)?;

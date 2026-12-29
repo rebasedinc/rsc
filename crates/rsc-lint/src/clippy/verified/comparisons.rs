@@ -105,12 +105,18 @@ fn lengths<'a>(body: &Body<'a>, n: Node<'a>, [a, o, b]: [Node<'a>; 3], out: &mut
             && name(body.function) != Some("is_empty")
             && typed.ty(receiver).is_some_and(|t| typed.has_is_empty(&t))
         {
+            // The compiler expands a range expression. A named range keeps its original span.
+            let mode = if unwrapped(receiver).kind() == N::Range {
+                REVIEW
+            } else {
+                MACHINE
+            };
             out.add(
                 "clippy::len_zero",
                 format!("length comparison to {}", if number == 0 { "zero" } else { "one" }),
                 n.range(),
             )
-            .replace(MACHINE, format!("{not}{}.is_empty()", src(receiver)));
+            .replace(mode, format!("{not}{}.is_empty()", src(receiver)));
         }
     }
 }

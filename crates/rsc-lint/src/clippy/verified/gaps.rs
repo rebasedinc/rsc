@@ -82,6 +82,7 @@ fn run<'a>(cx: &Cx<'a>, item: Node<'a>, out: &mut Output) {
     let (mut gaps, mut gap) = (Vec::new(), Gap::default());
     // Whether only white space and comments follow the last attribute.
     let mut plain = true;
+    let mut test = false;
     for part in item.children() {
         let next = match part {
             Element::Token(Kind::Whitespace, r) => {
@@ -104,10 +105,11 @@ fn run<'a>(cx: &Cx<'a>, item: Node<'a>, out: &mut Output) {
             _ => None,
         };
         let path = next.and_then(path);
-        if path.is_some_and(|p| taken(p, item, cx)) {
+        if path.is_some_and(|p| test || taken(p, item, cx)) {
             plain = false;
             continue;
         }
+        test |= path == Some("test");
         if plain && !gap.runs.is_empty() {
             gap.documented = next.is_some_and(|n| src(n).starts_with("//"));
             gaps.push(std::mem::take(&mut gap));

@@ -109,11 +109,29 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
         old: &Rules<'_>,
         events: &[Event],
     ) -> Result<(), CheckError<'a>> {
+        let new = self.scopes.registry;
+        // A syntax match records its rule index. Keep its evaluation order only if the same index
+        // still names the same enabled pattern. Levels and messages come from the current registry.
+        let same = new.by_name == old.by_name
+            && new.by_syntax == old.by_syntax
+            && new.by_attribute == old.by_attribute
+            && new.patterns == old.patterns
+            && (new.rules[EXPECTATION_INDEX].level == Level::Allow)
+                == (old.rules[EXPECTATION_INDEX].level == Level::Allow);
+        if !same && !new.by_syntax.is_empty() {
+            return self.walk(root);
+        }
         self.remaining = self
             .remaining
             .checked_sub(events.len())
             .ok_or_else(|| CheckError::Work(root.range()))?;
-        let changes = Changes::between(old, self.scopes.registry);
+        if same {
+            for event in events {
+                self.scopes.apply(event.clone())?;
+            }
+            return Ok(());
+        }
+        let changes = Changes::between(old, new);
         let enable_expectations = old.rules[EXPECTATION_INDEX].level == Level::Allow
             && self.scopes.registry.rules[EXPECTATION_INDEX].level != Level::Allow;
         if changes.fresh.is_empty() && !enable_expectations {

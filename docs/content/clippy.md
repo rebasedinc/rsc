@@ -30,6 +30,8 @@ The attributes of the crate root, of each `mod` item above a file and of the fil
 An attribute names a Clippy rule, a rustc lint, or a group of either, such as `clippy::style`, `unused` or `warnings`.
 After expansion, the check skips inactive code. A `#[test]` function is active when the host `cfg` sets `test`.
 Rules that run before expansion, such as `non_minimal_cfg`, can report removed code.
+For these rules, each loaded file uses its own attributes and the attributes on its `mod` declaration.
+Attributes on the enclosing module apply to inline code.
 A rule that depends on another rule, such as `question_mark` on `question_mark_used`, reads its level at the finding.
 `#[clippy::msrv]` sets the minimum version for its item. A rule stays silent where that version lacks its proposal.
 An `allow-*-in-tests` setting applies below `#[cfg(test)]`.
@@ -176,14 +178,18 @@ Before a host writes a proposal of the driver, compare its rule, ranges and text
 | `filter_next` | `s.iter().filter(f).next()` gives `s.iter().find(f)`. | `f` is no closure in the call, or it moves its captures. They can then live longer. |
 | `single_component_path_imports` | `use core;` is deleted. | The crate has more files, or a macro or a condition can add a path to the import. |
 
-A trait can give another `first` to `Vec<T>`, and the new code still compiles. The proof thus reads each trait in scope and each impl.
+A trait can change the result of `len`, `iter` or `first` on an array.
+For example, `a.iter().next()` can give the last element if the trait reverses the iterator.
+The proof checks the methods of both expressions.
 It fails after a macro without facts, an undecided condition, a missing module or an import from a crate without a record.
 A call on `&[T]` or `&str` needs none of this, because the own methods of the receiver win over each trait.
 The proof assumes that a derive adds impls only for its own type, and that a macro statement adds no trait to its block.
 
 The proof takes the length from an array type or from `if s.is_empty() { return None; }` at the start of the function.
-The second form proves one element of a binding that no later code can change.
+The second form proves one element of a binding that no later code can change. A call to `returning()` gives no such proof.
+The pattern `mut /* input */ s` still permits reassignment. After `s = &[]`, the old length check cannot rule out a panic.
 For `s[1..].iter_mut().next()`, the driver proposes `s.get(1)`, which does not compile. `Finding::correction` holds the proved text `s.get_mut(1)`.
+If the edit would remove a comment, the finding keeps neither proposal.
 Both `iter_skip_next` and `iter_skip_zero` report `skip(0).next()`. Their edits overlap, so apply one of them.
 
 The proof for an import needs a crate of one file whose text shows each path.
@@ -407,8 +413,13 @@ A row that names no control has it in the [probe crates](../../crates/rsc-lint/t
 | `ifs_as_logical_ops` for `!if a { b } else { false }` | Proposes `!a && b`. | Proposes `!(a && b)`. | With `a` and `b` false, the original gives true. The driver's edit gives false. |
 | `collapsible_else_if` for `else { if c { 2 } else { 3 }; }` | Proposes `else if c { 2 } else { 3 }`. | No finding. | The semicolon discards the value. The edit changes the type of the branch. Rust reports E0308. |
 | `if_then_some_else_none` for `if x.valid() { Some(x) } else { None }` | Proposes `x.valid().then(\|\| x)`. | Proposes `x.valid().then_some(x)`. | The value has no call or operator. `unnecessary_lazy_evaluations` rejects the driver's closure and proposes the native form. |
+| `ref_binding_to_reference` for `&ref x: &&str` with `println!("{x}")` | Replaces the capture with `{&x}`. | No finding. | A format string cannot capture an expression. See [the binding test](../../crates/rsc-lint/tests/clippy/verified.rs) named `ref_binding`. |
+| `ref_binding_to_reference` for `fn escaped<'a>(&ref x: &'a &'a u8) -> &'a &'a u8 { x }` | Returns `&x` after removing `ref`. | No finding. | Rust rejects the borrow of the local with E0515. See `escaped` in `ref_binding`. |
+| `ref_binding_to_reference` for a shorthand field in `Label { x }` | Proposes `Label { &x }`. | No finding. | A shorthand field requires a name. See `field` in `ref_binding`. |
 | A condition on several lines in `needless_bool` and the other condition edits | Joins the operands of the last operator on one line. | Keeps the source text of the condition. | The formatter owns line breaks. The edit changes only the reported construct. |
 | An edit whose range holds a comment, for example of `collapsible_if`, `let_and_return` or `manual_map` | Proposes an edit that removes the comment. | Keeps the warning. Withholds the edit. | An edit must not remove a comment. A `// SAFETY:` comment gives the reason for an `unsafe` block. The [control](../../crates/rsc-lint/tests/clippy/verified.rs) is `manual_maps_in_if_let`. |
+| `single_match` with three identical `// bla` comments | Replaces the match with an `if let` that keeps one comment. | Keeps the warning and withholds the edit. | Each comment can explain a different branch. The [control](../../crates/rsc-lint/tests/clippy.rs) in `proved_edits` keeps a comment inside an array. |
+| `question_mark` for a match on `&mut x` or `&x` with an `Option` payload | Proposes `&mut x?` or `&x?`. | Proposes `x.as_mut()?` or `x.as_ref()?` for a place. | The driver borrows a temporary. A write can change a copy. A move can invalidate another use of `x`. See [`borrowed_match_keeps_the_place`](../../crates/rsc-lint/tests/clippy.rs). |
 | `precedence` for `a - b /* keep */ \| c` | Proposes `(a - b) \| c`. | Proposes `(a - b) /* keep */ \| c`. | The comment can explain the mask. |
 | `octal_escapes` for `b"\01"` | Proposes `b"\x0001"` for a null byte before a digit. | Proposes `b"\x001"`. | The driver's edit adds a digit. |
 | `int_plus_one` for `low + 1 <= high` | Proposes `low < high`. | Keeps the warning. Withholds the edit. | With overflow checks, `low + 1` can panic. |

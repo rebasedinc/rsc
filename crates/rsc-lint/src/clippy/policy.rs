@@ -118,12 +118,28 @@ impl<'a> RulePolicy<'a> {
         self.direct.1 == Decision::Level(Level::Warn) && self.warnings.1 != Decision::Level(Level::Warn)
     }
 
-    fn select(mut self, source: &SourcePolicy<'_>, module: usize, at: Option<usize>) -> Self {
-        if let Some(entry) = self.direct_scope(source, at) {
+    /// Before expansion a loaded file sees only the attributes attached to its own `mod` item.
+    pub(super) fn declaration(self, source: &SourcePolicy<'_>, module: usize, at: usize) -> Self {
+        self.select_where(source, module, Some(at), |s| !s.file && s.owner.start == at)
+    }
+
+    fn select(self, source: &SourcePolicy<'_>, module: usize, at: Option<usize>) -> Self {
+        self.select_where(source, module, at, |_| true)
+    }
+
+    fn select_where(
+        mut self,
+        source: &SourcePolicy<'_>,
+        module: usize,
+        at: Option<usize>,
+        include: impl Fn(&Scope) -> bool,
+    ) -> Self {
+        if let Some(entry) = self.direct_scope(source, at).filter(|s| include(s)) {
             self.direct = (Some(module), entry.action.clone());
         }
         if (at.is_some() || self.direct.1 == Decision::Level(Level::Warn))
             && let Some(group) = source.scope(at, LintTarget::Warnings)
+            && include(group)
         {
             self.warnings = (Some(module), group.action.clone());
         }

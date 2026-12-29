@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     CheckError,
     catalog::{self, Entry, clippy},
-    clippy::{Decision, SourcePolicy},
+    clippy::{Decision, RulePolicy, SourcePolicy},
 };
 
 /// The settings of the package around one crate. The host reads them, and the check reads no file.
@@ -66,16 +66,11 @@ fn off_in_tests(rule: &str, config: &ClippyConfig) -> bool {
     config.boolean(key) == Some(true)
 }
 
-// Whether `#[cfg(test)]` stands on the file or on an item or a statement that holds the offset.
+// A test function can contain other items.
 fn in_tests(root: Node<'_>, at: usize) -> bool {
-    let test = |n: Node<'_>| {
-        n.child_nodes().any(|a| {
-            let text: String = src(a).split_whitespace().collect();
-            a.kind() == N::Attribute && matches!(&*text, "#[cfg(test)]" | "#![cfg(test)]")
-        })
-    };
-    root.descendants()
-        .any(|n| matches!(n.kind(), N::File | N::Item | N::Statement | N::Block) && n.range().contains(&at) && test(n))
+    root.descendants().any(|n| {
+        matches!(n.kind(), N::File | N::Item | N::Statement | N::Block) && n.range().contains(&at) && modules::test(n)
+    })
 }
 
 /// The levels of the rules at each place of a crate.
@@ -94,23 +89,28 @@ impl Levels<'_> {
         e: Entry<'static>,
         at: usize,
     ) -> Option<Level> {
-        let mut places = vec![(file, at)];
-        while let Some(above) = places.last().and_then(|p| facts.declaration(p.0)) {
+        let mut policy = RulePolicy::new(e.name, e.groups, (self.start)(e), Level::Warn);
+        let mut places = Vec::new();
+        let mut child = file;
+        while let Some((parent, start)) = facts.declaration(child) {
+            if EARLY.contains(&e.name) {
+                policy = policy.declaration(self.policies.get(parent)?.as_ref().ok()?, parent, start);
+                break;
+            }
             // A chain of files is no longer than the crate.
-            if places.len() > self.policies.len() {
+            if places.len() >= self.policies.len() {
                 return None;
             }
-            places.push(above);
+            places.push((parent, start));
+            child = parent;
         }
-        let mut level = self.above(e)?;
-        for (file, at) in places.into_iter().rev() {
-            let policy = self.policies.get(file)?.as_ref().ok()?;
-            let Decision::Level(own) = policy.at(at, e.name, e.groups, level)? else {
-                return None;
-            };
-            level = own;
+        for (file, at) in places.into_iter().rev().chain([(file, at)]) {
+            policy = policy.at(self.policies.get(file)?.as_ref().ok()?, file, at)?;
         }
-        Some(level)
+        match policy.decision().1 {
+            Decision::Level(level) => Some(level),
+            Decision::Expect(_) => None,
+        }
     }
 
     // The level of a rule after the attributes of the crate root.
@@ -338,7 +338,9 @@ pub fn check_crate(
         .collect();
     let selected = Selected::new(|rule| {
         let e = catalog::rule(rule).expect("each row names rules of the catalog");
-        levels.above(e) != Some(Level::Allow) || e.selectors().any(|s| named.contains(s))
+        levels.above(e) != Some(Level::Allow)
+            || levels.policies.len() > 1 && EARLY.contains(&e.name) && level(e) != Level::Allow
+            || e.selectors().any(|s| named.contains(s))
     });
     let documents: Vec<_> = docs::ROWS.iter().chain(gaps::ROWS).flat_map(Row::rules).collect();
     let krate = Krate::new(facts, &types, package, levels);
@@ -430,6 +432,7 @@ fn whole_lines(root: Node<'_>, report: &mut Report) {
 
 // Drop an edit that removes a comment. An edit can move one.
 fn keep_comments(root: Node<'_>, report: &mut Report) {
+    let comment = |k| matches!(k, Kind::LineComment(_) | Kind::BlockComment(_));
     let comments = |r: &Span| {
         let r = r.clone();
         let holds = |c: &Node<'_>| c.range().start <= r.start && r.end <= c.range().end;
@@ -437,20 +440,34 @@ fn keep_comments(root: Node<'_>, report: &mut Report) {
         let around = around.unwrap_or(root);
         around
             .tokens()
-            .filter(|(k, _)| matches!(k, Kind::LineComment(_) | Kind::BlockComment(_)))
+            .filter(|(k, _)| comment(*k))
             .map(|(_, c)| c)
             .filter(move |c| r.start < c.end && c.start < r.end)
     };
     let edits = &report.finding.edits;
-    let lost = edits.iter().enumerate().any(|(at, (r, ..))| {
-        let mut own = edits.iter().skip(at).take(1);
-        let mut all = edits.iter();
-        let texts: &mut dyn Iterator<Item = _> = if report.alternatives { &mut own } else { &mut all };
-        let texts: Vec<_> = texts.map(|(_, _, text)| text).collect();
-        comments(r).any(|c| !texts.iter().any(|t| t.contains(slice(root, c.clone()))))
+    // Count each occurrence once. Identical text inside a string is not a comment.
+    let parts = if report.alternatives { 1 } else { edits.len().max(1) };
+    let lost = edits.chunks(parts).any(|choice| {
+        let mut needed = BTreeMap::<_, usize>::new();
+        for range in choice.iter().flat_map(|(r, ..)| comments(r)) {
+            *needed.entry(&root.source()[range]).or_default() += 1;
+        }
+        if needed.is_empty() {
+            return false;
+        }
+        for (_, _, text) in choice {
+            let bytes = text.as_bytes();
+            for token in rsc_syntax::lex(bytes, root.edition()).filter(|t| comment(t.kind)) {
+                if let Some(count) = needed.get_mut(&bytes[token.range]) {
+                    *count = count.saturating_sub(1);
+                }
+            }
+        }
+        needed.values().any(|&count| count > 0)
     });
     if lost {
         report.finding.edits.clear();
+        report.finding.correction = None;
         report.finding.proved = false;
     }
 }

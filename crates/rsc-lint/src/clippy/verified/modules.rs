@@ -177,10 +177,27 @@ fn sequence<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     }
 }
 
-// A test item is not part of the build that Clippy checks.
-fn test(i: Node<'_>) -> bool {
+fn test_function(i: Node<'_>) -> bool {
     i.child_nodes()
-        .any(|a| a.kind() == N::Attribute && matches!(src(a), "#[cfg(test)]" | "#[test]"))
+        .any(|a| a.kind() == N::Attribute && tokens(a).map(|(s, _)| s).eq(["#", "[", "test", "]"]))
+}
+
+impl Cx<'_> {
+    pub(super) fn in_test_function(&self, n: Node<'_>) -> bool {
+        self.parents(n).any(|p| form(p) == Form::Fn && test_function(p))
+    }
+}
+
+// A test function or code that only a test build includes.
+pub(super) fn test(i: Node<'_>) -> bool {
+    test_function(i)
+        || i.child_nodes().any(|a| {
+            a.kind() == N::Attribute
+                && tokens(a)
+                    .map(|(s, _)| s)
+                    .skip_while(|s| matches!(*s, "#" | "!"))
+                    .eq(["[", "cfg", "(", "test", ")", "]"])
+        })
 }
 fn gated(i: Node<'_>) -> bool {
     i.child_nodes()
@@ -289,15 +306,12 @@ fn grouping(i: Node<'_>) -> Option<(usize, Span)> {
 // The pinned `items_after_test_module` reads the items after the first `#[cfg(test)]` module with a body, in the file and
 // in each inline module. Another module or a macro call after it keeps the rule silent.
 fn after_tests<'a>(cx: &Cx<'a>, list: Node<'a>, out: &mut Output) {
-    let marked = |a: Node<'_>, text: &str| a.kind() == N::Attribute && src(a).split_whitespace().eq([text]);
-    let test = |a: Node<'_>| marked(a, "#[cfg(test)]");
-    let tests = |i: &Node<'_>| word(*i, "mod") && word(*i, "{") && i.child_nodes().any(test);
+    let tests = |i: &Node<'_>| word(*i, "mod") && word(*i, "{") && test(*i);
     if !items(list).any(|i| tests(&i)) {
         return;
     }
     // The rule reads the items of a test build. A build without tests removes the module, and the crate check then drops
     // the finding.
-    let built = |i: &Node<'_>| i.child_nodes().any(|a| test(a) || marked(a, "#[test]"));
     // `#[test]` and `#[bench]` also add a hidden constant beside their function.
     let expanded = |i: Node<'_>| {
         i.child_nodes()
@@ -305,7 +319,7 @@ fn after_tests<'a>(cx: &Cx<'a>, list: Node<'a>, out: &mut Output) {
             .filter_map(|a| src(child(a, N::Path)?).rsplit("::").next())
             .any(|last| matches!(last, "test" | "bench"))
     };
-    let active: Vec<_> = items(list).filter(|i| built(i) || cx.active(*i)).collect();
+    let active: Vec<_> = items(list).filter(|i| test(*i) || cx.active(*i)).collect();
     let (before, rest) = active.split_at(active.iter().position(tests).unwrap_or(active.len()));
     let Some((module, after)) = rest.split_first() else {
         return;

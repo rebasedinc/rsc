@@ -849,6 +849,29 @@ fn size_limits() {
     assert!(hits.is_empty());
 }
 
+/// A large variant needs a known gap to the next largest. Skipping a field or variant hid ties.
+/// Attributes do not belong to the primary span.
+#[test]
+fn variant_gap() {
+    let source = "enum Tie { A([u8; 256]), B(u8), C([u16; 128]) }
+        enum Pair { A([u8; 256]), B(u8, [u8; 255]) }
+        enum Single { A([u8; 256]) }
+        #[derive(Copy, Clone)]
+        enum Large { A([u8; 256]), B(u8) }
+        enum Sum { A([u8; 128], [u8; 128]), B }
+        mod hidden { type u8 = (); enum Empty { A([u8; 256]), B(u8) } }";
+    let tree = crate::parse(source.as_bytes(), Edition::E2024);
+    let found = check(tree.root(), |r| r == "clippy::large_enum_variant");
+    let spans: Vec<_> = found.iter().map(|h| source.get(h.range.clone()).unwrap()).collect();
+    assert_eq!(
+        spans,
+        [
+            "enum Large { A([u8; 256]), B(u8) }",
+            "enum Sum { A([u8; 128], [u8; 128]), B }"
+        ]
+    );
+}
+
 fn proposals(input: &str, rule: &str) -> Vec<Option<String>> {
     proposals_in(input, "", rule, Edition::E2024)
 }

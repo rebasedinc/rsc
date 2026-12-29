@@ -378,8 +378,7 @@ fn stable(receiver: Node<'_>, cx: &Cx<'_>) -> bool {
         return false;
     };
     let locals = typed.locals();
-    let fixed =
-        |l: &rsc_analysis::Local| l.value.is_some() && !slice(receiver, 0..l.name.start).trim_end().ends_with("mut");
+    let fixed = |l: &rsc_analysis::Local| l.value.is_some() && cx.binding_mutable(&l.name) == Some(false);
     locals.at(at).and_then(|i| locals.get(i)).is_some_and(fixed)
         && typed.ty(receiver).is_some_and(|t| frozen(&t, &ignored))
 }

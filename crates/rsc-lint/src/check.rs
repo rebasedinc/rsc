@@ -94,7 +94,7 @@ struct Expectation {
 }
 
 // Keep effects in evaluation order. A scope closes after its last child, even when its marker precedes the child.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Event {
     at: usize,
     range: Range<usize>,
@@ -471,12 +471,6 @@ impl<'a> Rules<'a> {
         })
     }
 
-    /// Whether an edit changed a `use` binding that a rule of this policy can follow.
-    pub(super) fn changed_imports(&self, previous: &SyntaxTree<'_>, tree: &SyntaxTree<'_>) -> bool {
-        self.follows_imports()
-            && !Imports::read(previous.root(), previous.source()).same(&Imports::read(tree.root(), tree.source()))
-    }
-
     pub(super) fn evaluate<'t>(
         &self,
         tree: &'t SyntaxTree<'_>,
@@ -502,11 +496,7 @@ impl<'a> Rules<'a> {
             scopes: Scopes::new(self, limits.findings, capture),
             candidates: Vec::new(),
             words: Vec::new(),
-            imports: if self.follows_imports() {
-                Imports::read(tree.root(), tree.source())
-            } else {
-                Imports::default()
-            },
+            imports: Imports::new(self.follows_imports()),
             work,
         };
         walk(&mut evaluation)?;
@@ -522,7 +512,7 @@ pub(super) struct Evaluation<'p, 'a, 't> {
     /// The written segments of the current macro path, call path or method name.
     words: Vec<&'t [u8]>,
     /// The `use` bindings of the file's modules. Empty unless a rule follows imports.
-    imports: Imports<'t>,
+    pub(super) imports: Imports<'t>,
     work: &'p mut Work,
 }
 
@@ -565,6 +555,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             for inner in nested.extract_if(.., |g: &mut SyntaxNode<'_>| g.range().start < owner.range().start) {
                 self.group(inner, depth)?;
             }
+            self.imports.enter(owner, self.source);
             if owner.kind() == NodeKind::Path && !self.scopes.registry.paths() {
                 continue;
             }
@@ -572,7 +563,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                 continue;
             };
             if form != Form::Method {
-                self.imports.expand(range.start, &mut self.words);
+                self.imports.expand(form, range.start, &mut self.words);
             }
             self.matched(owner.range().start, form, range)?;
             if form == Form::Macro {
@@ -627,7 +618,11 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
 
     fn inspect(&mut self, owner: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
         self.enter(owner)?;
-        self.work.visited_items += usize::from(owner.kind() == NodeKind::Item);
+        if owner.kind() == NodeKind::Item {
+            self.work.visited_items += 1;
+            self.imports.item(owner);
+        }
+        self.imports.enter(owner, self.source);
         let source = self.source;
         let mut leading = None;
 
@@ -689,7 +684,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             return Ok(());
         };
         if form != Form::Method {
-            self.imports.expand(range.start, &mut self.words);
+            self.imports.expand(form, range.start, &mut self.words);
         }
         self.matched(owner.range().start, form, range)
     }

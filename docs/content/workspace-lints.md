@@ -58,7 +58,14 @@ So `call std::process::exit` matches `exit(1)` after `use std::process::exit`, a
 A rename, `self` in a group and `use super::*` in an inline module count.
 A `use` in a function body, a glob other than `use super::*`, and the imports of another file are not followed. Such a path stays as written.
 A shorter path, such as `call exit`, matches each call of a function named `exit`.
-A local binding can look like an import of the same name.
+A parameter or local variable named `exit` hides the import in its scope.
+A block import, function, constructor, constant or static named `exit` hides the imported value throughout the block.
+These calls still match `call exit`. They do not match `call std::process::exit`.
+
+A local module or type named `process` hides the imported module in `process::exit`.
+A local function named `process` leaves that module visible.
+A record struct declares a type. A tuple struct or unit struct also declares a value constructor.
+An inline module has its own imports, even inside a block. Its declarations take precedence over `use super::*`.
 
 A rule can inspect a [macro group](parser.md#inspect-a-macro-argument) that parses as one expression.
 For example, `method unwrap` finds `x.unwrap()` in `println!("{}", x.unwrap())`.
@@ -227,6 +234,8 @@ A completely disabled initial selection captured no syntax. Enabling a rule then
 An identical tree shares the previous findings with zero lint evaluations. Equal bytes also permit reuse within one grammar and edition.
 After an edit, the evaluator compares siblings at the same position from either end of each changed parent.
 It reuses an item only when the original bytes match. It can reuse a method inside a changed implementation or module.
+It compares the imports of the two aligned modules before it reuses their children.
+If an import changes, it checks each dependent item again. An unchanged inline module without `use super::*` can keep its findings.
 Each reused subtree counts once. Items that do not align can require a new check. A different grammar or edition requires a clean check.
 
 A retained result records directives, matches, unfulfilled expectations, and external module declarations in evaluation order.
@@ -245,8 +254,10 @@ An incomplete update leaves the previous result available to its readers. A call
 A v1 predicate can reuse matches when its qualified name, attribute name, `including(cfg_attr)` and `without(reason)` settings agree.
 The new policy supplies the message, severity, and definition location. The evaluator checks retained expectations against the new rule identities and levels.
 
-Changing messages, reordering rules, or disabling rules requires no syntax walk.
-A new or changed predicate requires one walk of the retained tree. Only new, changed, or newly enabled predicates run.
+Changing messages or severity requires no syntax walk when the same patterns remain active in the same order.
+If the new selection includes syntax rules, a change of patterns or rule order requires a clean check.
+For attribute rules alone, reordering or disabling rules requires no syntax walk.
+A new or changed attribute predicate requires one walk of the retained tree. Only new, changed, or newly enabled predicates run.
 Enabling `sr::unfulfilled_expectation` also requires a walk to recover scopes that previously produced no finding.
 A policy with every rule disabled skips the source. The next active policy starts a clean check.
 
