@@ -581,8 +581,6 @@ pub struct Typed<'a> {
     types: &'a Types<'a>,
     /// The function, the constant, the static or the argument of a macro.
     function: SyntaxNode<'a>,
-    /// The impl or the trait that holds the function directly.
-    owner: Option<SyntaxNode<'a>>,
     file: usize,
     /// The place of the function for the solver.
     at: At,
@@ -637,15 +635,6 @@ impl<'a> Typed<'a> {
                 }
             }
         }
-        // The item around the function is its impl or its trait, when it holds the function directly.
-        let mut before = types
-            .items
-            .range((file, 0)..(file, range.start))
-            .rev()
-            .map(|(_, item)| *item);
-        let owner = before.find(|item| range.end <= item.range().end).filter(|item| {
-            (has(*item, "impl") || has(*item, "trait")) && item.child_nodes().any(|m| m.range() == range)
-        });
         let holder = types.holder(file, function)?;
         let w = types.world.borrow();
         let site = w.site(holder)?;
@@ -665,7 +654,6 @@ impl<'a> Typed<'a> {
         Some(Self {
             types,
             function,
-            owner,
             file,
             at,
             locals,
@@ -1008,12 +996,18 @@ impl<'a> Typed<'a> {
 
     // Paths.
 
-    /// What the names of a path name at byte `at` of the file: a type or, with `value`, a function or a constant. An
-    /// argument of a macro with a body of its own names no item of the crate here.
+    /// The item that a path names at byte `at`. With `value`, look up a function or a constant.
+    /// A generic parameter hides an outer item in the same namespace. A macro argument with its own body
+    /// cannot name an item of the crate here.
     #[must_use]
     pub fn named(&self, at: usize, names: &[&str], value: bool) -> Option<Named> {
         let (krate, file, item) = self.scope(at);
-        let named = krate.named(file, item, names, value);
+        let scope = krate.scope(file, item)?;
+        let w = self.types.world.borrow();
+        if w.path_param(self.at.d, krate, Some(scope), names, value).is_some() {
+            return None;
+        }
+        let named = krate.named_in(scope, names, value);
         named.filter(|named| std::ptr::eq(krate, self.types.facts) || !matches!(named, Named::Local(..)))
     }
 
@@ -1225,12 +1219,10 @@ impl<'a> Typed<'a> {
     /// Whether a path names a `const` parameter of the function or of the impl or the trait around it.
     #[must_use]
     pub fn parameter(&self, path: SyntaxNode<'_>) -> bool {
-        let lists = self.owner.into_iter().chain([self.function]);
-        lists.filter_map(|item| child(item, N::Generics)).any(|list| {
-            let words = list.tokens().filter_map(|(_, r)| list.slice(r));
-            let words: Vec<_> = words.filter(|w| !w.trim().is_empty()).collect();
-            words.windows(2).any(|pair| *pair == ["const", text(path)])
-        })
+        let (krate, file, item) = self.scope(path.range().start);
+        let w = self.types.world.borrow();
+        w.path_param(self.at.d, krate, krate.scope(file, item), &[text(path)], true)
+            .is_some()
     }
 
     /// The type of a place that the function writes, also in a macro group: `self`, the local or the constant or

@@ -1078,6 +1078,35 @@ impl<'a> World<'a> {
         None
     }
 
+    /// A generic parameter hides the surrounding module's bindings in its namespace. Block items are nearer.
+    pub(crate) fn path_param(
+        &self,
+        d: D,
+        krate: &Crate<'_>,
+        scope: Option<usize>,
+        names: &[&str],
+        value: bool,
+    ) -> Option<[u32; 2]> {
+        let first = *names.first()?;
+        let name = first.strip_prefix("r#").unwrap_or(first);
+        let (words, constant) = self.param_words(d, name)?;
+        let value = value && names.len() == 1;
+        if constant != value {
+            return None;
+        }
+        if let Some(scope) = scope
+            && let Some(module) = krate.normal(scope)
+            && scope != module
+        {
+            let found = krate.named_in(scope, &[name], value);
+            let mut blocks = krate.around(Some(scope)).take_while(|s| *s != module);
+            if blocks.any(|s| krate.bound(s).any(|(n, (item, _))| n == name && *item == found)) {
+                return None;
+            }
+        }
+        Some(words)
+    }
+
     /// The node of the generic parameter with a name of an item or of its holders, with the site of the item that has it.
     pub(crate) fn parameter(&self, d: D, name: &str) -> Option<(Site, Id)> {
         let holders = std::iter::successors(Some(d), |d| Some(self.cx.holder(*d))).take_while(|d| *d != NO);
@@ -1235,10 +1264,10 @@ impl<'a> World<'a> {
             let this = self.this(at.d);
             return (Res::Type(if self.infer { self.cx.normal(this) } else { this }), 1);
         }
-        if let Some(p) = self.param(at.d, first) {
-            return (Res::Type(p), 1);
-        }
         let (krate, scope) = (self.src.krate, self.src.names(at));
+        if let Some(words) = self.path_param(at.d, krate, scope, names, last) {
+            return (Res::Type(self.make(K::Param, &words, &[])), 1);
+        }
         let look = |path: &[&str], value| krate.named_in(scope?, path, value);
         for n in (1..=names.len()).rev() {
             let (path, value) = (&names[..n], last && n == names.len());
