@@ -1059,13 +1059,19 @@ impl<'a> World<'a> {
     }
 
     /// The generic parameter with a name of an item or of its holders.
-    pub(crate) fn param(&mut self, mut d: D, name: &str) -> Option<T> {
+    pub(crate) fn param(&mut self, d: D, name: &str) -> Option<T> {
+        let (words, _) = self.param_words(d, name)?;
+        Some(self.make(K::Param, &words, &[]))
+    }
+
+    /// The index and name of a generic parameter, and whether it is a constant.
+    fn param_words(&self, mut d: D, name: &str) -> Option<([u32; 2], bool)> {
         let name = self.cx.s.names.find(name)?;
         while d != NO {
-            let def = *self.cx.s.def(d);
-            let mut own = self.cx.s.list(def.generics).iter().step_by(3);
-            if let Some(i) = own.position(|n| *n == name) {
-                return Some(self.make(K::Param, &[def.before + row(i), name], &[]));
+            let def = self.cx.s.def(d);
+            let own = self.cx.s.list(def.generics).chunks_exact(3);
+            if let Some((i, p)) = own.enumerate().find(|(_, p)| p[0] == name) {
+                return Some(([def.before + row(i), name], p[1] & 3 == 1));
             }
             d = self.cx.holder(d);
         }
