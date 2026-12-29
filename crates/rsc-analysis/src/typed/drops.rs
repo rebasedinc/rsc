@@ -299,13 +299,14 @@ impl<'a> Types<'a> {
                 let variants = self.variants(w, t, pointer, depth);
                 let mut all = Size::join(variants.iter().copied());
                 all.bytes = variants.iter().map(|v| v.bytes).max().unwrap_or(0);
-                // A `packed` representation removes the padding.
-                let packed = |a: SyntaxNode<'_>| a.kind() == N::Attribute && text(a).contains("packed");
-                if self.item(of).is_some_and(|(_, item)| item.child_nodes().any(packed)) {
-                    all.align = 1;
+                if w.cx.s.kind(of) == Kind::Struct {
+                    // A record omits both `repr(packed)` and the valid range of the struct.
+                    let packed = |a: SyntaxNode<'_>| a.kind() == N::Attribute && text(a).contains("packed");
+                    if self.item(of).is_none_or(|(_, item)| item.child_nodes().any(packed)) {
+                        all.align = 1;
+                    }
+                    all.niche |= !w.cx.s.flag(of, LOCAL);
                 }
-                // The store does not know the valid range of a type of another crate.
-                all.niche |= !w.cx.s.flag(of, LOCAL) && w.cx.s.kind(of) == Kind::Struct;
                 // An enum whose fields have no niche keeps its tag beside the largest variant.
                 if variants.len() > 1 {
                     all.bytes = all.bytes.saturating_add(u64::from(!all.niche));
