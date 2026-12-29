@@ -1078,6 +1078,7 @@ impl<'a> Typed<'a> {
                 self.types.definition(file, start)
             }
             Some(Named::Local(file, start)) => self.types.world.borrow().local(file, start),
+            Some(Named::Foreign(path)) if primitive_path(&path).is_some() => return false,
             Some(Named::Foreign(path)) => self.types.store().path(&path, false),
             _ => return false,
         };
