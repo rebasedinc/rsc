@@ -194,6 +194,16 @@ fn code_of_functions() {
     }
 }
 
+/// A cursor must name a valid byte range. A reversed range used to duplicate part of the draft.
+#[test]
+fn invalid_cursor() {
+    let text = "fn café() {}";
+    let end = text.find('é').expect("multibyte name") + 'é'.len_utf8();
+    for range in [end..end - 2, end - 1..end, end..text.len() + 1] {
+        assert!(Draft::read("lib.rs", text, range, EDITION, &cfg, |_, _| ()).is_none());
+    }
+}
+
 /// Contract: the list after a `.`, a `Type::` or a `Trait::` holds the names that the compiler accepts there, also in a
 /// statement that is not complete. A type that is not known gives no list. Defect: the editor offers a name that does
 /// not compile, or it offers none while a person writes.
@@ -204,6 +214,11 @@ fn names() {
         ("let s = S::new(1); s.«»\n let b = 1;", Some("a is_ok ok")),
         ("let s = S::new(1); let b = s.«»\n E::first();", Some("a is_ok ok")),
         ("let s = S::new(1); s.«is»;", Some("is_ok")),
+        // The cursor replaces a longer name. The original end can be past the end of the shortened item.
+        (
+            "let mut café = [1u8]; café.«select_nth_unstable_by_key»();",
+            Some("select_nth_unstable_by_key"),
+        ),
         // A condition takes a `bool`.
         ("let s = S::new(1); if s.«» {}", Some("a is_ok= ok=")),
         ("let s = S::new(1); if s.«»", Some("a is_ok= ok=")),

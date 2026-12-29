@@ -181,7 +181,8 @@ impl Table {
     fn add(&mut self, at: u32, hash: impl Fn(u32) -> u64) {
         if self.count * 2 >= self.own.len() {
             let old = std::mem::take(&mut self.own);
-            self.own = vec![NO; (old.len() * 2).max(1 << 10)];
+            let slots = if old.is_empty() { 1 << 10 } else { old.len() * 2 };
+            self.own = vec![NO; slots];
             self.count = 0;
             old.into_iter()
                 .filter(|at| *at != NO)
@@ -335,6 +336,8 @@ pub(crate) fn constant_type(flag: u32) -> Option<u32> {
 pub struct Terms {
     words: Rows<u32>,
     table: Table,
+    /// The local slots of the definitions while the editor adds terms for one draft.
+    definitions: Vec<u32>,
     stack: Vec<u32>,
 }
 
@@ -351,8 +354,26 @@ impl Terms {
         Self {
             words: Rows::new(words),
             table: Table::default(),
+            definitions: Vec::new(),
             stack: Vec::new(),
         }
+    }
+
+    /// Keep the slots of the definitions separate. A draft can then drop its slots without indexing the definitions again.
+    pub(crate) fn keep(&mut self) -> (usize, usize) {
+        self.definitions = std::mem::take(&mut self.table.own);
+        self.table.count = 0;
+        self.stack = Vec::new();
+        (self.words.own.len(), self.words.own.capacity())
+    }
+
+    /// Drop the terms of the draft and return any extra space that its words needed.
+    pub(crate) fn release(&mut self, (len, capacity): (usize, usize)) {
+        self.words.own.truncate(len);
+        self.words.own.shrink_to(capacity);
+        self.table.own = Vec::new();
+        self.table.count = 0;
+        self.stack = Vec::new();
     }
 
     /// Build the table, and add the terms that each store has.
@@ -467,11 +488,20 @@ impl Terms {
             let at = at as usize;
             self.words[at] == head && self.words.slice(at + 1, parts.len()) == parts
         };
-        let at = self.table.find(hash.finish(), same).unwrap_or_else(|| {
+        let hash = hash.finish();
+        let found = self
+            .table
+            .find(hash, same)
+            .or_else(|| Table::probe(&self.definitions, hash, same).ok());
+        let at = found.unwrap_or_else(|| {
             let at = self.words.extend(&[head]);
             self.words.extend(parts);
             let words = &self.words;
             let hash = |at: u32| Fx::of(words.slice(at as usize, 1 + (words[at as usize] >> SIZE) as usize));
+            // A draft indexes only one item. Start with room for 32 terms.
+            if !self.definitions.is_empty() && self.table.own.is_empty() {
+                self.table.own = vec![NO; 64];
+            }
             self.table.add(at, hash);
             at
         });

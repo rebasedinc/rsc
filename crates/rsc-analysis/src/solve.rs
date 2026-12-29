@@ -167,9 +167,15 @@ const FUEL: u32 = 100_000;
 
 impl Cx {
     pub(crate) fn new(s: Store) -> Self {
+        let k = Known::new(&s);
+        Self::with(s, k)
+    }
+
+    /// An empty solver over definitions that already have their language items.
+    pub(crate) fn with(s: Store, k: Known) -> Self {
         let env: Rc<[T]> = Rc::new([]);
         Self {
-            k: Known::new(&s),
+            k,
             s,
             vars: Vec::new(),
             log: Vec::new(),

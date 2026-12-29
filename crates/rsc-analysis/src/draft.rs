@@ -18,6 +18,7 @@ use crate::{
     body::*,
     lower::*,
     outline::outline,
+    solve::Cx,
     store::*,
     typed::{
         syntax::{child, has, words},
@@ -225,7 +226,7 @@ pub struct Draft {
 impl Draft {
     /// Give `take` the innermost item around the name at `cursor` in the text of a file, and the tree of that text with
     /// another name at the cursor. An empty cursor stands where a name can come next, or behind the end of an expression.
-    /// Each `cfg` attribute around the cursor counts as true.
+    /// Each `cfg` attribute around the cursor counts as true. An invalid UTF-8 byte range gives no draft.
     pub fn read<R>(
         path: &str,
         source: &str,
@@ -234,17 +235,20 @@ impl Draft {
         cfg: &dyn Fn(&str, Option<&str>) -> Option<bool>,
         take: impl FnOnce(&Self, &SyntaxTree<'_>) -> R,
     ) -> Option<R> {
-        let (before, after) = (source.get(..cursor.start)?, source.get(cursor.end..)?);
+        let (before, rest) = source.split_at_checked(cursor.start)?;
+        let (_, after) = rest.split_at_checked(cursor.end.checked_sub(cursor.start)?)?;
         let ended = cursor.is_empty() && before.trim_end().ends_with(|c| word(c) || ")]}?\"'".contains(c));
         // A name at the end of a line stands before the `;` that nobody wrote yet.
         let line = after.trim_start_matches([' ', '\t', '\r']);
         let ends = line.starts_with('\n') && line.trim_start().starts_with(word);
-        let name = match (ended, ends) {
-            (true, _) => String::new(),
-            (_, true) => [CURSOR, ";"].concat(),
-            _ => CURSOR.to_owned(),
+        let changed;
+        let (text, len) = if ended {
+            (source, 0)
+        } else {
+            let end = if ends { ";" } else { "" };
+            changed = [before, CURSOR, end, after].concat();
+            (changed.as_str(), CURSOR.len() + end.len())
         };
-        let text = [before, &name, after].concat();
         let tree = parse(text.as_bytes(), edition);
         let hidden = rsc_resolve::hiding(&tree, cursor.start, cfg);
         if !hidden.is_empty() {
@@ -256,8 +260,8 @@ impl Draft {
         }
         let (mut item, mut node) = (None, tree.root());
         let (mut inside, mut generics, mut place) = (Vec::new(), Vec::new(), Place::Value);
-        let holds = |n: &Range<usize>| n.start <= cursor.start && cursor.end < n.end;
-        while let Some(next) = node.child_nodes().find(|n| holds(&n.range())) {
+        // The replacement starts at the same byte. Its end can move.
+        while let Some(next) = node.child_nodes().find(|n| n.range().contains(&cursor.start)) {
             place = match next.kind() {
                 N::Attribute | N::Visibility => Place::Any,
                 _ if place == Place::Any || has(next, "use") => Place::Any,
@@ -304,7 +308,7 @@ impl Draft {
         let draft = Self {
             path: path.to_owned(),
             start,
-            name: (cursor.len(), name.len()),
+            name: (cursor.len(), len),
             cursor: row(cursor.start - start),
             places: (item.into_iter().flat_map(SyntaxNode::descendants))
                 .filter(|n| n.kind() == N::Item)
@@ -386,6 +390,8 @@ pub struct Drafts<'a> {
     source: &'a Source<'a>,
     cfg: &'a dyn Fn(&str, Option<&str>) -> Option<bool>,
     world: Option<World<'a>>,
+    /// The length and capacity of the words of the definitions.
+    words: (usize, usize),
     /// Each item by the number of its file and its first byte in the source: its place in the engine.
     places: Map<(u32, u32), (usize, usize)>,
     names: Holders,
@@ -395,8 +401,8 @@ impl<'a> Drafts<'a> {
     /// The definitions of a crate over the store of the other crates.
     #[must_use]
     pub fn new(source: &'a Source<'a>, store: Store, cfg: &'a dyn Fn(&str, Option<&str>) -> Option<bool>) -> Self {
-        let mut world = World::new(store, source);
-        (world.types, world.consts) = (Vec::new(), Vec::new());
+        let mut world = World::new(store, source).definitions();
+        let words = world.cx.s.t.keep();
         let (mut places, mut near) = (Map::default(), 0);
         for (file, ast) in (0..).zip(&*source.files) {
             for id in (0..pos(ast.nodes.len())).filter(|id| ast.get(*id).kind == A::StItem) {
@@ -411,6 +417,7 @@ impl<'a> Drafts<'a> {
             cfg,
             names: world.holders(),
             world: Some(world),
+            words,
             places,
         }
     }
@@ -464,9 +471,8 @@ impl<'a> Drafts<'a> {
             world.cx.clear();
         }
         let answer = ask(&mut world, &answers, At { file, start, d }, &tree);
-        world.cx.clear();
-        world.types.clear();
-        world.consts.clear();
+        let mut world = world.definitions();
+        world.cx.s.t.release(self.words);
         self.world = Some(world.over(self.source));
         Some(answer)
     }
@@ -632,6 +638,16 @@ fn parent(ast: &Ast<'_>, id: Id) -> Option<Id> {
 }
 
 impl<'a> World<'a> {
+    /// Drop each reference to a temporary term before another draft can use its number.
+    fn definitions(mut self) -> Self {
+        self.cx = Cx::with(self.cx.s, self.cx.k);
+        self.types = Vec::new();
+        self.consts = Vec::new();
+        self.scope = self.cx.env.clone();
+        self.scopes = Map::default();
+        self
+    }
+
     fn defined(&self, d: D) -> Defined {
         let s = &self.cx.s;
         let place = match s.recorded(d) {
@@ -806,5 +822,44 @@ impl<'a> World<'a> {
         let ast = self.src.ast(site.file);
         let mut params = ast.kids(site.id).iter().filter(|p| ast.get(**p).kind == A::FnParam);
         bound(site.file, ast.kid(*params.nth(i)?, 0))
+    }
+}
+
+/// A draft keeps only the types of the definitions. A closure in each request used to grow the store without limit.
+#[test]
+fn release_draft_types() {
+    use rsc_resolve::{Input, expand::Expanded};
+
+    let cfg = |_: &str, _: Option<&str>| Some(false);
+    let input = Input {
+        edition: Edition::E2024,
+        crates: &[],
+        cfg: &cfg,
+    };
+    let store = Store::default();
+    let load = |_: &str| Some(&b"fn f() {}"[..]);
+    let expanded = Expanded::read("case", "lib.rs", input, &store, load, || false).expect("one file");
+    let krate = expanded.facts();
+    let source = Source::new(&krate);
+    let mut drafts = Drafts::new(&source, store, &cfg);
+    let retained = |drafts: &Drafts<'_>| {
+        let cx = &drafts.world.as_ref().expect("definitions").cx;
+        (cx.s.t.size(), cx.closures.len())
+    };
+    let definitions = retained(&drafts);
+    for (value, name, ty) in [
+        ("1u8", "a", Some("[u8; 3]")),
+        ("1u8", "b", None),
+        ("true", "a", Some("[bool; 3]")),
+    ] {
+        let text = format!("fn f() {{ let a = (|| [{value}; 3])(); {name} }}");
+        let expected = ty.map(|t| Named::Local(13..14, Some(t.to_owned())));
+        let at = text.len() - 2;
+        let answer = Draft::read("lib.rs", &text, at..at, input.edition, &cfg, |draft, _| {
+            drafts.named(draft, true)
+        })
+        .expect("valid cursor");
+        assert_eq!(answer, expected);
+        assert_eq!(retained(&drafts), definitions);
     }
 }
