@@ -62,6 +62,16 @@ fn any(mut parts: impl Iterator<Item = Option<bool>>) -> Option<bool> {
 }
 
 impl World<'_> {
+    /// An ordinary impl cannot prove a const bound. A record omits the modifiers on bounds.
+    fn ordinary_bounds(&self, d: D) -> bool {
+        let Some(site) = self.site(d) else { return false };
+        let ast = self.src.ast(site.file);
+        let item = ast.item_of(site.id);
+        let end = if item.body == NONE { u32::MAX } else { ast.lo(item.body) };
+        let mut header = (item.first..site.id).map(|id| ast.get(id)).take_while(|n| n.lo < end);
+        !header.any(|n| n.kind == A::Bound && self.src.text(site.file, (n.a, n.b)).contains("const"))
+    }
+
     /// Whether a function with the arguments `args` also takes the type `ty` for the part `at` of its signature. The
     /// type of that part is a generic parameter with a bound, and no other part changes.
     fn takes(&mut self, d: D, args: T, at: usize, ty: T) -> bool {
@@ -318,15 +328,32 @@ impl<'a> Typed<'a> {
 
     /// Whether the callee also takes an argument of the type `ty` instead of this one, as the pinned
     /// `needless_borrows_for_generic_args` reads it: a generic parameter with a bound is the type of the parameter, `ty`
-    /// meets each bound, and no other part of the signature changes.
+    /// meets each bound, and no other part of the signature changes. A const call needs a visible declaration
+    /// without a const bound.
     #[must_use]
     pub fn takes(&self, argument: SyntaxNode<'_>, ty: &Ty) -> bool {
         let found = self.own(argument).and_then(|argument| {
-            let call = self.above(argument).pop()?;
+            let mut chain = self.above(argument);
+            let call = chain.pop()?;
             let index = call.child_nodes().position(|n| n.range() == argument.range())?;
             let method = crate::method_name(call).is_some();
             let (d, args) = self.callee(if method { call } else { call.child_nodes().next()? })?;
+            // A closure has its own context. Only the count in `[value; count]` must be constant.
+            let mut context = chain.iter().rev().copied().take_while(|n| !closure(*n));
+            let constant = context.any(|n| match n.kind() {
+                N::Item => words(n).any(|(_, word)| matches!(word, "const" | "static")),
+                N::Expression => has(n, "const"),
+                N::Aggregate if has(n, ";") => n
+                    .child_nodes()
+                    .last()
+                    .is_some_and(|len| len.range().contains(&call.range().start)),
+                N::Argument | N::Generics | N::Type => true,
+                _ => false,
+            });
             let mut w = self.world();
+            if constant && !w.ordinary_bounds(d) {
+                return None;
+            }
             let ty = self.types.term(&mut w, ty, self.at.d);
             Some(index > 0 && w.takes(d, args, index + usize::from(method), ty))
         });
