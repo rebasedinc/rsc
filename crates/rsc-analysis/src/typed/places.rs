@@ -48,7 +48,10 @@ fn is_stable(terms: &Terms, stated: T, fixed: bool) -> bool {
 /// A closure or an async block has its own result.
 fn closure(n: SyntaxNode<'_>) -> bool {
     n.kind() == N::Expression
-        && matches!(n.tokens().next().and_then(|(_, r)| n.source().get(r)), Some(b"|" | b"move" | b"async"))
+        && matches!(
+            n.tokens().next().and_then(|(_, r)| n.source().get(r)),
+            Some(b"|" | b"move" | b"async")
+        )
 }
 
 /// The answer for a value with these parts: `true` when one part says so.
