@@ -599,7 +599,7 @@ impl<'a> Typed<'a> {
     /// none.
     #[must_use]
     pub fn of(types: &'a Types<'a>, file: usize, function: SyntaxNode<'a>) -> Option<Self> {
-        let (range, locals) = (function.range(), Locals::in_crate(function, types.facts, file));
+        let locals = Locals::in_crate(function, types.facts, file);
         let body = if function.kind() == N::Argument {
             function
         } else if has(function, "fn") {
