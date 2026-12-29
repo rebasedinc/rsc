@@ -448,7 +448,13 @@ fn test() {
     updated
         .verify_example(
             "workspace::no_exit",
-            &[at("exit(0)"), at("exit(2)"), at("exit(3)"), at("exit(4)"), at("exit(5)")],
+            &[
+                at("exit(0)"),
+                at("exit(2)"),
+                at("exit(3)"),
+                at("exit(4)"),
+                at("exit(5)"),
+            ],
         )
         .unwrap();
     assert_eq!(updated.findings(), rules.check(&next, Limits::default()).unwrap());
