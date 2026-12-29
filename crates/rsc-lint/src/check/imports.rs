@@ -113,6 +113,17 @@ fn module(node: SyntaxNode<'_>) -> bool {
     }
 }
 
+// A parameter binds its name throughout the item, including its associated items.
+fn bindings(owner: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    if owner.kind() == NodeKind::Block || module(owner) {
+        Some(owner)
+    } else if owner.kind() == NodeKind::Item {
+        owner.child_nodes().find(|n| n.kind() == NodeKind::Generics)
+    } else {
+        None
+    }
+}
+
 /// Bindings are visible throughout their scope, even before the declaration.
 #[derive(Debug, PartialEq)]
 struct Scope<'t> {
@@ -124,7 +135,7 @@ struct Scope<'t> {
 
 impl<'t> Scope<'t> {
     fn read(body: SyntaxNode<'_>, source: &'t [u8]) -> Self {
-        let block = body.kind() == NodeKind::Block;
+        let block = matches!(body.kind(), NodeKind::Block | NodeKind::Generics);
         let mut inherits = block;
         let mut names = BTreeMap::new();
         let items = || body.child_nodes().filter(|n| n.kind() == NodeKind::Item);
@@ -140,7 +151,18 @@ impl<'t> Scope<'t> {
             }
         }
         let mut local = BTreeSet::new();
-        if inherits {
+        if body.kind() == NodeKind::Generics {
+            for child in body.children() {
+                let (space, range) = match child {
+                    Element::Node(n) if n.kind() == NodeKind::TypeParameter => (Space::Type, n.range()),
+                    // A const parameter has a direct name token. Its type and default have their own nodes.
+                    Element::Token(Kind::Ident | Kind::RawIdent, r) => (Space::Value, r),
+                    _ => continue,
+                };
+                let name = &source[range];
+                local.insert((space, name.strip_prefix(b"r#").unwrap_or(name)));
+            }
+        } else if inherits {
             for item in items() {
                 declared(item, source, &mut local);
             }
@@ -184,11 +206,11 @@ impl<'t> Imports<'t> {
             self.type_at = Some(owner.range().start);
             return;
         }
-        if owner.kind() != NodeKind::Block && !module(owner) {
+        let Some(body) = bindings(owner) else {
             return;
-        }
-        let scope = Scope::read(owner, source);
-        if !scope.block || !scope.names.is_empty() || !scope.declared.is_empty() {
+        };
+        let scope = Scope::read(body, source);
+        if body.kind() != NodeKind::Block || !scope.names.is_empty() || !scope.declared.is_empty() {
             let range = owner.range();
             self.scopes
                 .truncate(self.scopes.partition_point(|(end, _)| *end > range.start));
@@ -267,17 +289,17 @@ impl<'t> Imports<'t> {
         }
     }
 
-    /// Compare only aligned modules on the path of an edit. The walk just entered `owner`.
+    /// Compare only aligned scopes on the path of an edit. The walk just entered `owner`.
     pub(crate) fn changed(&self, owner: SyntaxNode<'_>, prior: SyntaxNode<'_>) -> bool {
         if !self.enabled || !matches!(owner.kind(), NodeKind::File | NodeKind::Item) {
             return false;
         }
-        match (module(owner), module(prior)) {
-            (true, true) => self
+        match (bindings(owner), bindings(prior)) {
+            (Some(_), Some(old)) => self
                 .scopes
                 .last()
-                .is_none_or(|(_, current)| *current != Scope::read(prior, prior.source())),
-            (false, false) => false,
+                .is_none_or(|(_, current)| *current != Scope::read(old, prior.source())),
+            (None, None) => false,
             _ => true,
         }
     }

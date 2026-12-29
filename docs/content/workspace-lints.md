@@ -63,8 +63,9 @@ If a nested function tries to capture that variable, Rust reports E0434. The cal
 A block import, function, constructor, constant or static named `exit` hides the imported value throughout the block.
 These calls still match `call exit`. They do not match `call std::process::exit`.
 
-A local module or type named `process` hides the imported module in `process::exit`.
-A local function named `process` leaves that module visible.
+A local module, type or type parameter named `process` hides the imported module in `process::exit`.
+A trait or implementation parameter also applies inside its methods.
+A function or const parameter named `process` leaves the module visible.
 A record struct declares a type. A tuple struct or unit struct also declares a value constructor.
 An inline module has its own imports, even inside a block. Its declarations take precedence over `use super::*`.
 

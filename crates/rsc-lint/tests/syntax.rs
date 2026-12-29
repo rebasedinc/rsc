@@ -416,6 +416,54 @@ fn qualified_imports() {
     assert_eq!(updated.findings(), rules.check(&after, limits).unwrap());
 }
 
+/// A renamed parameter hides a module even inside an unchanged method.
+/// Expanding the hidden import gave a false warning on both fresh and reused methods.
+#[test]
+fn generic_parameters_hide_imports() {
+    let rules = compile(b"v1 workspace::exit call std::process::exit => Return an error.\n");
+    let source = "use std::process;
+trait Exit { fn exit(_: i32); }
+trait Run<another: Exit> { fn quit() { process::exit(1); } }
+fn real() { process::exit(2); }
+";
+    let changed = source.replace("another", "process");
+    let [before, after] = [source, &changed].map(|s| parse(s.as_bytes(), Edition::E2024));
+    let limits = Limits::default();
+    let saved = rules.check_file(&before, limits).unwrap();
+    let updated = saved.update(&after, limits).unwrap();
+    let calls = [89..102, 123..136];
+    saved.verify_example("workspace::exit", &calls).unwrap();
+    updated.verify_example("workspace::exit", &calls[1..]).unwrap();
+    assert_eq!(updated.findings(), rules.check(&after, limits).unwrap());
+    assert_eq!(updated.update(&before, limits).unwrap().findings(), saved.findings());
+}
+
+/// A const parameter hides an imported value inside a method. It leaves an imported module visible.
+#[test]
+fn const_parameters_hide_only_values() {
+    let rules = compile(
+        b"v1 workspace::size path limits::N => Select a size.\nv1 workspace::exit call std::process::exit => Return an error.\n",
+    );
+    let source = "mod limits { pub const N: usize = 1; }
+        use limits::N;
+        use std::process;
+        trait Count<const N: usize, const process: usize> {
+            fn size() -> usize { N }
+            fn stop() { process::exit(1); }
+        }
+        fn outside() -> usize { N }";
+    let tree = parse(source.as_bytes(), Edition::E2024);
+    let found = rules.check(&tree, Limits::default()).unwrap();
+    assert_eq!(
+        rows(&found, source),
+        [
+            ("workspace::size", "limits::N"),
+            ("workspace::exit", "process::exit"),
+            ("workspace::size", "N")
+        ]
+    );
+}
+
 /// A local hides a value import in its scope. Expanding the local as the import gave a false project warning.
 /// A function before the local can call the import. After the local, the same call gives E0434.
 #[test]
