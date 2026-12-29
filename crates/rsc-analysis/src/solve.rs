@@ -88,7 +88,8 @@ enum Proj {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Closure {
     pub(crate) sig: T,
-    pub(crate) future: bool,
+    /// The signature before inference, or `NO` for an async block. Its input types can still contain variables.
+    pub(crate) declared: T,
 }
 
 macro_rules! known {
@@ -923,7 +924,7 @@ impl Cx {
         let t = self.at(t);
         match self.s.t.kind(t) {
             K::FnPtr => Some(t),
-            K::Closure => self.closure(t).filter(|c| !c.future).map(|c| c.sig),
+            K::Closure => self.closure(t).filter(|c| c.declared != NO).map(|c| c.sig),
             K::FnDef => {
                 let sig = self.declared(self.s.t.def(t));
                 let sig = if sig == NO { return None } else { self.s.t.subst(sig, t) };
@@ -934,7 +935,7 @@ impl Cx {
     }
 
     /// The signature of a closure or an `async` block.
-    fn closure(&self, t: T) -> Option<Closure> {
+    pub(crate) fn closure(&self, t: T) -> Option<Closure> {
         let is = self.s.t.kind(t) == K::Closure;
         is.then(|| self.closures.get(self.s.t.word(t, 1) as usize).copied())?
     }
@@ -1013,7 +1014,7 @@ impl Cx {
             return call(self.signature(this));
         }
         if of == k.future {
-            return call(self.closure(this).filter(|c| c.future).map(|c| c.sig));
+            return call(self.closure(this).filter(|c| c.declared == NO).map(|c| c.sig));
         }
         if of == k.tuple {
             return if kind == K::Tuple { known } else { Given::No };

@@ -1676,7 +1676,8 @@ impl<'a> Body<'_, 'a> {
         let sig = self.make(K::FnPtr, &[0], parts);
         let lo = self.w.src.place(self.at.file, lo);
         let number = row(self.w.cx.closures.len());
-        self.w.cx.closures.push(Closure { sig, future });
+        let declared = if future { NO } else { sig };
+        self.w.cx.closures.push(Closure { sig, declared });
         self.make(K::Closure, &[lo, number], &[])
     }
 

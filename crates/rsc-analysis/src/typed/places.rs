@@ -36,6 +36,7 @@ fn is_stable(terms: &Terms, stated: T, fixed: bool) -> bool {
         t = terms.arg(t, 0);
     }
     t != stated
+        && !terms.has(t, VAR)
         && match terms.kind(t) {
             K::Param => fixed,
             K::Adt => !terms.has(t, if fixed { ERROR } else { ERROR | PARAM }),
@@ -259,9 +260,12 @@ impl<'a> Typed<'a> {
                         given(&mut w, declared, args, known)
                     }
                     None => {
-                        let sig = w.cx.signature(of?)?;
-                        let ty = *w.cx.s.t.args(sig).get(input)?;
-                        stated(&mut w, ty, ty, false)
+                        let of = w.cx.at(of?);
+                        let sig = w.cx.signature(of)?;
+                        let declared = w.cx.closure(of).map_or(sig, |c| c.declared);
+                        let part = |s| w.cx.s.t.args(s).get(input).copied();
+                        let (declared, ty) = (part(declared)?, part(sig)?);
+                        stated(&mut w, declared, ty, false)
                     }
                 }
             }
