@@ -1069,9 +1069,9 @@ impl<'a> World<'a> {
         let name = self.cx.s.names.find(name)?;
         while d != NO {
             let def = self.cx.s.def(d);
-            let own = self.cx.s.list(def.generics).chunks_exact(3);
-            if let Some((i, p)) = own.enumerate().find(|(_, p)| p[0] == name) {
-                return Some(([def.before + row(i), name], p[1] & 3 == 1));
+            let (own, _) = self.cx.s.list(def.generics).as_chunks::<3>();
+            if let Some((i, [_, flag, _])) = own.iter().enumerate().find(|(_, p)| p[0] == name) {
+                return Some(([def.before + row(i), name], flag & 3 == 1));
             }
             d = self.cx.holder(d);
         }
