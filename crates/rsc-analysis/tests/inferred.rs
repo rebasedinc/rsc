@@ -9,7 +9,7 @@ use rsc_analysis::{
     store::{NO, Store},
     typed,
 };
-use rsc_resolve::{Input, expand::Expanded};
+use rsc_resolve::{Input, Named, expand::Expanded};
 use rsc_syntax::{Edition, NodeKind as N, SyntaxNode};
 
 #[path = "../fuzz/check_record.rs"]
@@ -906,6 +906,42 @@ fn recorded_alignment() {
         let store = store_of(&[("dependency", &format!("{repr} {item}"))]);
         let code = "fn f(e: dependency::Error) { «e»; }";
         assert_eq!(ask_with(store, Edition::E2024, code, layout), Some((125, 1)));
+    }
+}
+
+/// A type parameter hides an outer module, but a nearer import wins. Lookup and call selection used to disagree.
+#[test]
+fn parameter_scope() {
+    let outer = "use std::process; trait Exit { fn exit(n: i32); }";
+    for (body, standard) in [
+        ("trait Run<process: Exit> { fn f() { «process::exit»(0) } }", false),
+        ("fn f<process: Exit>() { use std::process; «process::exit»(0) }", true),
+        ("fn f<process: Exit>() { fn process() {} «process::exit»(0) }", false),
+        ("fn f<other: Exit>() { «process::exit»(0) }", true),
+    ] {
+        let answer = ask(&format!("{outer} {body}"), |_, typed, path| {
+            let named = typed.named(path.range().start, &["process", "exit"], true);
+            (named, typed.selects(path, "process::exit"))
+        });
+        let item = standard.then(|| Named::Foreign("std::process::exit".into()));
+        assert_eq!(answer, (item, standard), "{body}");
+    }
+}
+
+/// Only a const parameter hides a bare value. A type parameter used to hide the call, and a comment hid the parameter.
+#[test]
+fn parameter_namespace() {
+    let import = "use std::process::id;";
+    for (body, constant) in [
+        ("fn f<id>() -> u32 { «id»() }", false),
+        ("trait Run<const /* unit */ id: u32> { fn f() -> u32 { «id» } }", true),
+    ] {
+        let answer = ask(&format!("{import} {body}"), |_, typed, path| {
+            let named = typed.named(path.range().start, &["id"], true);
+            (named, typed.selects(path, "process::id"), typed.parameter(path))
+        });
+        let item = (!constant).then(|| Named::Foreign("std::process::id".into()));
+        assert_eq!(answer, (item, !constant, constant), "{body}");
     }
 }
 
