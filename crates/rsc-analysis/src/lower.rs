@@ -368,23 +368,7 @@ impl<'a> World<'a> {
 
     /// The same definitions over another source with the same files.
     pub(crate) fn over<'b>(self, src: &'b Source<'b>) -> World<'b> {
-        World {
-            cx: self.cx,
-            src,
-            sites: self.sites,
-            first: self.first,
-            modules: self.modules,
-            at: self.at,
-            hidden: self.hidden,
-            prelude: self.prelude,
-            infer: self.infer,
-            types: self.types,
-            consts: self.consts,
-            owner: self.owner,
-            around: self.around,
-            scope: self.scope,
-            scopes: self.scopes,
-        }
+        World { src, ..self }
     }
 
     pub(crate) fn site(&self, d: D) -> Option<Site> {
