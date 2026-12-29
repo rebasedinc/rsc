@@ -892,6 +892,82 @@ fn drops() {
     assert_eq!(found, Some((Some(true), Some(false))));
 }
 
+/// A size bound cannot include padding that a packed struct omits. A record used to raise 125 bytes to 128.
+#[test]
+fn recorded_alignment() {
+    let layout = |types: &Types<'_>, typed: &Typed<'_>, n: SyntaxNode<'_>| {
+        let size = types.size(&typed.ty(n)?, 8);
+        Some((size.bytes, size.align))
+    };
+    let item = "pub struct Error(u32, [u8; 121]);";
+    for (repr, size) in [("#[repr(C, packed)]", (125, 1)), ("#[repr(C)]", (128, 4))] {
+        let local = format!("{repr} {item} fn f(e: Error) {{ «e»; }}");
+        assert_eq!(ask(&local, layout), Some(size));
+        let store = store_of(&[("dependency", &format!("{repr} {item}"))]);
+        let code = "fn f(e: dependency::Error) { «e»; }";
+        assert_eq!(ask_with(store, Edition::E2024, code, layout), Some((125, 1)));
+    }
+}
+
+/// A renamed primitive is still a primitive. Treating the import as a type alias hid redundant casts.
+#[test]
+fn primitive_imports() {
+    for (item, alias) in [
+        ("use std::primitive::u32 as Count;", false),
+        ("use core::primitive::u32 as Count;", false),
+        ("type Count = u32;", true),
+        ("use std::os::raw::c_uint as Count;", true),
+        ("use dependency::primitive::u32 as Count;", true),
+    ] {
+        for binding in ["let x = count();", "let x: Count = 0;"] {
+            let code = format!("{item} fn count() -> Count {{ 0 }} fn f() {{ {binding} «x» as u32; }}");
+            assert_eq!(ask(&code, |_, typed, n| typed.aliased(n)), alias, "{code}");
+        }
+    }
+}
+
+/// A closure input must state the reference type. The call itself used to justify an automatic dereference.
+#[test]
+fn closure_inputs() {
+    for (params, stable) in [("|_: &str|", true), ("|_|", false), ("|_: &_|", false)] {
+        let code = format!("fn f(s: String) {{ let read = {params} (); read(«&*s»); }}");
+        let answer = ask(&code, |_, typed, n| typed.expected(n).map(|e| e.deref_stable()));
+        assert_eq!(answer, Some(stable), "{code}");
+    }
+}
+
+/// An ordinary impl satisfies a conditional const bound only outside const evaluation. Removing a borrow broke the call.
+#[test]
+fn const_arguments() {
+    let items = "const trait Show {} const impl Show for &u32 {} impl Show for u32 {}";
+    let conditional = "<T: [const] Show>(x: T)";
+    for (params, body, takes) in [
+        (conditional, "fn f() { take(«&0u32»); }", true),
+        (conditional, "const fn f() { take(«&0u32»); }", false),
+        (conditional, "const X: () = take(«&0u32»);", false),
+        (conditional, "static X: () = take(«&0u32»);", false),
+        (conditional, "fn f() { const { take(«&0u32»); } }", false),
+        (conditional, "const fn f() { let g = || take(«&0u32»); }", true),
+        (conditional, "fn f() { let _ = || const { take(«&0u32»); }; }", false),
+        (conditional, "fn f() { let _ = [(); { take(«&0u32»); 0 }]; }", false),
+        (conditional, "fn f() { let _ = [take(«&0u32»); 2]; }", true),
+        ("<T>(x: T) where T: [const] Show", "const X: () = take(«&0u32»);", false),
+        ("<T: Show>(x: T)", "const fn f() { take(«&0u32»); }", true),
+        (
+            "<T: Show, const N: usize>(x: T)",
+            "const X: () = take::<_, 0>(«&0u32»);",
+            true,
+        ),
+    ] {
+        let code = format!("{items} const fn take{params} {{ std::mem::forget(x); }} {body}");
+        assert_eq!(
+            ask(&code, |_, typed, n| typed.takes(n, &std("u32", &[]))),
+            takes,
+            "{code}"
+        );
+    }
+}
+
 /// Contract: a type implements the traits that the library and the crate state for it. A trait of the crate with the name
 /// of a standard trait is another trait. Defect: an edit does not compile, or it changes the behavior.
 #[test]
