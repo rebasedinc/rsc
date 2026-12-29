@@ -44,6 +44,12 @@ fn is_stable(terms: &Terms, stated: T, fixed: bool) -> bool {
         }
 }
 
+/// A closure or an async block has its own result.
+fn closure(n: SyntaxNode<'_>) -> bool {
+    n.kind() == N::Expression
+        && matches!(n.tokens().next().and_then(|(_, r)| n.source().get(r)), Some(b"|" | b"move" | b"async"))
+}
+
 /// The answer for a value with these parts: `true` when one part says so.
 fn any(mut parts: impl Iterator<Item = Option<bool>>) -> Option<bool> {
     let mut unknown = false;
@@ -222,11 +228,7 @@ impl<'a> Typed<'a> {
             let ty = ty.unwrap_or(Terms::ERROR);
             stated(&mut w, ty, ty, returned)
         };
-        // A closure and an `async` block have a result of their own.
-        let closed = chain.iter().any(|n| {
-            let first = n.tokens().next().and_then(|(_, r)| n.source().get(r));
-            n.kind() == N::Expression && matches!(first, Some(b"|" | b"move" | b"async"))
-        });
+        let closed = chain.iter().copied().any(closure);
         match parent.kind() {
             N::Postfix if text(parent).ends_with(')') => {
                 let index = parent.child_nodes().position(same)?.checked_sub(1)?;

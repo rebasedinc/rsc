@@ -317,6 +317,14 @@ pub(crate) fn primitive(name: &str) -> Option<u32> {
     PRIMS.iter().position(|p| *p == name).map(row)
 }
 
+/// A primitive type at a resolved path in the standard library.
+pub(crate) fn primitive_path(path: &str) -> Option<u32> {
+    match path.rsplit_once("::")? {
+        ("std::primitive" | "core::primitive", name) => primitive(name),
+        _ => None,
+    }
+}
+
 /// The flag of a constant parameter in [`Def::generics`], with the number of its type.
 pub const fn constant_flag(ty: Option<u32>) -> u32 {
     match ty {

@@ -1238,8 +1238,7 @@ impl<'a> World<'a> {
             let (path, value) = (&names[..n], last && n == names.len());
             let mut named = look(path, value);
             if let Some(Named::Foreign(path)) = &named
-                && let Some(("std::primitive" | "core::primitive", name)) = path.rsplit_once("::")
-                && let Some(p) = primitive(name)
+                && let Some(p) = primitive_path(path)
             {
                 return (Res::Type(Terms::prim(p)), n);
             }

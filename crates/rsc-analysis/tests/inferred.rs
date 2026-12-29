@@ -47,16 +47,13 @@ fn ask_with<T>(
         root.descendants()
             .filter(|n| n.range().start <= range.start && range.end <= n.range().end)
     };
-    let function = nodes()
-        .filter(|n| n.kind() == N::Item && n.tokens().any(|(_, r)| source.get(r) == Some("fn")))
-        .last()
-        .expect("a function");
+    let item = nodes().filter(|n| n.kind() == N::Item).last().expect("an item");
     let expression = nodes()
         .find(|n| n.range() == range && n.kind() != N::Statement)
         .expect("a marked expression");
     let code = Source::new(&code);
     let types = Types::new(&facts, &code, store);
-    let typed = Typed::of(&types, 0, function).expect("a function with a body");
+    let typed = Typed::of(&types, 0, item).expect("an item with a body");
     question(&types, &typed, expression)
 }
 
