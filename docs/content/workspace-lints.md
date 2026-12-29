@@ -59,6 +59,7 @@ A rename, `self` in a group and `use super::*` in an inline module count.
 A `use` in a function body, a glob other than `use super::*`, and the imports of another file are not followed. Such a path stays as written.
 A shorter path, such as `call exit`, matches each call of a function named `exit`.
 A parameter or local variable named `exit` hides the import in its scope.
+If a nested function tries to capture that variable, Rust reports E0434. The call still does not match the import.
 A block import, function, constructor, constant or static named `exit` hides the imported value throughout the block.
 These calls still match `call exit`. They do not match `call std::process::exit`.
 

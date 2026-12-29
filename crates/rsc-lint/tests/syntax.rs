@@ -417,7 +417,7 @@ fn qualified_imports() {
 }
 
 /// A local hides a value import in its scope. Expanding the local as the import gave a false project warning.
-/// A nested function and the next call outside the block still use the import.
+/// A function before the local can call the import. After the local, the same call gives E0434.
 #[test]
 fn locals_hide_imports_in_their_own_scope() {
     let rules = compile(b"v1 workspace::no_exit call std::process::exit => Return an error.\n");
@@ -425,6 +425,7 @@ fn locals_hide_imports_in_their_own_scope() {
 fn run(exit: fn(i32)) { exit(1); }
 fn test() {
     {
+        fn earlier() { exit(0); }
         let exit = |_: i32| {};
         fn inner() { exit(2); }
         exit(3);
@@ -439,7 +440,7 @@ fn test() {
         start..start + 4
     };
     saved
-        .verify_example("workspace::no_exit", &[at("exit(2)"), at("exit(5)")])
+        .verify_example("workspace::no_exit", &[at("exit(0)"), at("exit(5)")])
         .unwrap();
     let edited = source.replace("let exit", "let quit");
     let next = parse(edited.as_bytes(), Edition::E2024);
@@ -447,7 +448,7 @@ fn test() {
     updated
         .verify_example(
             "workspace::no_exit",
-            &[at("exit(2)"), at("exit(3)"), at("exit(4)"), at("exit(5)")],
+            &[at("exit(0)"), at("exit(2)"), at("exit(3)"), at("exit(4)"), at("exit(5)")],
         )
         .unwrap();
     assert_eq!(updated.findings(), rules.check(&next, Limits::default()).unwrap());

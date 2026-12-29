@@ -5,7 +5,7 @@ use std::{
     ops::Range,
 };
 
-use rsc_analysis::Locals;
+use rsc_analysis::{LocalKind, Locals};
 use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode};
 
 use crate::{Form, attribute::trivia};
@@ -196,12 +196,36 @@ impl<'t> Imports<'t> {
         }
     }
 
-    /// An item cannot capture the local bindings of an enclosing function.
+    /// A nested item cannot capture a local. The local still hides a value import at the declaration.
     pub(super) fn item(&mut self, item: SyntaxNode<'t>) {
         if self.enabled {
             let at = item.range().start;
             self.items
                 .truncate(self.items.partition_point(|(n, _)| n.range().end > at));
+            if let Some(&(outer, _)) = self.items.last()
+                && !module(item)
+                && tokens(outer).any(|(_, r)| &outer.source()[r] == b"fn")
+            {
+                let locals = Locals::scope(outer, at);
+                let mut declared = BTreeSet::new();
+                for &index in locals.visible() {
+                    if let Some(local) = locals.get(index)
+                        && matches!(local.kind, LocalKind::Parameter | LocalKind::Binding)
+                    {
+                        declared.insert((Space::Value, &outer.source()[local.name.clone()]));
+                    }
+                }
+                if !declared.is_empty() {
+                    self.scopes.truncate(self.scopes.partition_point(|(end, _)| *end > at));
+                    let scope = Scope {
+                        block: true,
+                        inherits: true,
+                        names: BTreeMap::new(),
+                        declared,
+                    };
+                    self.scopes.push((item.range().end, scope));
+                }
+            }
             self.items.push((item, None));
         }
     }
