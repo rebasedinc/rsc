@@ -1078,12 +1078,13 @@ impl<'a> World<'a> {
         None
     }
 
-    /// A generic parameter hides the surrounding module's bindings in its namespace. Block items are nearer.
+    /// Only bindings inside the declaring item can hide its parameters. For a draft or a macro argument,
+    /// use the declaration in the expanded crate.
     pub(crate) fn path_param(
         &self,
         d: D,
-        krate: &Crate<'_>,
         scope: Option<usize>,
+        written: Option<(&Crate<'_>, usize, usize)>,
         names: &[&str],
         value: bool,
     ) -> Option<[u32; 2]> {
@@ -1094,12 +1095,14 @@ impl<'a> World<'a> {
         if constant != value {
             return None;
         }
+        let expanded = || self.site(d).map(|s| (self.src.krate, s.file as usize, s.start as usize));
         if let Some(scope) = scope
-            && let Some(module) = krate.normal(scope)
-            && scope != module
+            && let Some((krate, file, start)) = written.or_else(expanded)
+            && let Some(outer) = krate.scope(file, start)
+            && scope != outer
         {
             let found = krate.named_in(scope, &[name], value);
-            let mut blocks = krate.around(Some(scope)).take_while(|s| *s != module);
+            let mut blocks = krate.around(Some(scope)).take_while(|s| *s != outer);
             if blocks.any(|s| krate.bound(s).any(|(n, (item, _))| n == name && *item == found)) {
                 return None;
             }
@@ -1265,7 +1268,7 @@ impl<'a> World<'a> {
             return (Res::Type(if self.infer { self.cx.normal(this) } else { this }), 1);
         }
         let (krate, scope) = (self.src.krate, self.src.names(at));
-        if let Some(words) = self.path_param(at.d, krate, scope, names, last) {
+        if let Some(words) = self.path_param(at.d, scope, None, names, last) {
             return (Res::Type(self.make(K::Param, &words, &[])), 1);
         }
         let look = |path: &[&str], value| krate.named_in(scope?, path, value);

@@ -997,6 +997,11 @@ impl<'a> Typed<'a> {
 
     // Paths.
 
+    /// The declaration in the same crate as the written block scopes. A macro argument has none.
+    fn written_item(&self) -> Option<(&'a Crate<'a>, usize, usize)> {
+        (self.function.kind() == N::Item).then(|| (self.types.facts, self.file, self.function.range().start))
+    }
+
     /// The item that a path names at byte `at`. With `value`, look up a function or a constant.
     /// A generic parameter hides an outer item in the same namespace. A macro argument with its own body
     /// cannot name an item of the crate here.
@@ -1005,7 +1010,8 @@ impl<'a> Typed<'a> {
         let (krate, file, item) = self.scope(at);
         let scope = krate.scope(file, item)?;
         let w = self.types.world.borrow();
-        if w.path_param(self.at.d, krate, Some(scope), names, value).is_some() {
+        let parameter = w.path_param(self.at.d, Some(scope), self.written_item(), names, value);
+        if parameter.is_some() {
             return None;
         }
         let named = krate.named_in(scope, names, value);
@@ -1222,7 +1228,7 @@ impl<'a> Typed<'a> {
     pub fn parameter(&self, path: SyntaxNode<'_>) -> bool {
         let (krate, file, item) = self.scope(path.range().start);
         let w = self.types.world.borrow();
-        w.path_param(self.at.d, krate, krate.scope(file, item), &[text(path)], true)
+        w.path_param(self.at.d, krate.scope(file, item), self.written_item(), &[text(path)], true)
             .is_some()
     }
 
