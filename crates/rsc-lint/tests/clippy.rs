@@ -431,7 +431,7 @@ fn with_checked(
         let ext = rsc_analysis::Source::new(&ext);
         let record = rsc_analysis::typed::record("ext", &ext, store.clone()).expect("a complete record");
         let root = store
-            .load("ext", &mut |_: &str| Some(record.types.clone()))
+            .load("ext", &mut |_: &str| Some(record.types.as_slice()))
             .expect("a complete record");
         store.know("crate ext", root);
     }

@@ -6,7 +6,7 @@ use std::{fs, io, path::Path};
 
 use rsc_analysis::{
     SelfKind, Source, Ty, Typed, Types,
-    store::{NO, Store},
+    store::{BadRecord, NO, Record, Store},
     typed,
 };
 use rsc_resolve::{Input, Named, expand::Expanded};
@@ -78,7 +78,7 @@ fn store_of(crates: &[(&str, &str)]) -> Store {
         }
         let record = check_record::with(source, &store, |_, code| typed::record(name, code, store.clone()));
         let record = record.expect("a complete record").types;
-        let load = &mut |of: &str| (of == name).then(|| record.clone());
+        let load = &mut |of: &str| (of == name).then_some(record.as_slice());
         let root = store.load(name, load).expect("a complete record");
         store.know(&format!("crate {name}"), root);
     }
@@ -1640,11 +1640,41 @@ fn macros_of_other_crates() {
     }
 }
 
+/// The compiler and the source writer must agree on v5. A change to field order or sorting invalidates stored records.
+#[test]
+fn record_bytes() {
+    let (standard, _) = Store::standard().export(0).expect("the standard record");
+    assert!(standard == include_bytes!("../src/std.types").as_slice());
+
+    // The path table assigns numbers on first use. A missing place occupies a full pair.
+    let store = store_of(&[("used", "pub struct A; pub struct B; pub struct C;")]);
+    let (types, _) = store
+        .export(store.known("crate used"))
+        .expect("the root and three items");
+    let spots = [Some(("a.rs", 0)), None, Some(("é.rs", 26)), Some(("a.rs", 11))];
+    let record = Record::new(types, spots.into_iter());
+    let words = [0x7273_6305_u32, 4, 0, 0, NO, NO, 1, 26, 0, 11];
+    let mut places = words.map(u32::to_le_bytes).as_flattened().to_vec();
+    places.extend_from_slice("a.rs\0é.rs".as_bytes());
+    assert_eq!(record.places, places);
+}
+
 /// Contract: a damaged record gives an error, or types without a panic. Defect: a file that a crash or a full disk
 /// damaged stops the linter. The corpus holds changes that did this, and the fuzz target `record` looks for more.
 #[test]
 fn damaged_records() -> io::Result<()> {
     let record = &check_record::record().types;
+    let read = &mut |name: &str| (name == "used").then_some(record.as_slice());
+    assert_eq!(Store::default().load("used", read), Err(BadRecord::Missing));
+    let mut damaged = record.clone();
+    damaged[0] = 4;
+    assert_eq!(Store::read(&damaged).err(), Some(BadRecord::Format));
+    damaged[0] = 5;
+    damaged.push(0);
+    assert_eq!(Store::read(&damaged).err(), Some(BadRecord::Table("names")));
+    damaged.truncate(record.len());
+    damaged[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(Store::read(&damaged).err(), Some(BadRecord::Table("definitions")));
     for len in 0..record.len() {
         assert!(check_record::used(&record[..len]).is_err(), "{len} bytes");
     }

@@ -97,7 +97,7 @@ pub(crate) fn with<T>(source: &str, store: &Store, f: impl FnOnce(&Crate<'_>, &S
 /// The store with the crate `used` of this record.
 pub(crate) fn used(record: &[u8]) -> Result<Store, BadRecord> {
     let mut store = Store::standard();
-    let root = store.load("used", &mut |_| Some(record.to_vec()))?;
+    let root = store.load("used", &mut |_| Some(record))?;
     store.know("crate used", root);
     Ok(store)
 }
@@ -135,7 +135,7 @@ pub(crate) fn input(bytes: &[u8]) {
             record
         });
         store
-            .load("user", &mut |_| Some(user.types.clone()))
+            .load("user", &mut |_| Some(user.types.as_slice()))
             .expect("a complete record");
     }
 }

@@ -5,7 +5,7 @@
 //! comparison is one integer comparison. No lifetime is stored, because type inference does not read it.
 //!
 //! A record holds the definitions of another crate, and [`Store::read`] reads it. The rows of the standard library are
-//! shared, so a copy of its store costs nothing.
+//! shared. Each copy owns the rows that it adds.
 
 mod record;
 
@@ -82,7 +82,7 @@ pub(crate) fn pair(a: u32, b: u32) -> u64 {
 /// Rows that several stores share, then the rows of this store.
 #[derive(Clone, Debug)]
 struct Rows<R> {
-    shared: Arc<[R]>,
+    shared: Arc<Vec<R>>,
     own: Vec<R>,
 }
 
@@ -98,12 +98,20 @@ impl<R: Copy> Rows<R> {
         self.shared.len() + self.own.len()
     }
 
-    /// Some rows that one call of `extend` added.
-    fn slice(&self, at: usize, len: usize) -> &[R] {
+    fn get(&self, i: usize) -> Option<&R> {
+        (i < self.len()).then(|| &self[i])
+    }
+
+    /// Each list or term belongs to one part of the table.
+    fn range(&self, at: usize, len: usize) -> Option<&[R]> {
         match at.checked_sub(self.shared.len()) {
-            Some(at) => &self.own[at..at + len],
-            None => &self.shared[at..at + len],
+            Some(at) => self.own.get(at..)?.get(..len),
+            None => self.shared.get(at..)?.get(..len),
         }
+    }
+
+    fn slice(&self, at: usize, len: usize) -> &[R] {
+        self.range(at, len).expect("the rows belong to one table")
     }
 
     fn extend(&mut self, rows: &[R]) -> u32 {
@@ -112,8 +120,8 @@ impl<R: Copy> Rows<R> {
         at
     }
 
-    fn all(&self) -> impl Iterator<Item = R> + Clone {
-        self.shared.iter().chain(&self.own).copied()
+    fn all(&self) -> impl Iterator<Item = &R> {
+        self.shared.iter().chain(&self.own)
     }
 }
 
@@ -145,15 +153,17 @@ struct Table {
 
 impl Table {
     /// The shared table of these places.
-    fn new(places: &[u32], hash: impl Fn(u32) -> u64) -> Self {
-        let mut slots = vec![NO; (places.len() * 2).next_power_of_two()];
-        for &at in places {
-            if let Err(free) = Self::probe(&slots, hash(at), |_| false) {
+    fn new(places: impl ExactSizeIterator<Item = u32>, hash: impl Fn(u32) -> u64) -> Self {
+        let len = (places.len() * 2).next_power_of_two();
+        let mut shared = Arc::from_iter(std::iter::repeat_n(NO, len));
+        let slots = Arc::get_mut(&mut shared).expect("only the builder holds the slots");
+        for at in places {
+            if let Err(free) = Self::probe(slots, hash(at), |_| false) {
                 slots[free] = at;
             }
         }
         Self {
-            shared: slots.into(),
+            shared,
             ..Self::default()
         }
     }
@@ -384,20 +394,27 @@ impl Terms {
         self.stack = Vec::new();
     }
 
-    /// Build the table, and add the terms that each store has.
-    fn index(&mut self) {
-        let (mut places, mut at) = (Vec::new(), 0);
-        while at < self.words.len() {
-            places.push(row(at));
-            at += 1 + (self.words[at] >> SIZE) as usize;
-        }
-        self.table = Table::new(&places, |at| self.hash(at));
+    /// Each store starts with these terms at fixed positions.
+    fn initial() -> Self {
+        let mut terms = Self::new(Vec::new());
         for p in 0..row(PRIMS.len()) {
-            self.make(K::Prim, &[p], &[]);
+            terms.make(K::Prim, &[p], &[]);
         }
         for kind in [K::Error, K::Tuple, K::This] {
-            self.make(kind, &[], &[]);
+            terms.make(kind, &[], &[]);
         }
+        terms
+    }
+
+    /// Validation already counted the term heads and checked their lengths.
+    fn index(&mut self, count: usize) {
+        let mut at = 0;
+        let places = (0..count).map(|_| {
+            let t = row(at);
+            at += 1 + self.len(t);
+            t
+        });
+        self.table = Table::new(places, |t| self.hash(t));
     }
 
     /// A primitive type.
@@ -596,8 +613,7 @@ impl Names {
     }
 
     fn index(&mut self) {
-        let places: Vec<u32> = (0..row(self.spans.len())).collect();
-        self.table = Table::new(&places, |s| Self::hash(self.bytes(s)));
+        self.table = Table::new(0..row(self.spans.len()), |s| Self::hash(self.bytes(s)));
     }
 
     fn hash(text: &[u8]) -> u64 {
@@ -755,6 +771,15 @@ pub fn packing(bytes: u64) -> u32 {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct L(u32, u32);
 
+impl L {
+    fn in_rows(self, lists: &Rows<u32>) -> &[u32] {
+        if self.1 == 0 {
+            return &[];
+        }
+        lists.slice(self.0 as usize, self.1 as usize)
+    }
+}
+
 /// One definition.
 #[derive(Clone, Copy, Debug)]
 pub struct Def {
@@ -841,18 +866,23 @@ pub struct Store {
 
 impl Default for Store {
     fn default() -> Self {
-        Self::new(Terms::new(Vec::new()), Names::new(Vec::new(), Vec::new())).indexed()
+        Self::new(
+            Terms::initial(),
+            Names::new(Vec::new(), Vec::new()),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 }
 
 impl Store {
-    /// A store without definitions and without tables.
-    fn new(t: Terms, names: Names) -> Self {
+    /// The rows before the store builds the derived tables.
+    fn new(t: Terms, names: Names, defs: Vec<Def>, lists: Vec<u32>) -> Self {
         Self {
             t,
             names,
-            defs: Rows::new(Vec::new()),
-            lists: Rows::new(Vec::new()),
+            defs: Rows::new(defs),
+            lists: Rows::new(lists),
             known: Map::default(),
             records: Vec::new(),
             shared: Arc::default(),
@@ -862,8 +892,8 @@ impl Store {
     }
 
     /// The store with its tables, which its copies share.
-    fn indexed(mut self) -> Self {
-        self.t.index();
+    fn indexed(mut self, count: usize) -> Self {
+        self.t.index(count);
         self.names.index();
         self.index();
         self.shared = std::mem::take(&mut self.own).into();
@@ -874,10 +904,7 @@ impl Store {
     /// The words of a list.
     #[must_use]
     pub fn list(&self, l: L) -> &[u32] {
-        if l.1 == 0 {
-            return &[];
-        }
-        self.lists.slice(l.0 as usize, l.1 as usize)
+        l.in_rows(&self.lists)
     }
 
     /// A new list.
@@ -1129,8 +1156,7 @@ impl Store {
 
     /// The names that a trait or an enum gives.
     pub(crate) fn name_items(&mut self, d: D) {
-        for i in 0..self.items(d).len() {
-            let item = self.items(d)[i];
+        for &item in self.def(d).items.in_rows(&self.lists) {
             let key = pair(d, self.def(item).name);
             self.own.children.insert(key, [item; 2]);
         }
@@ -1150,7 +1176,7 @@ impl Store {
                 }
                 Kind::Impl if def.ty != NO && def.flags & DARK == 0 => {
                     let of = self.key(def.ty);
-                    for item in self.list(def.items).to_vec() {
+                    for &item in def.items.in_rows(&self.lists) {
                         let key = pair(of, self.def(item).name);
                         let old = self.own.inherent.insert(key, item);
                         self.next[item as usize] =
@@ -1159,7 +1185,7 @@ impl Store {
                 }
                 Kind::Trait => {
                     self.name_items(d);
-                    for item in self.list(def.items).to_vec() {
+                    for &item in def.items.in_rows(&self.lists) {
                         let name = self.def(item).name;
                         let old = self.own.of_traits.insert(name, item);
                         self.next[item as usize] =
@@ -1168,8 +1194,7 @@ impl Store {
                 }
                 Kind::Enum => self.name_items(d),
                 Kind::Mod => {
-                    for pair_ in self.list(def.items).to_vec().as_chunks().0 {
-                        let [name, item] = *pair_;
+                    for &[name, item] in def.items.in_rows(&self.lists).as_chunks().0 {
                         let (of, space) = (*self.def(item), self.space(item));
                         if space == 2 {
                             continue;

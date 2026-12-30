@@ -43,14 +43,23 @@ pub struct Record {
 impl Record {
     /// `spots` gives the path of the file and the first byte of the name for each definition of `types`, in their order.
     pub fn new<P: AsRef<str>>(types: Vec<u8>, spots: impl Iterator<Item = Option<(P, u32)>>) -> Self {
-        let (mut files, mut words) = (Names::new(Vec::new(), Vec::new()), vec![FORMAT, 0]);
+        let mut files = Names::new(Vec::new(), Vec::new());
+        let mut places = Vec::new();
+        put(&mut places, [FORMAT, 0]);
         for spot in spots {
-            words.extend(spot.map_or([NO; 2], |(path, at)| [files.add(path.as_ref()), at]));
-            words[1] += 1;
+            put(
+                &mut places,
+                spot.map_or([NO; 2], |(path, at)| [files.add(path.as_ref()), at]),
+            );
         }
-        let mut places: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let files: Vec<&str> = (0..row(files.spans.len())).map(|s| files.text(s)).collect();
-        places.extend(files.join("\0").as_bytes());
+        let count = row(places.len() / 8 - 1);
+        places[4..8].copy_from_slice(&count.to_le_bytes());
+        for s in 0..row(files.spans.len()) {
+            if s != 0 {
+                places.push(0);
+            }
+            places.extend_from_slice(files.bytes(s));
+        }
         Self { types, places }
     }
 }
@@ -65,7 +74,10 @@ pub fn place(places: &[u8], row: u32) -> Option<(&str, usize)> {
         word(1).filter(|_| places.starts_with(&FORMAT.to_le_bytes()))?,
     );
     let files = places.get(rows.checked_add(1)?.checked_mul(8)?..)?;
-    let (file, at) = (word(2 + 2 * row).filter(|_| row < rows)?, word(3 + 2 * row)?);
+    if row >= rows {
+        return None;
+    }
+    let (file, at) = (word(2 + 2 * row)?, word(3 + 2 * row)?);
     Some((str::from_utf8(files).ok()?.split('\0').nth(file)?, at))
 }
 
@@ -100,7 +112,7 @@ impl Def {
         ]
     }
 
-    fn read(w: &[u32; WIDTH]) -> Option<Self> {
+    fn read(w: [u32; WIDTH]) -> Option<Self> {
         Some(Self {
             kind: *DEF_KINDS.get((w[0] & 255) as usize)?,
             flags: w[0] >> 8,
@@ -118,72 +130,101 @@ impl Def {
     }
 }
 
+/// Each field is a little-endian 32-bit word.
+fn put<const N: usize>(out: &mut Vec<u8>, fields: [u32; N]) {
+    out.extend_from_slice(fields.map(u32::to_le_bytes).as_flattened());
+}
+
+/// Check the extent of a table now. Decode each row when the caller consumes it.
+fn take<'a, const N: usize>(
+    bytes: &mut &'a [u8],
+    count: u32,
+    error: BadRecord,
+) -> Result<impl ExactSizeIterator<Item = [u32; N]> + Clone + use<'a, N>, BadRecord> {
+    let size = (count as usize).checked_mul(N * 4).ok_or(error)?;
+    let table = bytes.split_off(..size).ok_or(error)?;
+    Ok(table
+        .as_chunks::<4>()
+        .0
+        .as_chunks::<N>()
+        .0
+        .iter()
+        .map(|w| w.map(u32::from_le_bytes)))
+}
+
 impl Store {
-    /// The format and the number of rows of each table, then the tables, then the text of the names. Each number has 32
-    /// bits, little-endian.
+    /// The header gives the format and six row counts. Only the final UTF-8 text counts bytes.
     fn write(&self) -> Result<Vec<u8>, BadRecord> {
-        let mut known: Vec<_> = self.known.iter().map(|(s, d)| [*s, *d]).collect();
-        known.sort_unstable();
-        let words: Vec<u32> = self.t.words.all().collect();
-        let defs: Vec<Def> = self.defs.all().collect();
-        let lists: Vec<u32> = self.lists.all().collect();
-        check(&words, self.names.spans.len(), &defs, &lists, &known)?;
-        let sizes = [
-            words.len(),
-            self.names.spans.len(),
-            defs.len(),
-            lists.len(),
-            known.len(),
-            self.names.text.len(),
+        let mut header = [FORMAT; HEADER];
+        let mut size = HEADER * 4;
+        let tables = [
+            (self.t.size(), 4),
+            (self.names.spans.len(), 8),
+            (self.defs.len(), WIDTH * 4),
+            (self.lists.len(), 4),
+            (self.known.len(), 8),
+            (self.names.text.len(), 1),
         ];
-        let mut out = vec![FORMAT];
-        out.extend(sizes.map(row));
-        out.extend(words);
-        out.extend(self.names.spans.all().flatten());
-        out.extend(defs.iter().flat_map(Def::write));
-        out.extend(lists);
-        out.extend(known.as_flattened());
-        let mut bytes: Vec<u8> = out.iter().flat_map(|w| w.to_le_bytes()).collect();
-        bytes.extend(self.names.text.all());
-        Ok(bytes)
+        for (field, (count, width)) in header[1..].iter_mut().zip(tables) {
+            *field = u32::try_from(count).map_err(|_| BadRecord::Format)?;
+            size = count
+                .checked_mul(width)
+                .and_then(|n| size.checked_add(n))
+                .ok_or(BadRecord::Format)?;
+        }
+        let known = self.known.iter().map(|(s, d)| [*s, *d]);
+        check(self, known.clone())?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(size).map_err(|_| BadRecord::Format)?;
+        put(&mut out, header);
+        self.t.words.all().for_each(|w| put(&mut out, [*w]));
+        self.names.spans.all().for_each(|span| put(&mut out, *span));
+        self.defs.all().for_each(|def| put(&mut out, def.write()));
+        self.lists.all().for_each(|w| put(&mut out, [*w]));
+        let start = out.len();
+        known.for_each(|pair| put(&mut out, pair));
+        // Each name occurs once. Order the pairs by numeric name, even on a big-endian host.
+        let pairs = out[start..].as_chunks_mut::<4>().0.as_chunks_mut::<2>().0;
+        pairs.sort_unstable_by_key(|[s, _]| u32::from_le_bytes(*s));
+        out.extend(self.names.text.all());
+        assert_eq!(out.len(), size);
+        Ok(out)
     }
 
-    /// The rows of a record, without the tables of a store.
-    fn rows(bytes: &[u8]) -> Result<Self, BadRecord> {
-        let words = |b: &[u8]| -> Vec<u32> { b.as_chunks().0.iter().map(|w| u32::from_le_bytes(*w)).collect() };
-        let (head, mut rest) = bytes.split_at_checked(HEADER * 4).ok_or(BadRecord::Format)?;
-        let head = words(head);
-        if head[0] != FORMAT {
+    /// The rows of a record and the number of term heads. Only a standalone store needs their index.
+    fn rows(mut bytes: &[u8]) -> Result<(Self, usize), BadRecord> {
+        let mut header = take::<HEADER>(&mut bytes, 1, BadRecord::Format)?;
+        let Some([FORMAT, t, s, d, l, k, n]) = header.next() else {
             return Err(BadRecord::Format);
-        }
-        let mut take = |i: usize, width: usize, name| {
-            let size = (head[i] as usize).checked_mul(width * 4);
-            let (part, tail) = size
-                .and_then(|n| rest.split_at_checked(n))
-                .ok_or(BadRecord::Table(name))?;
-            rest = tail;
-            Ok(words(part))
         };
-        let terms = take(1, 1, "terms")?;
-        let spans: Vec<[u32; 2]> = take(2, 2, "names")?.as_chunks().0.to_vec();
-        let defs = take(3, WIDTH, "definitions")?;
-        let lists = take(4, 1, "lists")?;
-        let known: Vec<[u32; 2]> = take(5, 2, "known names")?.as_chunks().0.to_vec();
-        let text = std::str::from_utf8(rest).ok().filter(|t| t.len() == head[6] as usize);
-        let text = text.ok_or(BadRecord::Table("names"))?;
+        let terms = take::<1>(&mut bytes, t, BadRecord::Table("terms"))?;
+        let spans = take::<2>(&mut bytes, s, BadRecord::Table("names"))?;
+        let rows = take::<WIDTH>(&mut bytes, d, BadRecord::Table("definitions"))?;
+        let lists = take::<1>(&mut bytes, l, BadRecord::Table("lists"))?;
+        let known = take::<2>(&mut bytes, k, BadRecord::Table("known names"))?;
+        if bytes.len() != n as usize {
+            return Err(BadRecord::Table("names"));
+        }
+        let text = str::from_utf8(bytes).map_err(|_| BadRecord::Table("names"))?;
+        let spans: Vec<_> = spans.collect();
         if spans
             .iter()
-            .any(|[lo, hi]| lo > hi || text.get(*lo as usize..*hi as usize).is_none())
+            .any(|[lo, hi]| text.get(*lo as usize..*hi as usize).is_none())
         {
             return Err(BadRecord::Table("names"));
         }
-        let defs: Option<Vec<Def>> = defs.as_chunks().0.iter().map(Def::read).collect();
-        let defs = defs.ok_or(BadRecord::Table("definitions"))?;
-        check(&terms, spans.len(), &defs, &lists, &known)?;
-        let mut store = Self::new(Terms::new(terms), Names::new(rest.to_vec(), spans));
-        (store.defs, store.lists) = (Rows::new(defs), Rows::new(lists));
-        store.known = known.into_iter().map(|[s, d]| (s, d)).collect();
-        Ok(store)
+        let mut defs = Vec::new();
+        defs.try_reserve_exact(rows.len())
+            .map_err(|_| BadRecord::Table("definitions"))?;
+        for w in rows {
+            defs.push(Def::read(w).ok_or(BadRecord::Table("definitions"))?);
+        }
+        let terms = Terms::new(terms.flatten().collect());
+        let names = Names::new(bytes.to_vec(), spans);
+        let mut store = Self::new(terms, names, defs, lists.flatten().collect());
+        let count = check(&store, known.clone())?;
+        store.known = known.map(|[s, d]| (s, d)).collect();
+        Ok((store, count))
     }
 
     /// The store of the record of the standard library. Its copies share its rows.
@@ -191,17 +232,22 @@ impl Store {
     /// # Errors
     /// The bytes are no complete record of this version.
     pub fn read(bytes: &[u8]) -> Result<Self, BadRecord> {
-        let mut store = Self::rows(bytes)?.indexed();
+        let (store, count) = Self::rows(bytes)?;
+        let mut store = store.indexed(count);
         store.records = vec![(store.names.add("std"), 0)];
         Ok(store)
     }
 
-    /// Add the record with a name, after each record that it needs. `read` gives the bytes of a record by its name. The
-    /// result is the root module of the crate.
+    /// Load the dependencies and return the root module of this crate.
+    /// `read` can return borrowed or owned bytes. The store retains only the decoded facts.
     ///
     /// # Errors
     /// One of the records is missing or not complete.
-    pub fn load(&mut self, name: &str, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<D, BadRecord> {
+    pub fn load<B: AsRef<[u8]>>(
+        &mut self,
+        name: &str,
+        read: &mut dyn FnMut(&str) -> Option<B>,
+    ) -> Result<D, BadRecord> {
         let s = self.names.add(name);
         if let Some((_, first)) = self.records.iter().find(|r| r.0 == s) {
             return Some(*first).filter(|d| *d != NO).ok_or(BadRecord::Missing);
@@ -209,7 +255,7 @@ impl Store {
         // A record that needs itself finds this row.
         let at = self.records.len();
         self.records.push((s, NO));
-        let from = Self::rows(&read(name).ok_or(BadRecord::Missing)?)?;
+        let (from, _) = Self::rows(read(name).ok_or(BadRecord::Missing)?.as_ref())?;
         let mut others: Map<S, D> = Map::default();
         for def in from.defs.all().filter(|def| def.kind == Kind::Extern) {
             if let Entry::Vacant(other) = others.entry(def.name) {
@@ -218,7 +264,7 @@ impl Store {
         }
         let first = self.count();
         let mut next = first;
-        let mut defs = Vec::new();
+        let mut defs = Vec::with_capacity(from.defs.len());
         for def in from.defs.all() {
             defs.push(match others.get(&def.name) {
                 Some(other) if def.kind == Kind::Extern => {
@@ -454,8 +500,9 @@ impl<'a> Copier<'a> {
 }
 
 /// Check that each row of a record names rows that exist, so that no reader needs a check.
-fn check(words: &[u32], names: usize, defs: &[Def], lists: &[u32], known: &[[u32; 2]]) -> Result<(), BadRecord> {
-    let is_name = |s: u32| (s as usize) < names;
+fn check(store: &Store, mut known: impl Iterator<Item = [u32; 2]>) -> Result<usize, BadRecord> {
+    let (words, defs, lists) = (&store.t.words, &store.defs, &store.lists);
+    let is_name = |s: u32| (s as usize) < store.names.spans.len();
     let arity = |def: &Def| def.before.saturating_add(def.generics.1 / 3);
     // The kind of a definition and the number of its generic parameters.
     let shape_of = |d: u32| match defs.get(d as usize)? {
@@ -466,11 +513,11 @@ fn check(words: &[u32], names: usize, defs: &[Def], lists: &[u32], known: &[[u32
     let is_clause = |t: &u32| matches!(shape(*t), Some((K::Is | K::Gives, ..)));
     // The levels of the term that starts at each word. The parts of a term come before it.
     let mut levels = vec![0_u8; words.len()];
-    let mut at = 0;
+    let (mut at, mut count) = (0, 0);
     while let Some(&head) = words.get(at) {
         let level = || {
             let (kind, raw, least) = shape(row(at))?;
-            let parts = words.get(at + 1..)?.get(..(head >> SIZE) as usize)?;
+            let parts = words.range(at + 1, (head >> SIZE) as usize)?;
             let (raw, terms) = parts.split_at_checked(raw.into())?;
             let of = |kinds: &[Kind], more: usize| {
                 shape_of(raw[0])
@@ -499,13 +546,15 @@ fn check(words: &[u32], names: usize, defs: &[Def], lists: &[u32], known: &[[u32
         };
         levels[at] = level().ok_or(BadRecord::Table("terms"))?;
         at += 1 + (head >> SIZE) as usize;
+        count += 1;
     }
     let is_term = |t: &u32| levels.get(*t as usize).is_some_and(|l| *l > 0);
     let is_type = |t: &u32| is_term(t) && !is_clause(t);
-    if !words.starts_with(&Store::default().t.words.own) {
+    let initial = Terms::initial().words.own;
+    if words.range(0, initial.len()) != Some(initial.as_slice()) {
         return Err(BadRecord::Table("terms"));
     }
-    let list = |l: L| lists.get(l.0 as usize..)?.get(..l.1 as usize);
+    let list = |l: L| lists.range(l.0 as usize, l.1 as usize);
     let clauses = |l| list(l).is_some_and(|l| l.iter().all(|c| is_term(c) && is_clause(c)));
     // Each definition is an item of its parent at most one time.
     let mut items_of = vec![false; defs.len()];
@@ -572,11 +621,11 @@ fn check(words: &[u32], names: usize, defs: &[Def], lists: &[u32], known: &[[u32
                 }),
             }
     };
-    if !defs.iter().enumerate().all(complete) {
+    if !defs.all().enumerate().all(complete) {
         return Err(BadRecord::Table("definitions"));
     }
-    if !known.iter().all(|[s, d]| is_name(*s) && shape_of(*d).is_some()) {
+    if !known.all(|[s, d]| is_name(s) && shape_of(d).is_some()) {
         return Err(BadRecord::Table("known names"));
     }
-    Ok(())
+    Ok(count)
 }

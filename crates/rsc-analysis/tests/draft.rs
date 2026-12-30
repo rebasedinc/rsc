@@ -97,7 +97,7 @@ fn ask<T>(saved: &str, marked: &str, question: impl FnOnce(&mut Drafts<'_>, &Dra
     for (name, text, crates) in [("other", OTHER, &[][..]), ("again", AGAIN, &["other"])] {
         let record = |source: &Source<'_>| typed::record(name, source, store.clone()).expect("a record");
         let record = read(name, text.as_bytes(), crates, &store, record);
-        let load = &mut |of: &str| (of == name).then(|| record.types.clone());
+        let load = &mut |of: &str| (of == name).then_some(record.types.as_slice());
         let root = store.load(name, load).expect("a crate");
         store.know(&format!("crate {name}"), root);
     }
