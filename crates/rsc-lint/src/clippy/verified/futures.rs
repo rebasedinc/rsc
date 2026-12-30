@@ -65,7 +65,7 @@ fn unused<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
     let Some(b) = child(f, N::Block).filter(|_| word(f, "async")) else {
         return;
     };
-    // A method of a trait implementation keeps the `async` of the trait. Clippy skips each other method here.
+    // The driver also runs unused_async_trait_impl on inherent methods.
     if cx.item.is_none() {
         if token(b, "await").is_none() {
             out.add(
@@ -74,13 +74,58 @@ fn unused<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
                 f.range(),
             );
         }
-    } else if cx.item.is_some_and(|i| form(i) == Form::Impl) && inner(b).is_some_and(|x| integer(x).is_some()) {
-        out.add(
+    } else if let Some(owner) = cx.item.filter(|i| form(*i) == Form::Impl)
+        && let Some(value) = inner(b).filter(|x| integer(*x).is_some())
+    {
+        let hit = out.add(
             "clippy::unused_async_trait_impl",
             "unused `async` for async trait impl function with no `.await` statements",
-            f.range(),
+            declared(f),
         );
+        if let Some(parts) = ready(cx, owner, f, value) {
+            hit.parts(REVIEW, parts);
+        }
     }
+}
+
+// The replacement evaluates the result at the call. Keep it to a literal and no owned arguments.
+fn ready(cx: &Cx<'_>, owner: Node<'_>, f: Node<'_>, value: Node<'_>) -> Option<Vec<(Span, String)>> {
+    use rsc_resolve::Named;
+    let ty = child(f, N::Type).filter(|t| integer_type(src(*t)))?;
+    let library = cx.krate.facts.library()?;
+    let named = |name| cx.krate.facts.named(cx.file, f.range().start, &[name], false);
+    if params(f).any(|p| src(p) != "&self")
+        || [owner, f].iter().any(|i| child(*i, N::Generics).is_some())
+        || matches::commented(f)
+        || !cx.implicit_prelude(f)
+        || !matches!(named(library), Some(Named::Foreign(path)) if path == library)
+    {
+        return None;
+    }
+    let imported = match named("Future") {
+        Some(Named::Foreign(path)) => matches!(path.as_str(), "std::future::Future" | "core::future::Future"),
+        Some(Named::Free) => f.edition() == rsc_syntax::Edition::E2024,
+        _ => false,
+    };
+    let prefix = if imported {
+        String::new()
+    } else {
+        format!("{library}::future::")
+    };
+    let head = declared(f).start;
+    let (before, _) = slice(f, head..ty.range().start).rsplit_once("->")?;
+    let start = head + before.trim_end().len();
+    let mut words = tokens(f);
+    let (_, keyword) = words.find(|(word, r)| *word == "async" && r.start >= head)?;
+    let ("fn", next) = words.next()? else { return None };
+    Some(vec![
+        (keyword.start..next.start, String::new()),
+        (
+            start..ty.range().end,
+            format!(" -> impl {prefix}Future<Output = {}>", src(ty)),
+        ),
+        (value.range(), format!("{library}::future::ready({})", src(value))),
+    ])
 }
 
 /// The values that an `async` function holds at its first `.await`.
@@ -191,17 +236,37 @@ fn bound_value<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
                 n.range(),
             );
         }
-    } else if src(v).ends_with(".lock().unwrap()")
-        && let Some(b) = block
-        && two_uses(b, src(p)).is_some()
-        && src(b).contains(&format!("{}.len()", src(p)))
-        && b.child_nodes().count() > 2
+    } else if identifier(p)
+        && method(v, "unwrap").and_then(|r| method(r, "lock")).is_some()
+        && body.standard(v) == Some("MutexGuard")
+        && let Some(b) = body.parents(n).next().filter(|b| b.kind() == N::Block)
+        && let Some((_, use_at)) = two_uses(b, src(p))
     {
-        out.add(
+        let mut rest = b.child_nodes().filter(|s| s.range().start >= n.range().end);
+        let Some(read) = rest.find(|s| s.range().contains(&use_at.start)) else {
+            return;
+        };
+        let Some((name, len)) = binding(read) else { return };
+        if rest.next().is_none() || arg(len).is_some() || method(len, "len").is_none_or(|r| r.range() != use_at) {
+            return;
+        }
+        let hit = out.add(
             "clippy::significant_drop_tightening",
             "temporary with significant `Drop` can be early dropped",
             p.range(),
         );
+        // Never move a read over another statement or remove a name captured by a format string.
+        if identifier(name)
+            && body.standard(len) == Some("usize")
+            && slice(b, n.range().end..read.range().start).trim().is_empty()
+            && !slice(b, read.range().end..b.range().end).contains(src(p))
+            && [n, read]
+                .iter()
+                .all(|s| child(*s, N::Attribute).is_none() && child(*s, N::Type).is_none() && !matches::commented(*s))
+        {
+            let text = format!("\n{}let {} = {}.len();", indent(n), src(name), src(v));
+            hit.parts(REVIEW, vec![(n.range(), text), (read.range(), String::new())]);
+        }
     }
 }
 

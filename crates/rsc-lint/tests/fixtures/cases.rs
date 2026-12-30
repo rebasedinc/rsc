@@ -1272,14 +1272,10 @@ pub(super) fn futures(native: bool) -> Vec<Finding> {
             "clippy::significant_drop_tightening",
             1264..1269,
             "temporary with significant `Drop` can be early dropped",
-            if native {
-                &[]
-            } else {
-                &[
-                    (1260..1288, REVIEW, "\nlet n = m.lock().unwrap().len();"),
-                    (1289..1307, REVIEW, ""),
-                ]
-            },
+            &[
+                (1260..1288, REVIEW, "\nlet n = m.lock().unwrap().len();"),
+                (1289..1307, REVIEW, ""),
+            ],
         ),
         warning(
             "clippy::redundant_async_block",
@@ -1303,15 +1299,19 @@ pub(super) fn futures(native: bool) -> Vec<Finding> {
             "clippy::unused_async_trait_impl",
             1614..1640,
             "unused `async` for async trait impl function with no `.await` statements",
-            if native {
-                &[]
-            } else {
-                &[
-                    (1614..1620, REVIEW, ""),
-                    (1632..1637, REVIEW, " -> impl Future<Output = u32>"),
-                    (1638..1639, REVIEW, "std::future::ready(1)"),
-                ]
-            },
+            &[
+                (1614..1620, REVIEW, ""),
+                (
+                    1632..1637,
+                    REVIEW,
+                    if native {
+                        " -> impl std::future::Future<Output = u32>"
+                    } else {
+                        " -> impl Future<Output = u32>"
+                    },
+                ),
+                (1638..1639, REVIEW, "std::future::ready(1)"),
+            ],
         ),
         warning(
             "clippy::unused_async",

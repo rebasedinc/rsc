@@ -34,6 +34,10 @@ fn configured(source: &str, config: &str, expected: fn(bool) -> Vec<Finding>) {
             let mut rows = expected(true);
             if edition == Edition::E2024 {
                 rows.retain(|h| !matches!(h.rule, "clippy::block_scrutinee" | "clippy::if_let_mutex"));
+                // Only the 2024 prelude supplies the driver's bare Future.
+                if let Some(hit) = rows.iter_mut().find(|h| h.rule == "clippy::unused_async_trait_impl") {
+                    hit.edits[1].2 = " -> impl Future<Output = u32>".into();
+                }
             }
             if let Some(rule) = selected {
                 rows.retain(|h| h.rule == rule);
@@ -214,6 +218,50 @@ fn futures() {
         include_str!("../fixtures/stock/groups/async/clippy.toml"),
         cases::futures,
     );
+}
+
+/// A local trait can hide the prelude. A local module can hide the path to ready.
+/// The review edit must name the standard trait and function.
+#[test]
+fn ready_scope() {
+    for (scope, path) in [
+        ("trait Future {}", Some("std::future::Future")),
+        ("use std::future::Future;", Some("Future")),
+        ("mod std {}", None),
+        ("#![no_implicit_prelude]", None),
+    ] {
+        let input = format!("{scope} struct S; impl S {{ async fn answer() -> i32 {{ 42 }} }}");
+        let tree = crate::parse(input.as_bytes(), Edition::E2024);
+        let hits = check(tree.root(), |r| r == "clippy::unused_async_trait_impl");
+        let [hit] = &hits[..] else { panic!("{scope}: {hits:?}") };
+        if let Some(path) = path {
+            assert_eq!(hit.edits[1].2, format!(" -> impl {path}<Output = i32>"));
+        } else {
+            assert!(hit.edits.is_empty(), "{scope}");
+        }
+    }
+}
+
+/// Combining the bindings must preserve comments, conditional compilation, other uses and the time of the read.
+/// Format strings can use the guard without a path node.
+#[test]
+fn guard_lifetime() {
+    for body in [
+        "work(); let n = guard.len();",
+        "let n = guard /* keep */.len();",
+        &["let n = guard.len(); println!(\"{", "guard:?}\");"].concat(),
+        "let n = guard.len(); drop(guard);",
+        "#[cfg(all())] let n = guard.len();",
+    ] {
+        let input = format!(
+            "fn work() {{}} fn f(m: &std::sync::Mutex<Vec<u8>>) {{
+            let guard = m.lock().unwrap(); {body} work();
+        }}"
+        );
+        let tree = crate::parse(input.as_bytes(), Edition::E2024);
+        let hits = check(tree.root(), |r| r == "clippy::significant_drop_tightening");
+        assert!(hits.iter().all(|h| h.edits.is_empty()), "{body}");
+    }
 }
 
 /// Separate bounded iteration from uncertain termination and inspect the hash receiver.
