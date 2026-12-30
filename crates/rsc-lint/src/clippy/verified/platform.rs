@@ -146,24 +146,26 @@ fn transmutes<'a>(body: &Body<'a>, c: Node<'a>, out: &mut Output) {
         "transmute used without annotations",
         span,
     );
-    let path = |ty: Option<Ty>| {
-        let ty = ty?;
-        annotation_scope(body, c, &ty)?;
-        let mut text = types.display_paths(&ty)?;
-        // A no_std crate can also import std. Clippy uses the prelude's re-export of architecture types.
-        if body.krate.facts.library() == Some("core") && text.starts_with("std::arch::") {
-            text.replace_range(..3, "core");
-        }
-        Some(text)
-    };
+    let path = |ty: Option<Ty>| annotation(body, c, &ty?);
     if let (Some(from), Some(to)) = (path(from), path(to)) {
         found.replace(REVIEW, format!("{name}::<{from}, {to}>"));
     }
 }
 
-// A diagnostic path starts below the crate root. Each local part must name the same item at the call.
-fn annotation_scope<'a>(body: &Body<'a>, call: Node<'a>, ty: &Ty) -> Option<()> {
-    use rsc_analysis::store::{K, LOCAL, PRIMS};
+// A diagnostic can name a type by an out-of-scope module. Such a path cannot go into a cast.
+fn annotation<'a>(body: &Body<'a>, call: Node<'a>, ty: &Ty) -> Option<String> {
+    let mut text = body.typed.display_paths(ty)?;
+    // A no_std crate can also import std. Clippy uses the prelude's re-export of architecture types.
+    if body.krate.facts.library() == Some("core") && text.starts_with("std::arch::") {
+        text.replace_range(..3, "core");
+    }
+    annotation_scope(body, call, ty, Some(&text))?;
+    Some(text)
+}
+
+// Each printed path must name the inferred definition at the call.
+fn annotation_scope<'a>(body: &Body<'a>, call: Node<'a>, ty: &Ty, path: Option<&str>) -> Option<()> {
+    use rsc_analysis::store::{LOCAL, PRIMS};
     use rsc_resolve::Named;
     let named = |names: &[&str]| {
         if body
@@ -175,30 +177,43 @@ fn annotation_scope<'a>(body: &Body<'a>, call: Node<'a>, ty: &Ty) -> Option<()> 
         }
         body.typed.named(call.range().start, names, false)
     };
-    if let Ty::Local(file, start, _) = ty {
-        let text = body.typed.display_paths(ty)?;
+    let check = |arg: &Ty| annotation_scope(body, call, arg, None);
+    let adt = || {
+        let nested;
+        let text = match path {
+            Some(text) => text,
+            None => {
+                nested = body.typed.display_paths(ty)?;
+                &nested
+            }
+        };
         let names = text.split('<').next()?.split("::").collect::<Vec<_>>();
-        if named(&names)? != Named::Local(*file, *start) {
-            return None;
-        }
-    }
+        body.krate.types.names_adt(&named(&names)?, ty).then_some(())
+    };
     match ty {
-        Ty::Std(name, _) if PRIMS.contains(name) => {
-            matches!(named(&[name])?, Named::Free | Named::Glob(true)).then_some(())
+        Ty::Std(name, _) if PRIMS.contains(name) => match named(&[name])? {
+            Named::Free | Named::Glob(true) => {}
+            Named::Glob(false) if body.typed.globs_exclude_type(call.range().start, name) => {}
+            _ => return None,
+        },
+        Ty::Unknown => return None,
+        Ty::Ref(_, t) | Ty::Slice(t) | Ty::Array(t, _) => check(t)?,
+        Ty::Tuple(args) | Ty::Std("*mut" | "*const", args) => args.iter().try_for_each(check)?,
+        Ty::Param(_) => {}
+        Ty::Local(_, _, args) | Ty::Std(_, args) => {
+            adt()?;
+            args.iter().try_for_each(check)?;
         }
-        Ty::Unknown => None,
-        Ty::Ref(_, t) | Ty::Slice(t) | Ty::Array(t, _) => annotation_scope(body, call, t),
-        Ty::Tuple(args) | Ty::Std(_, args) | Ty::Local(_, _, args) => {
-            args.iter().try_for_each(|t| annotation_scope(body, call, t))
-        }
-        Ty::Param(_) => Some(()),
-        // A macro can define a local type without a written item. Its diagnostic path can be out of scope.
-        // An opaque type also hides the names of its arguments.
+        // Opaque types hide their arguments. A macro can define a type without a written item.
         Ty::Other(t) => {
+            adt()?;
             let s = body.krate.types.store();
-            (s.t.kind(*t) == K::Adt && s.t.args(*t).is_empty() && s.def(s.t.def(*t)).flags & LOCAL == 0).then_some(())
+            if !s.t.args(*t).is_empty() || s.def(s.t.def(*t)).flags & LOCAL != 0 {
+                return None;
+            }
         }
     }
+    Some(())
 }
 
 fn last_ident(n: Node<'_>) -> Option<Span> {
@@ -236,7 +251,7 @@ fn transmute_types<'a>(body: &Body<'a>, call: Node<'a>, value: Node<'a>, from: &
                 if types.borrows(inner) == Some(false) {
                     let hit = out.add(useless, "transmute from a reference to a pointer", span);
                     let kind = if *mutable { "*mut" } else { "*const" };
-                    if let (Some(to), Some(ty)) = (types.display_paths(to), types.display_paths(inner)) {
+                    if let (Some(to), Some(ty)) = (annotation(body, call, to), annotation(body, call, inner)) {
                         let arg = text::written(value);
                         let edit = if pointer == kind && pointee == inner.as_ref() {
                             format!("{arg} as {to}")
@@ -358,7 +373,7 @@ fn transmute_references<'a>(body: &Body<'a>, call: Node<'a>, value: Node<'a>, fr
     if !*a && *b {
         return;
     }
-    if let (Some(from), Some(to)) = (body.typed.display_paths(source), body.typed.display_paths(target)) {
+    if let (Some(from), Some(to)) = (annotation(body, call, source), annotation(body, call, target)) {
         let source = if *a { "*mut" } else { "*const" };
         let (borrow, target) = if *b { ("&mut *", "*mut") } else { ("&*", "*const") };
         hit.replace(
@@ -401,13 +416,13 @@ fn transmute_pointer<'a>(body: &Body<'a>, call: Node<'a>, value: Node<'a>, from:
             call.range(),
         );
         if kind == pointer && can_cast(target) {
-            if let Some(text) = types.display_paths(target) {
+            if let Some(text) = annotation(body, call, target) {
                 hit.replace(REVIEW, format!("{arg}.cast::<{text}>()"));
             }
         } else if kind != pointer && inner == target && body.minor >= 65 && types.borrows(inner) == Some(false) {
             let method = if pointer == "*mut" { "cast_mut" } else { "cast_const" };
             hit.replace(REVIEW, format!("{arg}.{method}()"));
-        } else if let Some(ty) = types.display_paths(to) {
+        } else if let Some(ty) = annotation(body, call, to) {
             hit.replace(REVIEW, format!("{arg} as {ty}"));
         }
         return;
@@ -435,7 +450,7 @@ fn transmute_pointer<'a>(body: &Body<'a>, call: Node<'a>, value: Node<'a>, from:
     }
     let Some(ty) = explicit
         .map(|t| src(t).to_owned())
-        .or_else(|| types.display_paths(target))
+        .or_else(|| annotation(body, call, target))
     else {
         return;
     };

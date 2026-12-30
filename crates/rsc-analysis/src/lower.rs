@@ -1182,6 +1182,10 @@ impl<'a> World<'a> {
         let unnamed = self.cx.s.names.add("_");
         while let Some(module) = queue.pop() {
             let (mut items, mut globs, mut open) = (Vec::new(), Vec::new(), Vec::new());
+            // An unresolved public import has no definition in exports. A dependent glob can still bind its name.
+            lacks |= krate
+                .bound(module)
+                .any(|(_, b)| b.1 == Visibility::Public && b.0.is_none());
             for (name, named) in krate.exports(module) {
                 let found = match &named {
                     Named::Foreign(path) if name == "*" => {

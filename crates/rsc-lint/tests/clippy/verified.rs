@@ -355,6 +355,110 @@ fn transmute_module_scope() {
     );
 }
 
+/// A relative path to a dependency can name a local module instead. The call still requires a warning.
+#[test]
+fn transmute_dependency_scope() {
+    let source = "fn take(_: ::ext::Word) {}
+        fn f(n: u128) { unsafe { take(core::mem::transmute(n)) } }
+        fn g(n: u128) { mod ext {} unsafe { take(core::mem::transmute(n)) } }";
+    let case = Case {
+        ext: "#[repr(transparent)] pub struct Word(pub u128);",
+        ..Case::new(source, Edition::E2024)
+    };
+    let mut hits = Vec::new();
+    with_checked(
+        &case,
+        |r| r == "clippy::missing_transmute_annotations",
+        |h| hits.push(h),
+    );
+    let [first, second] = &hits[..] else { panic!("{hits:?}") };
+    assert_eq!(
+        first.edits,
+        [(
+            first.range.clone(),
+            super::finding::REVIEW,
+            "transmute::<u128, ext::Word>".into()
+        )]
+    );
+    assert!(second.edits.is_empty(), "{second:?}");
+}
+
+/// A glob can hide a primitive in a proposed array type. A complete import without that name permits the edit.
+/// The same edit fails with E0308 when the dependency exports its own `u8`.
+#[test]
+fn transmute_glob_scope() {
+    let source = "use core::ops::*; use ext::*;
+        #[repr(transparent)] struct Word([core::primitive::u8; 16]);
+        fn take(_: Word) {}
+        fn f(xs: [core::primitive::u8; 16]) { unsafe { take(core::mem::transmute(xs)) } }";
+    let start = source.find("transmute").unwrap();
+    let span = start..start + 9;
+    for (ext, visible) in [
+        ("pub struct Other;", true),
+        ("pub const u8: () = ();", true),
+        ("pub struct u8;", false),
+        ("mod imp { pub struct u8; } pub use imp::*;", false),
+        ("pub use missing::u8;", false),
+        ("pub use missing::*;", false),
+        ("", false),
+    ] {
+        let case = Case {
+            ext,
+            ..Case::new(source, Edition::E2024)
+        };
+        let mut hits = Vec::new();
+        with_checked(
+            &case,
+            |r| r == "clippy::missing_transmute_annotations",
+            |h| hits.push(h),
+        );
+        let [hit] = &hits[..] else { panic!("{ext}: {hits:?}") };
+        assert_eq!(hit.range, span);
+        let edit = visible.then(|| {
+            (
+                span.clone(),
+                super::finding::REVIEW,
+                "transmute::<[u8; 16], Word>".into(),
+            )
+        });
+        assert_eq!(hit.edits, edit.as_slice(), "{ext}");
+    }
+}
+
+/// Importing a type does not import its module. Rustc rejects four driver casts with E0433, including a
+/// machine-applicable edit. The type written at the call still names the right item.
+#[test]
+fn transmute_pointer_paths() {
+    let source = b"use core::mem::transmute;
+mod types { pub struct Word(pub u8); }
+mod calls {
+    use crate::{types::Word, transmute};
+    pub unsafe fn f<'a>(p: *const u8, x: &'a u8) {
+        let _: &Word = unsafe { transmute(p) };
+        let _: *const Word = unsafe { transmute(p) };
+        let _: &Word = unsafe { transmute(x) };
+        let _: *const Word = unsafe { transmute(x) };
+        let _: &Word = unsafe { transmute::<_, &Word>(p) };
+    }
+}
+";
+    let tree = crate::parse(source, Edition::E2024);
+    let hits = check(tree.root(), |r| {
+        matches!(
+            r,
+            "clippy::transmute_ptr_to_ref" | "clippy::transmute_ptr_to_ptr" | "clippy::useless_transmute"
+        )
+    });
+    assert!(
+        hits.iter()
+            .map(|h| h.range.clone())
+            .eq([201..213, 255..267, 303..315, 357..369, 405..429]),
+        "{hits:?}"
+    );
+    assert!(hits[..4].iter().all(|h| h.edits.is_empty()), "{hits:?}");
+    assert_eq!(hits[4].edits, [(405..429, MACHINE, "&*p.cast::<Word>()".into())]);
+}
+
 /// A const pointer cannot give a mutable borrow. An integer alias does not import `NonZero`.
 /// The driver suggested both invalid edits. A mutable pointer still permits the replacement.
 #[test]

@@ -818,13 +818,20 @@ impl<'t> Model<'t> {
                 names
             })
             .collect();
-        // An import without a binding names a macro of the crate or generated code.
-        for import in self
-            .imports
-            .iter()
-            .filter(|i| !i.resolved && i.name.is_some() && i.anon == 0)
-        {
+        // An unresolved glob can hide any name. A known module can also export no names.
+        for import in self.imports.iter().filter(|i| !i.resolved && i.anon == 0) {
             let names = &mut names[import.scope];
+            if import.name.is_none() {
+                if import.target == Target::Missing {
+                    // A procedural macro crate can be known only to the type store. It exports no types.
+                    let path = match import.path.as_slice() {
+                        [name] => *name,
+                        _ => "",
+                    };
+                    names.open.push((path.into(), import.nominal));
+                }
+                continue;
+            }
             for table in [&mut names.types, &mut names.values] {
                 table.entry(import.binding.into()).or_insert((None, import.nominal));
             }

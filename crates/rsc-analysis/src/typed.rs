@@ -446,6 +446,22 @@ impl<'a> Types<'a> {
         self.source.krate.defines_macro(name.as_bytes())
     }
 
+    /// Whether a path and the outer type name the same struct, enum or union. This does not check arguments.
+    #[must_use]
+    pub fn names_adt(&self, named: &Named, ty: &Ty) -> bool {
+        let d = self.target(named);
+        d != NO
+            && match ty {
+                Ty::Local(file, start, _) => self.definition(*file, *start) == d,
+                Ty::Std(name, _) => self.standard.get(&d) == Some(name),
+                Ty::Other(t) => {
+                    let s = self.store();
+                    s.t.kind(*t) == K::Adt && s.t.def(*t) == d
+                }
+                _ => false,
+            }
+    }
+
     /// The item of a type of the crate, with the index of its file.
     #[must_use]
     pub fn declaration(&self, ty: &Ty) -> Option<(usize, SyntaxNode<'a>)> {
@@ -1016,6 +1032,31 @@ impl<'a> Typed<'a> {
         }
         let named = krate.named_in(scope, names, value);
         named.filter(|named| std::ptr::eq(krate, self.types.facts) || !matches!(named, Named::Local(..)))
+    }
+
+    /// Whether every glob import at `at` has a complete record and exports no type called `name`.
+    /// An unresolved import can hide a primitive type in an edit.
+    #[must_use]
+    pub fn globs_exclude_type(&self, at: usize, name: &str) -> bool {
+        let (krate, file, item) = self.scope(at);
+        let Some(scope) = krate.scope(file, item) else {
+            return false;
+        };
+        let s = self.types.store();
+        let name = s.names.find(name);
+        !self.types.source.krate.open()
+            && krate.globs_in(Some(scope)).all(|path| {
+                if s.is_empty(path) {
+                    return true;
+                }
+                let module = s.path(path, false);
+                module != NO
+                    && !s.lacks(path)
+                    && matches!(s.kind(module), Kind::Mod | Kind::Enum)
+                    && name
+                        .and_then(|name| s.children(module, name))
+                        .is_none_or(|[ty, _]| ty == NO)
+            })
     }
 
     /// The definition whose scope has the names at byte `at` of the file: its crate, its file and its start. The scope of
