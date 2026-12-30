@@ -167,11 +167,6 @@ pub(super) fn path(attribute: Node<'_>) -> Option<&str> {
     str::from_utf8(Meta::cast(attribute, attribute.source())?.name).ok()
 }
 
-/// An attribute macro can change the signature, including whether the function is const.
-pub(super) fn rewritten(item: Node<'_>) -> bool {
-    nodes(item, N::Attribute).filter_map(path).any(external)
-}
-
 fn external(path: &str) -> bool {
     path.contains("::")
         && !["clippy::", "diagnostic::", "rustfmt::"]

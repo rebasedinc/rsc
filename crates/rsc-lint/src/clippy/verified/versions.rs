@@ -15,12 +15,16 @@ pub(super) const ROWS: &[Row] = &[
     Row("incompatible_msrv", Check::Body(&[Form::Method], call)),
 ];
 
-fn report(cx: &Cx<'_>, span: Span, found: Option<stability::Stable>, constant: bool, out: &mut Output) {
+fn report(cx: &Cx<'_>, span: Span, found: Option<stability::Stable>, called: bool, out: &mut Output) {
     let Some((found, item)) = found.zip(cx.item) else {
         return;
     };
+    let Some(context) = cx.krate.types.in_constant(cx.file, span.start) else {
+        return;
+    };
+    let constant = called && context;
     let since = found.constant.filter(|_| constant).unwrap_or(found.since);
-    if u32::from(since) > cx.minor && cx.facts(item).is_some() && !gaps::rewritten(item) {
+    if u32::from(since) > cx.minor && cx.facts(item).is_some() {
         let context = if constant { " in a `const` context" } else { "" };
         let (minor, patch) = cx.krate.files[cx.file].scopes.at(span.start);
         out.add(
@@ -42,7 +46,7 @@ fn call<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
         if let Some(after) = rest.find('.').and_then(|dot| rest.get(dot + 1..)) {
             let found = owners(&ty).iter().find_map(|o| stability::method(o, name));
             let at = n.range().end - after.trim_start().len();
-            report(body, at..n.range().end, found, const_context(body.function), out);
+            report(body, at..n.range().end, found, true, out);
         }
     }
 }
@@ -127,7 +131,7 @@ fn path<'a>(cx: &Cx<'a>, path: Node<'a>, out: &mut Output) {
     let mut around = cx.parents(path).take_while(|p| p.range() != item.range());
     if !around.any(|p| matches!(p.kind(), N::Attribute | N::Visibility | N::Pattern)) {
         let called = parent.kind() == N::Postfix && first_child && after.starts_with('(');
-        report(cx, path.range(), found, called && const_context(item), out);
+        report(cx, path.range(), found, called, out);
     }
 }
 

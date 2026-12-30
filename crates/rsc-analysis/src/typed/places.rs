@@ -45,6 +45,46 @@ fn is_stable(terms: &Terms, stated: T, fixed: bool) -> bool {
         }
 }
 
+impl Types<'_> {
+    /// Whether the innermost body at this byte requires a constant expression. A closure or an async block starts a new body.
+    /// An unknown attribute macro on the item or an enclosing item can change the answer.
+    #[must_use]
+    pub fn in_constant(&self, file: usize, offset: usize) -> Option<bool> {
+        let step = |found, at: SyntaxNode<'_>, next: SyntaxNode<'_>| match at.kind() {
+            N::Item if has(at, "fn") => next.kind() == N::Block && has(at, "const"),
+            N::Item => has(at, "const") || has(at, "static"),
+            N::Expression if closure(at) => false,
+            N::Expression if has(at, "const") => true,
+            N::Type | N::Aggregate if has(at, "[") && has(at, ";") => {
+                found
+                    || at
+                        .child_nodes()
+                        .nth(1)
+                        .is_some_and(|length| length.range() == next.range())
+            }
+            _ => found,
+        };
+        let mut at = self.facts.files().nth(file)?.1.root();
+        if !at.range().contains(&offset) || self.rewritten(file, offset) {
+            return None;
+        }
+        let mut found = false;
+        while let Some(next) = at.child_nodes().find(|c| c.range().contains(&offset)) {
+            found = step(found, at, next);
+            if next.kind() == N::Argument {
+                // The rules of a macro can write the item around its argument.
+                let around: Vec<_> = self.around(file, &next.range()).map(|(_, n)| n).collect();
+                found = around
+                    .windows(2)
+                    .rev()
+                    .fold(found, |found, pair| step(found, pair[1], pair[0]));
+            }
+            at = next;
+        }
+        Some(found)
+    }
+}
+
 /// A closure or an async block has its own result.
 fn closure(n: SyntaxNode<'_>) -> bool {
     n.kind() == N::Expression

@@ -256,6 +256,15 @@ impl<'a> Types<'a> {
         self.facts
     }
 
+    // A derive can add items. Only an attribute macro can replace the enclosing definition.
+    fn rewritten(&self, file: usize, offset: usize) -> bool {
+        self.facts
+            .rewritten()
+            .range((file, 0)..=(file, offset))
+            .rev()
+            .any(|(_, &(end, derive))| !derive && offset < end)
+    }
+
     /// The node of the engine at a range of a file of [`Self::facts`].
     fn find(&self, file: usize, range: &Range<usize>) -> Option<(u32, Id)> {
         self.nodes

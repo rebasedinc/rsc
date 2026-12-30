@@ -649,9 +649,20 @@ fn transmute_after_attribute() {
     #[rustversion::attr(since(1.83), const)]
     fn changed(x: &u8) -> &i8 { unsafe { transmute(x) } }
     const fn fixed(y: &u8) -> &i8 { unsafe { transmute(y) } }
+    #[freeze]
+    fn imported(a: &u8) -> &i8 { unsafe { transmute(a) } }
+    #[cfg_attr(all(), freeze)]
+    fn enabled(b: &u8) -> &i8 { unsafe { transmute(b) } }
+    #[freeze_all]
+    mod m { use super::*; fn inner(c: &u8) -> &i8 { unsafe { transmute(c) } } }
+    #[cfg_attr(any(), freeze)]
+    fn disabled(d: &u8) -> &i8 { unsafe { transmute(d) } }
     #[inline]
     fn ordinary(z: &u8) -> &i8 { unsafe { transmute(z) } }";
-    assert_eq!(hits("clippy::transmute_ptr_to_ptr", source), ["transmute(z)"]);
+    assert_eq!(
+        hits("clippy::transmute_ptr_to_ptr", source),
+        ["transmute(d)", "transmute(z)"]
+    );
 }
 
 /// A by-value receiver is a place. Missing it gave the cast to the wrong rule in git2 and borsh.

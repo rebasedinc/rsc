@@ -321,10 +321,9 @@ fn transmute_references<'a>(body: &Body<'a>, call: Node<'a>, value: Node<'a>, fr
     let (Ty::Ref(a, source), Ty::Ref(b, target)) = (from, to) else {
         return;
     };
-    if gaps::rewritten(body.function) {
+    let Some(constant) = body.krate.types.in_constant(body.file, call.range().start) else {
         return;
-    }
-    let constant = minimum::in_constant(body, call.range().start);
+    };
     if a == b
         && let Ty::Slice(byte) = source.as_ref()
         && matches!(byte.as_ref(), Ty::Std("u8", _))
