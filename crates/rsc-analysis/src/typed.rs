@@ -1363,19 +1363,28 @@ impl<'a> Typed<'a> {
     /// and each lifetime as `'_`. `None` when a part has no known text.
     #[must_use]
     pub fn display(&self, ty: &Ty) -> Option<String> {
-        self.printed(ty, false)
+        self.printed(ty, ty::Print::Names)
     }
 
-    /// The same text with the path of each type, such as `std::vec::Vec<module::Local>`.
+    /// The diagnostic path includes the function that declares a local type.
     #[must_use]
     pub fn display_paths(&self, ty: &Ty) -> Option<String> {
-        self.printed(ty, true)
+        self.printed(ty, ty::Print::Paths(self.paths(), None))
     }
 
-    fn printed(&self, ty: &Ty, full: bool) -> Option<String> {
+    /// Paths for a source edit. Use the short name in its own module. Check each path at the edit.
+    #[must_use]
+    pub fn source_paths(&self, ty: &Ty) -> Option<String> {
+        self.printed(ty, ty::Print::Paths(self.paths(), Some(self.at)))
+    }
+
+    fn paths(&self) -> &Paths {
+        self.types.paths.get_or_init(|| self.types.world.borrow().paths())
+    }
+
+    fn printed(&self, ty: &Ty, by: ty::Print<'_>) -> Option<String> {
         let mut w = self.world();
         let t = self.types.term(&mut w, ty, self.at.d);
-        let paths = full.then(|| self.types.paths.get_or_init(|| w.paths()));
-        ty::text(&mut w, t, paths.map_or(ty::Print::Names, ty::Print::Paths))
+        ty::text(&mut w, t, by)
     }
 }

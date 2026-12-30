@@ -320,10 +320,50 @@ impl<'a> Types<'a> {
 pub(crate) enum Print<'p> {
     /// Each type by its name.
     Names,
-    /// Each type by its path, with the paths of the types of the other crates.
-    Paths(&'p Paths),
+    /// Each type by its path. A source edit has a place where local names can resolve.
+    Paths(&'p Paths, Option<At>),
     /// Each type by its name, for an editor, in the code of an item. A function pointer has no ABI.
     Editor(D),
+}
+
+// A block has the module of its enclosing item. Walk the definition site only for a type in a block.
+fn local_path(w: &World<'_>, d: D, mut name: String, source: Option<At>) -> Option<String> {
+    let mut up = w.cx.s.def(d).parent;
+    if up == NO {
+        return None;
+    }
+    let facts = w.src.krate;
+    if let Some(at) = source {
+        let module = w.src.names(at).and_then(|scope| facts.normal(scope))?;
+        if w.modules.get(&module) == Some(&up) {
+            return Some(name);
+        }
+    }
+    if let Some(site) = w.site(d)
+        && let Some(scope) = facts.scope(site.file as usize, site.start as usize)
+        && facts.normal(scope) != Some(scope)
+    {
+        let (file, at) = (site.file as usize, site.start as usize);
+        let mut node = facts.files().nth(file)?.1.root();
+        let mut prefix = String::new();
+        while let Some(next) = node.child_nodes().find(|n| n.range().contains(&at)) {
+            node = next;
+            if node.kind() == N::Item && has(node, "fn") {
+                let function = w.local(file, node.range().start);
+                if function == NO {
+                    return None;
+                }
+                prefix.push_str(w.cx.s.text(function));
+                prefix.push_str("::");
+            }
+        }
+        name.insert_str(0, &prefix);
+    }
+    while w.cx.s.def(up).parent != NO {
+        name = format!("{}::{name}", w.cx.s.text(up));
+        up = w.cx.s.def(up).parent;
+    }
+    Some(name)
 }
 
 /// The text of a type as rustc prints it in a diagnostic, or none for a part that has no known text here.
@@ -348,17 +388,9 @@ pub(crate) fn text(w: &mut World<'_>, t: T, by: Print<'_>) -> Option<String> {
         },
         K::Adt => {
             let mut name = w.cx.s.text(d).to_owned();
-            if let Print::Paths(paths) = by {
+            if let Print::Paths(paths, source) = by {
                 if w.cx.s.flag(d, LOCAL) {
-                    // The path has each module below the root. An item without a module has no known path.
-                    let mut up = w.cx.s.def(d).parent;
-                    if up == NO {
-                        return None;
-                    }
-                    while w.cx.s.def(up).parent != NO {
-                        name = format!("{}::{name}", w.cx.s.text(up));
-                        up = w.cx.s.def(up).parent;
-                    }
+                    name = local_path(w, d, name, source)?;
                 } else {
                     let names = paths.to(&w.cx.s, d);
                     name = (names.len() > 1).then(|| names.join("::"))?;

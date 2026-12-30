@@ -702,6 +702,46 @@ fn numeric_cast_uses() {
     assert_eq!(edits, [(at..at + 8, super::finding::REVIEW, "cb as usize".into())]);
 }
 
+/// Rust names a local type through its enclosing function in a message. That path cannot appear in a cast.
+#[test]
+fn local_pointee() {
+    let source = b"mod types { pub struct Word; }
+    fn issue1231(raw: *const i32) {
+        struct Foo<'a, T> { bar: &'a T }
+        let _: &Foo<u8> = unsafe { std::mem::transmute::<_, &Foo<_>>(raw) };
+        let _: &Foo<&u8> = unsafe { std::mem::transmute::<_, &Foo<&_>>(raw) };
+        let _: &types::Word = unsafe { std::mem::transmute(raw) };
+    }
+    mod nested {
+        struct Word(u8);
+        fn local(raw: *const i32) {
+            let _: &Word = unsafe { std::mem::transmute(raw) };
+        }
+        fn shadow<Word>(raw: *const i32) {
+            let _: &self::Word = unsafe { std::mem::transmute(raw) };
+        }
+    }";
+    let tree = crate::parse(source, Edition::E2024);
+    let hits = check(tree.root(), |r| r == "clippy::transmute_ptr_to_ref");
+    let paths = [
+        "issue1231::Foo<'_, u8>",
+        "issue1231::Foo<'_, &u8>",
+        "types::Word",
+        "nested::Word",
+    ];
+    let (shadowed, hits) = hits.split_last().unwrap();
+    assert!(shadowed.edits.is_empty());
+    assert_eq!(hits.len(), paths.len());
+    assert_eq!(hits[3].edits[0].2, "&*(raw as *const Word)");
+    for (hit, path) in hits.iter().zip(paths) {
+        assert_eq!(
+            hit.message,
+            format!("transmute from a pointer type (`*const i32`) to a reference type (`&{path}`)")
+        );
+        assert!(matches!(&hit.edits[..], [(_, _, text)] if !text.contains("issue1231::")));
+    }
+}
+
 /// An attribute macro made three functions in generic-array const. The written signatures produced false warnings.
 #[test]
 fn transmute_after_attribute() {

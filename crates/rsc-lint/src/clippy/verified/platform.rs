@@ -1,5 +1,5 @@
 use super::*;
-use rsc_analysis::{INTEGERS, Ty};
+use rsc_analysis::{INTEGERS, Ty, Typed};
 
 // Whether a safety comment stands on the line above a node.
 fn safety(n: Node<'_>) -> bool {
@@ -152,19 +152,30 @@ fn transmutes<'a>(body: &Body<'a>, c: Node<'a>, out: &mut Output) {
     }
 }
 
-// A diagnostic can name a type by an out-of-scope module. Such a path cannot go into a cast.
+type Printer<'a> = fn(&Typed<'a>, &Ty) -> Option<String>;
+
+// Keep a valid diagnostic path. A module name can be out of scope inside the module itself.
 pub(super) fn annotation<'a>(body: &Body<'a>, call: Node<'a>, ty: &Ty) -> Option<String> {
-    let mut text = body.typed.display_paths(ty)?;
-    // A no_std crate can also import std. Clippy uses the prelude's re-export of architecture types.
-    if body.krate.facts.library() == Some("core") && text.starts_with("std::arch::") {
-        text.replace_range(..3, "core");
-    }
-    annotation_scope(body, call, ty, Some(&text))?;
-    Some(text)
+    let checked = |print: Printer<'a>| {
+        let mut text = print(body.typed, ty)?;
+        // A no_std crate can also import std. Clippy uses the prelude's re-export of architecture types.
+        if body.krate.facts.library() == Some("core") && text.starts_with("std::arch::") {
+            text.replace_range(..3, "core");
+        }
+        annotation_scope(body, call, ty, Some(&text), print)?;
+        Some(text)
+    };
+    checked(Typed::display_paths).or_else(|| checked(Typed::source_paths))
 }
 
 // Each printed path must name the inferred definition at the call.
-fn annotation_scope<'a>(body: &Body<'a>, call: Node<'a>, ty: &Ty, path: Option<&str>) -> Option<()> {
+fn annotation_scope<'a>(
+    body: &Body<'a>,
+    call: Node<'a>,
+    ty: &Ty,
+    path: Option<&str>,
+    print: Printer<'a>,
+) -> Option<()> {
     use rsc_analysis::store::{LOCAL, PRIMS};
     use rsc_resolve::Named;
     let named = |names: &[&str]| {
@@ -177,13 +188,13 @@ fn annotation_scope<'a>(body: &Body<'a>, call: Node<'a>, ty: &Ty, path: Option<&
         }
         body.typed.named(call.range().start, names, false)
     };
-    let check = |arg: &Ty| annotation_scope(body, call, arg, None);
+    let check = |arg: &Ty| annotation_scope(body, call, arg, None, print);
     let adt = || {
         let nested;
         let text = match path {
             Some(text) => text,
             None => {
-                nested = body.typed.display_paths(ty)?;
+                nested = print(body.typed, ty)?;
                 &nested
             }
         };

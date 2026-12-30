@@ -26,7 +26,7 @@ pub(super) fn method<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
             "using `.clone()` on a ref-counted pointer",
             body.span(call.node),
         );
-        if let Some(value) = args.first().and_then(|t| body.typed.display_paths(t)) {
+        if let Some(value) = args.first().and_then(|t| platform::annotation(body, call.node, t)) {
             let source = if ty.is_ref() {
                 src(unwrapped(call.receiver)).to_owned()
             } else {

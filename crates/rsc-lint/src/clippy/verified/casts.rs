@@ -401,7 +401,9 @@ fn pointers<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
         let receiver = if let Some((v, t)) = op(unwrapped(value), "as")
             && child(t, N::Type).is_some_and(|p| src(p) == "_")
         {
-            let Some(ty) = typed.display_paths(from_ty) else { return };
+            let Some(ty) = platform::annotation(body, n, from_ty) else {
+                return;
+            };
             format!("({} as {ty})", src(v)).into()
         } else {
             text::receiver(value)
