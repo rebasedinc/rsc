@@ -891,6 +891,12 @@ fn variant_gap() {
         mod hidden { type u8 = (); enum Empty { A([u8; 256]), B(u8) } }";
     let tree = crate::parse(source.as_bytes(), Edition::E2024);
     let found = check(tree.root(), |r| r == "clippy::large_enum_variant");
+    assert!(found[0].edits.is_empty());
+    let field = source.rfind("[u8; 128]").unwrap();
+    assert_eq!(
+        found[1].edits,
+        [(field..field + 9, super::finding::REVIEW, "Box<[u8; 128]>".into())]
+    );
     let spans: Vec<_> = found.iter().map(|h| source.get(h.range.clone()).unwrap()).collect();
     assert_eq!(
         spans,

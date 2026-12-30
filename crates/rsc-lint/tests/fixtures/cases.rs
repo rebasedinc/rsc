@@ -1457,11 +1457,7 @@ pub(super) fn layout(native: bool) -> Vec<Finding> {
             "clippy::large_enum_variant",
             146..184,
             "large size difference between variants",
-            if native {
-                &[]
-            } else {
-                &[(174..182, REVIEW, "Box<[u8;512]>")]
-            },
+            &[(174..182, REVIEW, "Box<[u8;512]>")],
         ),
         warning(
             "clippy::enum_clike_unportable_variant",

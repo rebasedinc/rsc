@@ -217,16 +217,18 @@ fn blocklike(n: Node<'_>) -> bool {
 
 /// The pinned `borrow_deref_ref`: `&*x` of a shared reference `x`.
 fn reborrow<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
-    let (typed, f) = (body.typed, body.function);
+    let typed = body.typed;
     let Some(("&", target)) = prefix(n) else { return };
     let Some(("*", value)) = prefix(unwrapped(target)) else {
         return;
     };
     let operand = unwrapped(value);
-    let again = matches!(prefix(operand), Some(("*", _)));
-    if again || !matches!(typed.ty(operand), Some(Ty::Ref(false, _))) {
+    if matches!(prefix(operand), Some(("*", _))) {
         return;
     }
+    let Some(Ty::Ref(false, inner)) = typed.ty(operand) else {
+        return;
+    };
     let outer = body.enclosed(n);
     let parent = body.parents(outer).next();
     let locals = typed.locals();
@@ -237,28 +239,40 @@ fn reborrow<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     // Without the reborrow, a closure keeps the borrow of a local that it captures, and `&mut` or `ref mut` gives access
     // to the reference itself.
     let captured = body.parents(outer).find(|p| closure(*p)).map(|c| c.range().start);
-    let place = operand.kind() == N::Path || base(operand).is_some();
-    let mutable = |at| slice(f, f.range().start..at).trim_end().ends_with("mut");
-    let exclusive = match parent.and_then(prefix) {
-        Some(("*", _)) => return,
-        Some(("&mut", _)) => true,
-        _ => parent
-            .and_then(|p| child(p, N::Pattern))
-            .is_some_and(|p| word(p, "ref")),
+    let exclusive = match parent {
+        None => false,
+        Some(p) => match prefix(p) {
+            Some(("*", _)) if body.on("clippy::deref_addrof", p.range().start) => return,
+            Some(("&mut", _)) => operand.kind() == N::Path || base(operand).is_some(),
+            _ => {
+                child(p, N::Pattern).is_some_and(|pat| pat.descendants().any(|b| word(b, "ref") && word(b, "mut")))
+                    && addressable(body, operand) != Some(false)
+            }
+        },
     };
     let adjusted = typed.dereferences(n).is_some_and(|(_, mutable)| mutable);
-    if local.is_some_and(|l| captured.is_some_and(|c| l.name.start < c) || adjusted && !mutable(l.name.start))
-        || exclusive && place
+    if local.is_some_and(|l| {
+        captured.is_some_and(|c| l.name.start < c) || adjusted && body.binding_mutable(&l.name) != Some(true)
+    }) || exclusive
         || typed.coerces(n).is_none()
     {
         return;
     }
-    out.add(
+    let hit = out.add(
         "clippy::borrow_deref_ref",
         "deref on an immutable reference",
         outer.range(),
-    )
-    .replace(MACHINE, src(value).to_owned());
+    );
+    let text = src(value);
+    if typed.holds(&inner, "ops::Deref") == Some(true) {
+        hit.alternatives = true;
+        hit.finding.edits = vec![
+            (outer.range(), MACHINE, text.to_owned()),
+            (outer.range(), REVIEW, format!("&**{text}")),
+        ];
+    } else {
+        hit.replace(MACHINE, text);
+    }
 }
 
 /// The pinned `deref_addrof`: `*&x`, also with `&mut` and with a raw borrow. A list of elements stays, because `*&[a, b]` reads static memory.
@@ -319,6 +333,28 @@ fn base(n: Node<'_>) -> Option<Node<'_>> {
     let through =
         n.kind() == N::Postfix && (word(n, "[") || arg(n).is_some_and(|o| src(o) == ".") && !word(n, "await"));
     first(n).filter(|_| through)
+}
+
+/// Whether an expression names a place. A field of a temporary stays temporary unless its base is dereferenced.
+pub(super) fn addressable<'a>(body: &Body<'a>, n: Node<'a>) -> Option<bool> {
+    let mut at = unwrapped(n);
+    while let Some(parent) = base(at) {
+        at = unwrapped(parent);
+        if body.typed.dereferences(at).is_some_and(|(count, _)| count > 0) || body.typed.ty(at)?.is_ref() {
+            return Some(true);
+        }
+    }
+    if at.kind() == N::Path {
+        if src(at) == "self" || body.declaration(at).is_some() {
+            return Some(true);
+        }
+        let rsc_resolve::Named::Local(file, start) = body.typed.named(at.range().start, &defaults::words(at), true)?
+        else {
+            return None;
+        };
+        return Some(word(body.definition(file, start)?, "static"));
+    }
+    Some(matches!(prefix(at), Some(("*", _))))
 }
 
 // Whether a field or an index of the place reads a union. `None` when the type of a base is unknown.

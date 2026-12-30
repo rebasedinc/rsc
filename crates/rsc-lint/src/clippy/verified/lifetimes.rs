@@ -283,7 +283,7 @@ fn hides(path: Node<'_>, bounds: bool, i: Node<'_>, cx: &Cx<'_>) -> bool {
 }
 
 // Whether the first name of a path is `Self` or a type parameter of the function.
-fn parameter(i: Node<'_>, names: &[&str]) -> bool {
+pub(super) fn parameter(i: Node<'_>, names: &[&str]) -> bool {
     let mut own = child(i, N::Generics)
         .into_iter()
         .flat_map(|g| g.child_nodes().filter(|n| n.kind() == N::TypeParameter));

@@ -1,7 +1,7 @@
 //! Types that a simpler type can replace, in fields and in signatures.
 #![warn(clippy::borrowed_box, clippy::box_collection, clippy::linkedlist, clippy::mut_mut, clippy::option_option)]
 #![warn(clippy::owned_cow, clippy::ptr_arg, clippy::rc_buffer, clippy::rc_mutex, clippy::redundant_allocation)]
-#![warn(clippy::ref_option, clippy::ref_option_ref, clippy::result_unit_err, clippy::type_complexity)]
+#![warn(clippy::ref_option, clippy::ref_option_ref, clippy::result_unit_err, clippy::type_complexity, clippy::large_enum_variant)]
 #![allow(unused)]
 use std::borrow::Cow;
 use std::collections::LinkedList;
@@ -56,3 +56,40 @@ struct Pointers {
     foreign: Option<extern "C" fn(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>,
     native: Option<fn(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>,
 }
+
+// Only the declaration sets the trait signature. An alias and an opaque async return do not expose their parts.
+type Complex = Vec<Vec<Box<(u32, u32, u32, u32)>>>;
+trait Events {
+    fn next(f: Option<&dyn Fn(&[u8]) -> usize>) -> Result<(Option<Vec<u8>>, Option<u8>, usize), String>;
+}
+impl Events for () {
+    fn next(f: Option<&dyn Fn(&[u8]) -> usize>) -> Result<(Option<Vec<u8>>, Option<u8>, usize), String> { todo!() }
+}
+fn callback(x: Option<&dyn Fn(&'static [u8]) -> usize>, y: Option<&dyn Fn(/* & */ [u8; 10]) -> usize>) {
+    let f: Option<&dyn Fn(&[u8])> = None;
+}
+async fn opaque() -> Vec<Vec<Box<(u32, u32, u32, u32)>>> { todo!() }
+fn projected<S: Iterator>() -> (S, Option<(S::Item, S::Item)>) { todo!() }
+// The comma adds a tuple. Parentheses alone gave a false warning on a borrowed callback.
+fn callbacks<'a, T>(one: &mut (dyn FnMut(&mut T, T) -> T + 'a), tuple: &mut (dyn FnMut(&mut T, T) -> T + 'a,)) {}
+// Counting both uses of `impl` as parameters hid a complex return type in ordered-stream.
+fn input<S: Iterator, K>(_: (S, impl Fn(S::Item) -> (K, S::Item), K)) {}
+fn output<S: Iterator, K: Default>(s: S) -> (S, impl Fn(S::Item) -> (K, S::Item), K) {
+    (s, |x| (K::default(), x), K::default())
+}
+// An associated name is not a type. Counting Item added a false warning on the first return type.
+fn chunks(b: &[u8]) -> Option<(&[u8], &[u8], impl Iterator<Item = &[u8]>)> {
+    Some((b, b, std::iter::once(b)))
+}
+fn tagged(b: &[u8]) -> Option<(&[u8], &[u8], u8, impl Iterator<Item = &[u8]>)> {
+    Some((b, b, 1, std::iter::once(b)))
+}
+// Count the sizes of all active fields of each variant. Equal sizes and exact threshold gaps are silent.
+enum Unequal { Data([u32; 51]), Tag(i16) }
+enum Boundary { Data([u32; 51]), Tag(i32) }
+enum Equal { Data([u32; 64]), Tag([u8; 256]) }
+enum Together { Data([u16; 64], [i32; 32]), Empty }
+enum Inactive { Data([u32; 51]), Tag(i16, #[cfg(any())] i64) }
+#[derive(Clone, Copy)]
+enum Copied { Data([i64; 30]), Empty }
+mod renamed { type u32 = (); enum Small { Data([u32; 51]), Empty } }

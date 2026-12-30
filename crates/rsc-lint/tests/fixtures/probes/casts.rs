@@ -1,7 +1,7 @@
-//! Casts between numbers: the types, the operations of the value and the place decide the report.
-#![warn(clippy::cast_abs_to_unsigned, clippy::cast_lossless, clippy::cast_possible_truncation)]
-#![warn(clippy::cast_possible_wrap, clippy::cast_precision_loss, clippy::cast_sign_loss)]
-#![allow(unused, unused_unsafe)]
+//! The types, the operations on the value and its use decide the report for a cast.
+#![warn(clippy::cast_abs_to_unsigned, clippy::cast_lossless, clippy::cast_possible_truncation, clippy::ptr_as_ptr, clippy::borrow_as_ptr, clippy::cast_slice_from_raw_parts, clippy::cast_slice_different_sizes)]
+#![warn(clippy::cast_possible_wrap, clippy::cast_precision_loss, clippy::cast_sign_loss, clippy::ptr_cast_constness, clippy::ref_as_ptr, clippy::cast_ptr_alignment)]
+#![allow(unused, unused_unsafe, function_casts_as_integer)]
 use std::ffi::c_int;
 type Small = u8;
 #[cfg(not(target_os = "none"))]
@@ -129,3 +129,69 @@ fn h07(x: u64) -> u8 { low!(x) as u8 }
 macro_rules! word { ($($i:item)*) => { $(#[cfg(not(target_os = "none"))] $i)* } }
 word! { type Word = u64; }
 fn h08(x: u8) -> Word { x as Word }
+fn i01(p: *const u32) -> *const u8 { p as *const u8 }
+fn i02(p: *mut *mut u8) -> *mut u16 { unsafe { *p as *mut u16 } }
+fn i03(p: *const [u8; 4]) -> *const [u8] { p as *const [u8] }
+fn i04(p: *const u8) -> *mut u8 { p as *mut u8 }
+fn i05(p: *mut u32) -> *const u32 { p as *const u32 }
+fn i06(p: *const u8) -> *mut u16 { p as *mut u16 }
+fn i07(p: *const u32) -> *const u8 { p as *const _ }
+fn i08(p: *mut u32) -> *mut u16 { p as _ }
+fn i09() -> *mut u16 { core::ptr::null_mut::<u32>() as *mut u16 }
+fn i10() -> *mut u32 { std::ptr::null::<u32>() as *mut u32 }
+fn i11() -> *const u32 { std::ptr::null_mut::<u32>().cast_const() }
+fn i12(p: *mut &()) -> *const &'static () { p as _ }
+#[clippy::msrv = "1.37"]
+fn i13(p: *const u8) -> *const u32 { p as *const u32 }
+#[clippy::msrv = "1.64"]
+fn i14(p: *mut u16) -> *const u16 { p as *const u16 }
+fn i15<'a>(p: *mut std::fmt::Arguments<'a>) -> *const std::fmt::Arguments<'a> { p as _ }
+fn j01(x: &u8) -> *const u8 { x as *const u8 }
+fn j02(x: &mut u32) -> *mut u32 { x as *mut _ }
+fn j03(x: u8, mut a: [u8;4]) {
+    let _ = &x as *const u8;
+    let p: *mut u8 = &mut a[0];
+    let _ = &String::new() as *const String;
+    let _ = (&a[1] as *const u8).wrapping_add(1);
+}
+#[clippy::msrv = "1.75"]
+fn j04(x: u32) { let _ = &x as *const u32; }
+fn k01(p: *const u8) -> *const u32 { p.cast::<u32>() }
+fn k02(p: *const ()) -> *const u32 { p as *const u32 }
+unsafe fn k03(p: *mut u8) {
+    unsafe { (p as *mut u32).write_unaligned(1); }
+    unsafe { std::ptr::read_unaligned(p as *const u32); }
+}
+fn l01(p: *const u8, q: *mut u8, n: usize) {
+    use std::slice::from_raw_parts as parts;
+    let _ = unsafe { parts(p, n) } as *const [u8];
+    let _ = unsafe { core::slice::from_raw_parts_mut(q, 1) as *mut [u8] };
+    let _: *const [u8] = unsafe { std::slice::from_raw_parts(p, n) };
+}
+fn l02(p: *const [u16], q: *mut [u8]) {
+    let _ = p as *const [u32];
+    let _ = p as *const [u32] as *const [i16];
+    let _ = q as *mut [u16] as *mut [u32];
+}
+#[clippy::msrv = "1.41"]
+fn l03(p: *const u8) { let _ = unsafe { std::slice::from_raw_parts(p, 1) } as *const [u8]; }
+fn l04() {
+    fn from_raw_parts(_: *const u8, _: usize) -> &'static [u8] { &[] }
+    let _ = from_raw_parts(std::ptr::null(), 0) as *const [u8];
+}
+fn m01() -> u8 { 1 }
+fn m02(x: u8) -> u8 { x }
+#[warn(clippy::fn_to_numeric_cast, clippy::fn_to_numeric_cast_with_truncation, clippy::fn_to_numeric_cast_any)]
+fn m03() {
+    let _ = m01 as usize;
+    let _ = m01 as i8;
+    let _ = m01 as u128;
+    let _ = m01 as fn() -> u8;
+    let _ = m02 as usize;
+    let _ = m02(2) as usize;
+}
+// A comment leaves the borrow in place. Report it without removing the comment.
+fn commented(x: u8) {
+    let _: *const u8 = & /* keep */ x;
+    let _ = & /* keep */ x as *const u8;
+}

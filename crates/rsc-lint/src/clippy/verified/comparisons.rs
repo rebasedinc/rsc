@@ -99,10 +99,9 @@ fn lengths<'a>(body: &Body<'a>, n: Node<'a>, [a, o, b]: [Node<'a>; 3], out: &mut
             }
             continue;
         }
-        if constant.kind() == N::Literal
-            && typed.value(constant) == Some(number.into())
-            && let Some(receiver) = queried.filter(|_| method_name(call) == Some("len"))
+        if let Some(receiver) = queried.filter(|_| method_name(call) == Some("len"))
             && name(body.function) != Some("is_empty")
+            && length_bound(body, constant) == Some(number.into())
             && typed.ty(receiver).is_some_and(|t| typed.has_is_empty(&t))
         {
             // The compiler expands a range expression. A named range keeps its original span.
@@ -119,6 +118,17 @@ fn lengths<'a>(body: &Body<'a>, n: Node<'a>, [a, o, b]: [Node<'a>; 3], out: &mut
             .replace(mode, format!("{not}{}.is_empty()", src(receiver)));
         }
     }
+}
+
+// The driver checks the literal after expansion. A block or an arithmetic expression can have the same value.
+fn length_bound(body: &Body<'_>, constant: Node<'_>) -> Option<i128> {
+    let constant = unwrapped(constant);
+    if constant.kind() == N::Literal {
+        return body.typed.integer(constant);
+    }
+    called(constant)?;
+    let literal = unwrapped(body.krate.types.around(body.file, &constant.range()).next()?.1);
+    (literal.kind() == N::Literal).then(|| numbers::value(literal))?
 }
 
 // Report `value`, which code compares with `""` or `[]`, when its type has `is_empty`. `not` is the operator before the

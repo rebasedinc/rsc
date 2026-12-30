@@ -1,12 +1,421 @@
-//! The pinned casts between numbers: the values that the new type cannot hold, and the casts that `From` can write.
+//! The pinned casts between numbers and between raw pointers.
 
 use super::*;
 use rsc_analysis::Ty;
 
-pub(super) const ROWS: &[Row] = &[Row(
-    "cast_abs_to_unsigned cast_lossless cast_possible_truncation cast_possible_wrap cast_precision_loss cast_sign_loss",
-    Check::Body(&[Form::Binary], cast),
-)];
+pub(super) const ROWS: &[Row] = &[
+    Row(
+        "cast_abs_to_unsigned cast_lossless cast_possible_truncation cast_possible_wrap cast_precision_loss cast_sign_loss \
+         fn_to_numeric_cast fn_to_numeric_cast_any fn_to_numeric_cast_with_truncation",
+        Check::Body(&[Form::Binary], cast),
+    ),
+    Row(
+        "borrow_as_ptr cast_ptr_alignment cast_slice_different_sizes cast_slice_from_raw_parts ptr_as_ptr ptr_cast_constness ref_as_ptr",
+        Check::Body(&[Form::Binary], pointers),
+    ),
+    Row(
+        "cast_ptr_alignment ptr_cast_constness",
+        Check::Body(&[Form::Method], pointer_method),
+    ),
+    Row("borrow_as_ptr", Check::Body(&[Form::Prefix], implicit)),
+    Row("cast_slice_from_raw_parts", Check::Body(&[Form::Call], implicit_slice)),
+];
+
+const BORROW: &str = "clippy::borrow_as_ptr";
+const ALIGNMENT: &str = "clippy::cast_ptr_alignment";
+const CONSTNESS: &str = "clippy::ptr_cast_constness";
+
+// A null constructor needs a new type argument. A following method call can lose the inferred type.
+fn null_path<'a>(body: &Body<'a>, value: Node<'a>, mutable: bool) -> Option<&'a str> {
+    let call = unwrapped(value);
+    let path = one(call).filter(|_| call.kind() == N::Postfix && src(call).ends_with(')'))?;
+    let name = if mutable { "ptr::null_mut" } else { "ptr::null" };
+    body.foreign(path, name).then(|| src(path))
+}
+
+fn opposite_null(body: &Body<'_>, path: &str, mutable: bool) -> Option<String> {
+    let (_, args) = path.split_once("::<")?;
+    let name = if mutable { "null" } else { "null_mut" };
+    Some(format!("{}::ptr::{name}::<{args}()", body.krate.facts.library()?))
+}
+
+fn pointer_method<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let mutable = match method_name(n) {
+        Some("cast") => {
+            if let Some(args) = first(n).and_then(|p| child(p, N::Generics))
+                && let Some(target) = nodes(args, N::Type).next()
+                && src(target) != "_"
+                && child(target, N::Path).is_none_or(|p| body.gated(p) == Some(false))
+                && let Some(value) = n.method_receiver()
+                && let (Some(from), Some(to)) = (body.typed.ty(value), body.typed.ty(n))
+            {
+                alignment(body, n, &from, &to, out);
+            }
+            return;
+        }
+        Some("cast_const") => true,
+        Some("cast_mut") => false,
+        _ => return,
+    };
+    if arg(n).is_none()
+        && let Some(value) = n.method_receiver()
+        && let Some(path) = null_path(body, value, mutable)
+        && let Some(edit) = opposite_null(body, path, mutable)
+    {
+        out.add(CONSTNESS, "changing constness of a null pointer", body.span(n))
+            .replace(MACHINE, edit);
+    }
+}
+
+// The size of a struct can be a lower bound. Use only exact primitive layouts.
+fn primitive(ty: &Ty) -> Option<&'static str> {
+    let Ty::Std(name, _) = ty else { return None };
+    (integer_type(name) || matches!(*name, "bool" | "char" | "f32" | "f64")).then_some(*name)
+}
+
+// Arrays and slices keep the alignment of their elements.
+fn alignment<'a>(body: &Body<'a>, n: Node<'a>, from: &Ty, to: &Ty, out: &mut Output) {
+    let Some(width) = body.krate.facts.pointer() else {
+        return;
+    };
+    let align = |ty: &Ty| {
+        let Ty::Std("*const" | "*mut", args) = ty else {
+            return None;
+        };
+        let mut target = args.first()?;
+        if let Ty::Slice(element) = target {
+            target = element;
+        }
+        while let Ty::Array(element, Some(count)) = target {
+            if *count == 0 {
+                return None;
+            }
+            target = element;
+        }
+        if matches!(target, Ty::Std("*mut" | "*const", _)) {
+            return Some(width);
+        }
+        primitive(target)?;
+        let size = body.krate.types.size(target, width);
+        (size.bytes == size.align).then_some(size.align)
+    };
+    if !body.on(ALIGNMENT, n.range().start) {
+        return;
+    }
+    let (Some(a), Some(b)) = (align(from), align(to)) else {
+        return;
+    };
+    if a >= b {
+        return;
+    }
+    // Skip the receiver or first argument of an operation that accepts unaligned pointers.
+    let same = |v| unwrapped(v).range() == n.range();
+    for p in body.around(n).take(2).filter(|p| p.kind() == N::Postfix) {
+        let unaligned = |f| {
+            [
+                "ptr::read_unaligned",
+                "ptr::write_unaligned",
+                "intrinsics::unaligned_volatile_load",
+                "intrinsics::unaligned_volatile_store",
+            ]
+            .iter()
+            .any(|name| body.foreign(f, name))
+        };
+        if matches!(method_name(p), Some("read_unaligned" | "write_unaligned")) && p.method_receiver().is_some_and(same)
+            || arg(p).is_some_and(same) && first(p).is_some_and(unaligned)
+        {
+            return;
+        }
+    }
+    if let (Some(from), Some(to)) = (body.typed.display_paths(from), body.typed.display_paths(to)) {
+        out.add(
+            ALIGNMENT,
+            format!("casting from `{from}` to a more-strictly-aligned pointer (`{to}`) ({a} < {b} bytes)"),
+            body.span(n),
+        );
+    }
+}
+
+// Only an addressable place can become a raw borrow. A call or a literal can need lifetime extension.
+fn borrowed<'a>(body: &Body<'a>, value: Node<'a>) -> Option<(bool, Node<'a>)> {
+    let value = unwrapped(value);
+    let mut parts = value.child_nodes();
+    let op = parts.next()?;
+    if value.kind() != N::Prefix || !word(op, "&") || word(op, "raw") {
+        return None;
+    }
+    let operand = parts.next()?;
+    references::addressable(body, operand)?.then_some((word(op, "mut"), operand))
+}
+
+fn implicit<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    if body.minor >= 82
+        && src(n).starts_with('&')
+        && let Some(Ty::Std(pointer @ ("*const" | "*mut"), args)) = body.typed.placed(n)
+        && let Some(Ty::Ref(_, own)) = body.typed.ty(n)
+        && args.first() == Some(&own)
+        && !body.around(n).next().is_some_and(|p| op(p, "as").is_some())
+        && let Some((_, place)) = borrowed(body, n)
+    {
+        let span = body.span(n);
+        let prefix = n.range().start..place.range().start;
+        let edit = if pointer == "*mut" { "&raw mut " } else { "&raw const " };
+        out.add(BORROW, "implicit borrow as raw pointer", span)
+            .edit(prefix, MACHINE, edit);
+    }
+}
+
+// Both rules keep a written pointee. An inferred target needs no type argument.
+fn arguments(target: Node<'_>) -> Option<String> {
+    match child(target, N::Type) {
+        Some(t) if src(t) != "_" => Some(format!("::<{}>", src(t))),
+        Some(_) => Some(String::new()),
+        None if src(target) == "_" => Some(String::new()),
+        None => None,
+    }
+}
+
+fn reference<'a>(body: &Body<'a>, n: Node<'a>, value: Node<'a>, target: Node<'a>, to: &str, out: &mut Output) {
+    let Some(lib) = body.krate.facts.library() else { return };
+    let mut span = body.span(n);
+    if let Some((mutable, place)) = borrowed(body, value) {
+        if body.minor >= 51 && body.on(BORROW, span.start) && child(target, N::Type).is_some_and(|t| !word(t, "dyn")) {
+            let edit = if body.minor >= 82 {
+                // Keep the parentheses that let the result receive a method call.
+                if span != n.range() {
+                    span = span.start + 1..span.end - 1;
+                }
+                let kind = if mutable { "mut" } else { "const" };
+                format!("&raw {kind} {}", src(place))
+            } else {
+                let name = if mutable { "addr_of_mut" } else { "addr_of" };
+                format!("{lib}::ptr::{name}!({})", src(place))
+            };
+            out.add(BORROW, "borrow as raw pointer", span).replace(MACHINE, edit);
+            return;
+        }
+    } else if unwrapped(value).kind() == N::Prefix
+        && (body.compiled(n) || body.around(n).next().is_some_and(|p| word(p, "let")))
+    {
+        return;
+    }
+    if let Some(args) = arguments(target) {
+        let name = if to == "*mut" { "from_mut" } else { "from_ref" };
+        out.add("clippy::ref_as_ptr", "reference as raw pointer", span)
+            .replace(MACHINE, format!("{lib}::ptr::{name}{args}({})", src(value)));
+    }
+}
+
+fn raw_slice(ty: &Ty) -> Option<(&'static str, &Ty)> {
+    let Ty::Std(kind @ ("*const" | "*mut"), args) = ty else {
+        return None;
+    };
+    let [Ty::Slice(element)] = args.as_slice() else {
+        return None;
+    };
+    Some((*kind, element))
+}
+
+fn implicit_slice<'a>(body: &Body<'a>, call: Node<'a>, out: &mut Output) {
+    if call.child_nodes().count() == 3
+        && let Some(target) = body.typed.placed(call)
+        && raw_slice(&target).is_some()
+        && !body
+            .around(call)
+            .next()
+            .is_some_and(|parent| op(parent, "as").is_some())
+    {
+        slice_parts(body, call, call, &target, out);
+    }
+}
+
+fn slice_parts<'a>(body: &Body<'a>, n: Node<'a>, value: Node<'a>, target: &Ty, out: &mut Output) {
+    let value = unwrapped(value);
+    let block = child(value, N::Block).filter(|_| value.kind() == N::Expression && word(value, "unsafe"));
+    let call = unblocked(block.unwrap_or(value));
+    if form(call) != Form::Call {
+        return;
+    }
+    let mut nodes = call.child_nodes();
+    let (Some(path), Some(ptr), Some(len), None) = (nodes.next(), nodes.next(), nodes.next(), nodes.next()) else {
+        return;
+    };
+    let (name, kind) = if body.foreign(path, "slice::from_raw_parts") {
+        ("from_raw_parts", "*const")
+    } else if body.foreign(path, "slice::from_raw_parts_mut") {
+        ("from_raw_parts_mut", "*mut")
+    } else {
+        return;
+    };
+    let Some(ty) = body.typed.display_paths(target) else {
+        return;
+    };
+    let msg = if n.range() == call.range() {
+        format!("implicitly casting the result of `{name}` to `{ty}`")
+    } else {
+        format!("casting the result of `{name}` to {ty}")
+    };
+    let hit = out.add("clippy::cast_slice_from_raw_parts", msg, body.span(n));
+    // Dropping an unsafe block can leave an unsafe argument outside its context.
+    let safe = |arg: Node<'a>| {
+        matches!(arg.single_token(), Some(Kind::Literal(_))) || identifier(arg) && body.declaration(arg).is_some()
+    };
+    if block.is_some() && !(safe(ptr) && safe(len))
+        || child(path, N::Generics).is_some()
+        || raw_slice(target).is_none_or(|(to, _)| to != kind)
+    {
+        return;
+    }
+    if let Some(lib) = body.krate.facts.library() {
+        hit.replace(MACHINE, format!("{lib}::ptr::slice_{name}({}, {})", src(ptr), src(len)));
+    }
+}
+
+// The driver compares the endpoints of a cast chain, including the final value of each block.
+fn slice_sizes<'a>(body: &Body<'a>, n: Node<'a>, value: Node<'a>, target: &Ty, out: &mut Output) {
+    let Some((kind, to)) = raw_slice(target) else { return };
+    let mut parents = body.around(n).peekable();
+    if parents.peek().is_some_and(|p| op(*p, "as").is_some()) {
+        return;
+    }
+    let mut start = value;
+    let mut preserves_statements = true;
+    // Each step enters a child. Removing a block with other statements would discard their effects.
+    loop {
+        let mut cast = unwrapped(start);
+        let mut simple = true;
+        while cast.kind() == N::Block
+            && let Some(last) = result(cast)
+        {
+            simple &= one(cast).is_some();
+            cast = unwrapped(last);
+        }
+        let Some((inner, _)) = op(cast, "as") else { break };
+        if body.typed.ty(inner).as_ref().and_then(raw_slice).is_none() {
+            break;
+        }
+        preserves_statements &= simple;
+        start = inner;
+    }
+    let Some(source) = body.typed.ty(start) else { return };
+    let Some((_, from)) = raw_slice(&source) else { return };
+    let size = |ty: &Ty| {
+        let name = primitive(ty)?;
+        let bytes = body.krate.types.size(ty, body.krate.facts.pointer()?).bytes;
+        (bytes != 0).then_some((name, bytes))
+    };
+    if let (Some((a, left)), Some((b, right))) = (size(from), size(to))
+        && left != right
+    {
+        let mut site = n;
+        // A tail cast belongs to its block. The driver reports each enclosing block unless it feeds a cast.
+        loop {
+            let parent = parents.next();
+            if parent.is_some_and(|p| op(p, "as").is_some()) {
+                break;
+            }
+            let block = parent
+                .filter(|p| p.kind() == N::Statement)
+                .and_then(|_| parents.next())
+                .filter(|b| b.kind() == N::Block && result(*b).is_some_and(|v| unwrapped(v).range() == site.range()));
+            if block.is_none() || site.kind() == N::Block {
+                let msg = format!(
+                    "casting between raw pointers to `[{a}]` (element size {left}) and `[{b}]` (element size {right}) does not adjust the count"
+                );
+                let hit = out.add("clippy::cast_slice_different_sizes", msg, body.span(site));
+                if preserves_statements {
+                    let suffix = if kind == "*mut" { "_mut" } else { "" };
+                    hit.replace(
+                        PLACEHOLDERS,
+                        format!(
+                            "core::ptr::slice_from_raw_parts{suffix}({} as {kind} {b}, ..)",
+                            src(start)
+                        ),
+                    );
+                }
+            }
+            let Some(next) = block else { break };
+            preserves_statements &= one(next).is_some();
+            site = next;
+        }
+    }
+}
+
+fn pointers<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
+    let Some((value, target)) = op(n, "as") else { return };
+    let typed = body.typed;
+    let to_ty = typed.ty(n);
+    let Some(to_ty @ Ty::Std(to @ ("*const" | "*mut"), targets)) = &to_ty else {
+        return;
+    };
+    if matches!(targets.as_slice(), [Ty::Slice(_)]) {
+        slice_parts(body, n, value, to_ty, out);
+        slice_sizes(body, n, value, to_ty, out);
+    }
+    let from_ty = typed.ty(value);
+    if matches!(from_ty, Some(Ty::Ref(..))) {
+        return reference(body, n, value, target, to, out);
+    }
+    let Some(from_ty @ Ty::Std(from @ ("*const" | "*mut"), sources)) = &from_ty else {
+        return;
+    };
+    alignment(body, n, from_ty, to_ty, out);
+    let ([source], [pointee]) = (&sources[..], &targets[..]) else {
+        return;
+    };
+    let mutable = *from == "*mut";
+    if from == to {
+        if typed.holds(pointee, "marker::Sized") != Some(true) {
+            return;
+        }
+        let Some(args) = arguments(target) else { return };
+        let edit = if let Some(path) = null_path(body, value, mutable) {
+            format!("{}{args}()", path.split("::<").next().unwrap_or(path))
+        } else {
+            format!("{}.cast{args}()", text::receiver(value))
+        };
+        out.add(
+            "clippy::ptr_as_ptr",
+            "`as` casting between raw pointers without changing their constness",
+            body.span(n),
+        )
+        .replace(MACHINE, edit);
+    } else if source == pointee && typed.borrows(pointee) == Some(false) {
+        if let Some(path) = null_path(body, value, mutable)
+            && let Some(edit) = opposite_null(body, path, mutable)
+        {
+            let (a, b) = if mutable {
+                ("mutable", "const")
+            } else {
+                ("const", "mutable")
+            };
+            out.add(
+                CONSTNESS,
+                format!("`as` casting to make a {a} null pointer into a {b} null pointer"),
+                body.span(n),
+            )
+            .replace(MACHINE, edit);
+            return;
+        }
+        // Resolve the inner placeholder first. A method on `*const _` cannot infer the pointee.
+        let receiver = if let Some((v, t)) = op(unwrapped(value), "as")
+            && child(t, N::Type).is_some_and(|p| src(p) == "_")
+        {
+            let Some(ty) = typed.display_paths(from_ty) else { return };
+            format!("({} as {ty})", src(v)).into()
+        } else {
+            text::receiver(value)
+        };
+        let method = if mutable { "cast_const" } else { "cast_mut" };
+        out.add(
+            CONSTNESS,
+            "`as` casting between raw pointers while changing only its constness",
+            body.span(n),
+        )
+        .since(65)
+        .replace(MACHINE, format!("{receiver}.{method}()"));
+    }
+}
 
 /// The most operations that decide the bits of one value.
 const STEPS: u32 = 64;
@@ -44,17 +453,58 @@ impl Number {
     }
 }
 
+// A function item has an address. Calling it instead requires a safe signature and a numeric result.
+fn address<'a>(body: &Body<'a>, n: Node<'a>, value: Node<'a>, to: &Number, out: &mut Output) {
+    let path = unwrapped(value);
+    if path.kind() != N::Path || !integer_type(to.name) {
+        return;
+    }
+    let Some((file, start)) = body.typed.function(path) else {
+        return;
+    };
+    let msg = format!("casting function pointer `{}` to `{}`", src(value), to.name);
+    let any = "clippy::fn_to_numeric_cast_any";
+    if body.on(any, n.range().start) {
+        let hit = out.add(any, msg.clone(), body.span(n));
+        if let Some(item) = body.definition(file, start)
+            && params(item).next().is_none()
+            && !word(item, "unsafe")
+            && !word(item, "async")
+            && primitive(&body.typed.output(path)).is_some()
+        {
+            hit.replace(REVIEW, format!("{}() as {}", src(value), to.name));
+        }
+    }
+    if to.name != "usize"
+        && let Some(width) = body.krate.facts.pointer()
+    {
+        let hit = if u64::from(to.bits) < width * 8 {
+            out.add(
+                "clippy::fn_to_numeric_cast_with_truncation",
+                format!("{msg}, which truncates the value"),
+                body.span(n),
+            )
+        } else {
+            out.add("clippy::fn_to_numeric_cast", msg, body.span(n))
+        };
+        if body.typed.expected(n).is_none() {
+            hit.replace(REVIEW, format!("{} as usize", src(value)));
+        }
+    }
+}
+
 fn cast<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let Some([value, _, target]) = binary(n).filter(|[_, o, _]| src(*o) == "as") else {
         return;
     };
-    let (Some(from), Some(to)) = (Number::of(body, value), Number::of(body, n)) else {
-        return;
-    };
+    let Some(to) = Number::of(body, n) else { return };
     let gated = child(target, N::Path).is_some_and(|p| body.gated(p) != Some(false));
     if to.name == "bool" || gated || exact(value, src(target)) {
         return;
     }
+    let Some(from) = Number::of(body, value) else {
+        return address(body, n, value, &to, out);
+    };
     let (span, truth) = (body.span(n), from.name == "bool");
     let casting = format!("casting `{}` to `{}`", from.name, to.name);
     let shown = || match unwrapped(value) {
@@ -167,7 +617,7 @@ fn cast<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
 }
 
 /// Whether a value is a decimal integer that the float holds exactly. `unnecessary_cast` owns this cast.
-fn exact(value: Node<'_>, float: &str) -> bool {
+pub(super) fn exact(value: Node<'_>, float: &str) -> bool {
     let mantissa = match float {
         "f32" => 23,
         "f64" => 52,

@@ -235,6 +235,307 @@ fn borrows_and_lengths_by_the_types_of_the_crate() {
     );
 }
 
+/// A shared reborrow can have two distinct proposals. The second requires Deref and always needs review.
+/// The rule missed the second proposal and let an inactive deref_addrof or a shared pattern hide the first.
+#[test]
+fn reborrow_choices() {
+    let source = "fn f(x: &String, y: &u8) {
+        let _ = &*x;
+        let ref _shared = &*y;
+        let ref mut _exclusive = &*y;
+        let _ = *&*y;
+        #[allow(clippy::deref_addrof)]
+        let _ = *&*y;
+    }";
+    let mut got = Vec::new();
+    with_checked(
+        &Case::new(source, Edition::E2024),
+        |rule| matches!(rule, "clippy::borrow_deref_ref" | "clippy::deref_addrof"),
+        |hit| {
+            if hit.rule == "clippy::borrow_deref_ref" {
+                assert!(!hit.proved);
+                for (range, mode, text) in hit.edits {
+                    assert_eq!(range, hit.range);
+                    got.push((range.start, mode, text));
+                }
+            }
+        },
+    );
+    let first = source.find("&*x").unwrap();
+    assert_eq!(
+        got,
+        [
+            (first, MACHINE, "x".into()),
+            (first, super::finding::REVIEW, "&**x".into()),
+            (source.find("&*y").unwrap(), MACHINE, "y".into()),
+            (source.rfind("&*y").unwrap(), MACHINE, "y".into()),
+        ]
+    );
+}
+
+/// A mutable pattern can change a stored reference. Treating every field as stored hid a temporary.
+#[test]
+fn reborrowed_field() {
+    let source = "#[derive(Clone)] struct S(&'static str);
+    fn f(s: S) {
+        let ref mut a = &*s.0;
+        let ref mut b = &*s.clone().0;
+        let ref mut c = &*std::convert::identity(&s).0;
+    }";
+    assert_eq!(hits("clippy::borrow_deref_ref", source), ["&*s.clone().0"]);
+}
+
+/// The alignment check missed renamed intrinsics. A local namesake still needs the target alignment.
+#[test]
+fn unaligned_operations() {
+    let source = "#![feature(core_intrinsics)]
+    use core::intrinsics::{unaligned_volatile_load as load, unaligned_volatile_store as store};
+    fn unaligned_volatile_load(_: *const u16) {}
+    unsafe fn f(p: *const u8, q: *mut u8) {
+        unsafe {
+            let _ = load(p.cast::<u16>());
+            store(q as *mut u16, 0);
+        }
+        unaligned_volatile_load(p as *const u16);
+    }";
+    let rule = "clippy::cast_ptr_alignment";
+    assert!(hits(rule, source).is_empty());
+    let case = Case {
+        cfg: &|k, v| Some(k == "target_pointer_width" && v == Some("64")),
+        ..Case::new(source, Edition::E2021)
+    };
+    let mut got = Vec::new();
+    with_checked(&case, |r| r == rule, |hit| got.push(source.get(hit.range).unwrap()));
+    assert_eq!(got, ["p as *const u16"]);
+}
+
+/// A local Box can reject the type argument or keep the payload inline. No prelude gives E0425.
+/// Keep the warning in each case. An explicit standard import still permits the review edit.
+#[test]
+fn variant_box_scope() {
+    for (scope, standard) in [
+        ("struct Box;", false),
+        ("struct Box<T>(T);", false),
+        ("#![no_implicit_prelude]", false),
+        ("use std::boxed::Box;", true),
+    ] {
+        let source = format!("{scope} enum Value {{ Large([u32; 51]), Small(i16) }}");
+        let tree = crate::parse(source.as_bytes(), Edition::E2024);
+        let hits = check(tree.root(), |r| r == "clippy::large_enum_variant");
+        assert_eq!(hits.len(), 1, "{scope}");
+        let at = source.find("[u32; 51]").expect("large field");
+        let expected = standard.then(|| (at..at + 9, super::finding::REVIEW, "Box<[u32; 51]>".into()));
+        assert_eq!(hits[0].edits, expected.as_slice(), "{scope}");
+    }
+}
+
+/// A macro can define a type in a sibling module. Importing the type alone leaves the module name out of scope.
+/// The driver edit for this case in vsimd fails with E0433. A visible written type still permits an edit.
+#[test]
+fn transmute_module_scope() {
+    let source = b"mod vector {
+        macro_rules! define { () => { #[repr(transparent)] pub struct Word(pub u128); } }
+        define!();
+    }
+    mod sibling {
+        use crate::vector::Word;
+        fn take(_: Word) {}
+        pub fn f(n: u128) { unsafe { take(core::mem::transmute(n)) } }
+    }
+    #[repr(transparent)] struct Visible(u128);
+    fn take(_: Visible) {}
+    pub fn g(n: u128) { unsafe { take(core::mem::transmute(n)) } }";
+    let tree = crate::parse(source, Edition::E2024);
+    let hits = check(tree.root(), |r| r == "clippy::missing_transmute_annotations");
+    assert!(hits.iter().map(|h| h.range.clone()).eq([260..269, 407..416]));
+    assert!(hits[0].edits.is_empty());
+    assert_eq!(
+        hits[1].edits,
+        [(407..416, super::finding::REVIEW, "transmute::<u128, Visible>".into())]
+    );
+}
+
+/// A const pointer cannot give a mutable borrow. An integer alias does not import `NonZero`.
+/// The driver suggested both invalid edits. A mutable pointer still permits the replacement.
+#[test]
+fn transmute_edits() {
+    let source = b"use std::{mem::transmute, num::NonZeroU8};
+    unsafe fn f(p: *const u8, q: *mut u8, x: u8) {
+        let _: &mut u8 = unsafe { transmute(p) };
+        let _: &mut u8 = unsafe { transmute(q) };
+        let _: NonZeroU8 = unsafe { transmute(x) };
+    }";
+    let tree = crate::parse(source, Edition::E2024);
+    let hits = check(tree.root(), |r| {
+        matches!(r, "clippy::transmute_ptr_to_ref" | "clippy::transmute_int_to_non_zero")
+    });
+    assert!(hits.iter().map(|h| h.range.clone()).eq([128..140, 178..190, 230..242]));
+    assert!(hits[0].edits.is_empty());
+    assert_eq!(hits[1].edits, [(178..190, MACHINE, "&mut *q".into())]);
+    assert!(hits[2].edits.is_empty());
+}
+
+/// Dropping the block exposed an unsafe call and two unsafe reads. A local and a literal need no block.
+#[test]
+fn slice_parts() {
+    let source = b"static mut N: usize = 1;
+    union U { data: *const u8 }
+    fn f(p: *const u8, u: U) {
+        let _ = unsafe { std::slice::from_raw_parts(p, 1) } as *const [u8];
+        let _ = unsafe { std::slice::from_raw_parts(p.add(1), 1) } as *const [u8];
+        let _ = unsafe { std::slice::from_raw_parts(p, N) } as *const [u8];
+        let _ = unsafe { std::slice::from_raw_parts(u.data, 1) } as *const [u8];
+    }";
+    let tree = crate::parse(source, Edition::E2024);
+    let hits = check(tree.root(), |r| r == "clippy::cast_slice_from_raw_parts");
+    assert!(
+        hits.iter()
+            .map(|h| h.range.clone())
+            .eq([104..162, 180..245, 263..321, 339..402])
+    );
+    assert_eq!(
+        hits[0].edits,
+        [(104..162, MACHINE, "std::ptr::slice_from_raw_parts(p, 1)".into())]
+    );
+    assert!(hits[1..].iter().all(|h| h.edits.is_empty()));
+}
+
+/// Only the endpoints of a slice cast chain decide the count. A statement hid the original element size.
+#[test]
+fn slice_chain() {
+    let source = "fn f(p: *const [u16]) {
+        let _ = { let _ = (); p as *const [u8] } as *const [i16];
+        let _ = { let _ = (); p as *const [u8] } as *const [u32];
+    }";
+    let case = Case {
+        cfg: &|k, v| Some(k == "target_pointer_width" && v == Some("64")),
+        ..Case::new(source, Edition::E2024)
+    };
+    let mut got = Vec::new();
+    with_checked(
+        &case,
+        |r| r == "clippy::cast_slice_different_sizes",
+        |hit| {
+            assert!(hit.edits.is_empty());
+            got.push(source.get(hit.range).unwrap());
+        },
+    );
+    assert_eq!(got, ["{ let _ = (); p as *const [u8] } as *const [u32]"]);
+}
+
+/// Calling a function that needs an argument, or casting a String to a number, gave invalid proposals.
+#[test]
+fn function_calls_in_casts() {
+    let source = b"fn zero() -> u8 { 0 }
+    fn one(x: u8) -> u8 { x }
+    fn text() -> String { String::new() }
+    unsafe fn raw() -> u16 { 0 }
+    fn f() {
+        let _ = zero as u64;
+        let _ = one as u64;
+        let _ = text as u64;
+        let _ = raw as u64;
+        let _ = one(1) as u64;
+    }";
+    let tree = crate::parse(source, Edition::E2024);
+    let hits = check(tree.root(), |r| r == "clippy::fn_to_numeric_cast_any");
+    assert!(
+        hits.iter()
+            .map(|h| h.range.clone())
+            .eq([156..167, 185..195, 213..224, 242..252])
+    );
+    assert_eq!(
+        hits[0].edits,
+        [(156..167, super::finding::REVIEW, "zero() as u64".into())]
+    );
+    assert!(hits[1..].iter().all(|h| h.edits.is_empty()));
+}
+
+/// An attribute macro made three functions in generic-array const. The written signatures produced false warnings.
+#[test]
+fn transmute_after_attribute() {
+    let source = "use std::mem::transmute;
+    #[rustversion::attr(since(1.83), const)]
+    fn changed(x: &u8) -> &i8 { unsafe { transmute(x) } }
+    const fn fixed(y: &u8) -> &i8 { unsafe { transmute(y) } }
+    #[inline]
+    fn ordinary(z: &u8) -> &i8 { unsafe { transmute(z) } }";
+    assert_eq!(hits("clippy::transmute_ptr_to_ptr", source), ["transmute(z)"]);
+}
+
+/// A by-value receiver is a place. Missing it gave the cast to the wrong rule in git2 and borsh.
+#[test]
+fn receiver_address() {
+    let source = "struct Data(u8);
+    impl Data {
+        fn read(self) {
+            let _ = &self as *const _;
+            let _ = &self.0 as *const _;
+        }
+    }";
+    let rules = ["clippy::borrow_as_ptr", "clippy::ref_as_ptr"];
+    assert_eq!(
+        found(source, &rules),
+        [
+            ("borrow_as_ptr".into(), 4, "&self as *const _".into()),
+            ("borrow_as_ptr".into(), 5, "&self.0 as *const _".into()),
+        ]
+    );
+}
+
+/// The pointee can belong to a dependency. Substituting its bare name gave git2 an unresolved type.
+#[test]
+fn inferred_pointer_path() {
+    let source = "fn f(p: ext::Data) -> *mut ext::Data { &p as *const _ as *mut _ }";
+    let case = Case {
+        ext: "pub struct Data(pub u8);",
+        ..Case::new(source, Edition::E2024)
+    };
+    let mut edits = Vec::new();
+    with_checked(
+        &case,
+        |r| r == "clippy::ptr_cast_constness",
+        |hit| edits.extend(hit.edits),
+    );
+    let start = source.find('&').unwrap();
+    assert_eq!(
+        edits,
+        [(
+            start..source.len() - 2,
+            MACHINE,
+            "(&p as *const ext::Data).cast_mut()".into()
+        )]
+    );
+}
+
+/// The cast can change a lifetime in a field. A constness change alone cannot do this.
+#[test]
+fn pointer_lifetimes() {
+    let source = "struct Byte<'a>(&'a u8);
+    fn f<'a>(p: *mut Byte<'a>) -> *const Byte<'a> { p as *const Byte<'a> }
+    fn g(q: *mut (u8, u8)) -> *const (u8, u8) { q as *const (u8, u8) }";
+    assert_eq!(hits("clippy::ptr_cast_constness", source), ["q as *const (u8, u8)"]);
+}
+
+/// A macro can supply a literal to a written length comparison. The check missed these expansions.
+/// Neither a computed zero nor a length call inside a macro permits the same edit.
+#[test]
+fn literal_in_a_length_comparison() {
+    let source = "fn f(x: &[u8]) {
+        macro_rules! zero { () => { 0usize }; (block) => {{ 0 }}; (sum) => { 0 + 0 } }
+        macro_rules! id { ($n:expr) => { $n } }
+        let _ = x.len() == zero!();
+        let _ = id!(1) <= x.len();
+        let _ = x.len() == zero!(block);
+        let _ = x.len() == zero!(sum);
+        let _ = id!(x.len()) == 0;
+    }";
+    assert_eq!(
+        hits("clippy::len_zero", source),
+        ["x.len() == zero!()", "id!(1) <= x.len()"]
+    );
+}
+
 /// Contract: the types follow the names of the crate as the compiler does: a primitive type beside `use std::str`,
 /// a prelude type beside a glob import of the standard library, an item in a body, a pattern, a `for` loop, the
 /// value of a `match`, the `Deref` of a type of the crate and the fields of an enum variant (probes `refs123` to
@@ -646,8 +947,48 @@ fn literal_casts() {
                 "casting to the same type is unnecessary (`u32` -> `u32`)".to_owned(),
                 "x".to_owned(),
             ),
+            row("1f64 as f64", "float", "f64", "1_f64"),
             row("((1 as u32))", "integer", "u32", "1_u32"),
         ]
+    );
+}
+
+/// A literal cast lost its sign or bitwise negation. The driver can also remove a radix, fraction or exponent.
+#[test]
+fn cast_values() {
+    let source = "fn f() {
+        let _ = (-128_i8 as i8, !1_u8 as u8, -5 as f32, 0xff_u8 as u8, 1.5_f32 as f32, 7e-3f64 as f64);
+    }";
+    let mut edits = Vec::new();
+    with_checked(
+        &Case::new(source, Edition::E2024),
+        |r| r == "clippy::unnecessary_cast",
+        |hit| {
+            assert!(!hit.proved);
+            for (range, mode, text) in hit.edits {
+                assert_eq!((range, mode), (hit.range.clone(), MACHINE));
+                edits.push(text);
+            }
+        },
+    );
+    assert_eq!(edits, ["-128_i8", "!1_u8", "-5_f32", "0xff_u8", "1.5_f32", "7e-3_f64"]);
+}
+
+/// Dropping the first cast makes the receiver of `abs` ambiguous (E0282). The other two calls fix its type.
+#[test]
+fn cast_inference() {
+    let source = "trait Scale<T> { type Value; fn scale(self, by:T) -> Self::Value; }
+    impl Scale<i32> for f64 { type Value=f64; fn scale(self,_:i32)->f64 { self } }
+    impl Scale<u32> for f64 { type Value=f32; fn scale(self,_:u32)->f32 { self as f32 } }
+    fn keep<T>(x:T)->T { x }
+    fn f() {
+        let _ = keep(1.0_f64.scale(2) as f64).abs();
+        let _ = keep::<f64>(2.0_f64.scale(2) as f64).abs();
+        let _ = (3.0_f64.powi(2) as f64).abs();
+    }";
+    assert_eq!(
+        hits("clippy::unnecessary_cast", source),
+        ["2.0_f64.scale(2) as f64", "(3.0_f64.powi(2) as f64)"]
     );
 }
 

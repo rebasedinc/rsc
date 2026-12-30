@@ -92,37 +92,28 @@ fn undocumented<'a>(cx: &Cx<'a>, block: Node<'a>, out: &mut Output) {
     );
 }
 
-// The pinned `useless_transmute` and `missing_transmute_annotations`: a call of `mem::transmute` from a type to itself, or
-// one without type arguments or with `_`. A `let` with a type states them for its value, and so does the function, the
-// closure or the constant for its result.
+// The argument has already undergone coercion. Coercion of the result happens after the call.
 fn transmutes<'a>(body: &Body<'a>, c: Node<'a>, out: &mut Output) {
     let (Some(callee), Some(value)) = (first(c).filter(|p| p.kind() == N::Path), arg(c)) else {
         return;
     };
-    let named = |whole| body.foreign(callee, whole);
-    if !(named("mem::transmute") || named("intrinsics::transmute")) || !body.active(c) {
+    if !body.typed.selects(callee, "mem::transmute") || !body.active(c) {
         return;
     }
     let (types, krate) = (body.typed, body.krate.types);
-    let (base, generics) = src(callee)
-        .split_once("::<")
-        .map_or_else(|| (src(callee), None), |(b, g)| (b, Some(g)));
-    let written: Option<Vec<&str>> =
-        generics.map(|g| g.trim_end().trim_end_matches('>').split(',').map(str::trim).collect());
-    let (from, to) = (types.ty(value), types.ty(c));
-    // The other rules skip a call that this rule reports. Neither type holds a lifetime.
-    if let Some(from) = &from
-        && to.as_ref() == Some(from)
-        && let Some(shown) = types.display(from).filter(|t| !t.contains(['\'', '&']))
+    let (from, to) = (types.placed(value), types.ty(c));
+    if let (Some(from), Some(to)) = (&from, &to)
+        && certain(from)
+        && certain(to)
+        && transmute_types(body, c, value, from, to, out)
     {
-        let message = format!("transmute from a type (`{shown}`) to itself");
-        out.add("clippy::useless_transmute", message, c.range());
         return;
     }
-    // `useless_transmute` also takes a reference to a pointer, and rustc reports an integer to a pointer.
-    let pointer = matches!(to, Some(Ty::Std("*const" | "*mut", _)));
-    let address = |t: &Ty| t.is_ref() || matches!(t, Ty::Std(name, _) if INTEGERS.contains(name));
-    if pointer && from.as_ref().is_some_and(address) || written.is_some_and(|w| !w.contains(&"_")) {
+    // A type on the enclosing binding or function can supply an omitted argument.
+    if let Some(args) = child(callee, N::Generics)
+        && first(args).is_some()
+        && args.child_nodes().all(|arg| src(arg) != "_")
+    {
         return;
     }
     let mut around = krate.around(body.file, &c.range());
@@ -147,23 +138,326 @@ fn transmutes<'a>(body: &Body<'a>, c: Node<'a>, out: &mut Output) {
     if place.is_none_or(stated) {
         return;
     }
-    let start = callee.range().start + base.rfind("::").map_or(0, |i| i + 2);
-    let span = start..callee.range().end;
-    let name = slice(callee, start..callee.range().start + base.len());
+    let Some(last) = last_ident(callee) else { return };
+    let span = last.start..callee.range().end;
+    let name = slice(callee, last);
     let found = out.add(
         "clippy::missing_transmute_annotations",
         "transmute used without annotations",
         span,
     );
-    let path = |ty: Option<Ty>| types.display_paths(&ty?);
+    let path = |ty: Option<Ty>| {
+        let ty = ty?;
+        annotation_scope(body, c, &ty)?;
+        let mut text = types.display_paths(&ty)?;
+        // A no_std crate can also import std. Clippy uses the prelude's re-export of architecture types.
+        if body.krate.facts.library() == Some("core") && text.starts_with("std::arch::") {
+            text.replace_range(..3, "core");
+        }
+        Some(text)
+    };
     if let (Some(from), Some(to)) = (path(from), path(to)) {
         found.replace(REVIEW, format!("{name}::<{from}, {to}>"));
     }
 }
 
+// A diagnostic path starts below the crate root. Each local part must name the same item at the call.
+fn annotation_scope<'a>(body: &Body<'a>, call: Node<'a>, ty: &Ty) -> Option<()> {
+    use rsc_analysis::store::{K, LOCAL, PRIMS};
+    use rsc_resolve::Named;
+    let named = |names: &[&str]| {
+        if body
+            .cx
+            .parents(call)
+            .any(|i| i.kind() == N::Item && lifetimes::parameter(i, names))
+        {
+            return None;
+        }
+        body.typed.named(call.range().start, names, false)
+    };
+    if let Ty::Local(file, start, _) = ty {
+        let text = body.typed.display_paths(ty)?;
+        let names = text.split('<').next()?.split("::").collect::<Vec<_>>();
+        if named(&names)? != Named::Local(*file, *start) {
+            return None;
+        }
+    }
+    match ty {
+        Ty::Std(name, _) if PRIMS.contains(name) => {
+            matches!(named(&[name])?, Named::Free | Named::Glob(true)).then_some(())
+        }
+        Ty::Unknown => None,
+        Ty::Ref(_, t) | Ty::Slice(t) | Ty::Array(t, _) => annotation_scope(body, call, t),
+        Ty::Tuple(args) | Ty::Std(_, args) | Ty::Local(_, _, args) => {
+            args.iter().try_for_each(|t| annotation_scope(body, call, t))
+        }
+        Ty::Param(_) => Some(()),
+        // A macro can define a local type without a written item. Its diagnostic path can be out of scope.
+        // An opaque type also hides the names of its arguments.
+        Ty::Other(t) => {
+            let s = body.krate.types.store();
+            (s.t.kind(*t) == K::Adt && s.t.args(*t).is_empty() && s.def(s.t.def(*t)).flags & LOCAL == 0).then_some(())
+        }
+    }
+}
+
+fn last_ident(n: Node<'_>) -> Option<Span> {
+    n.children()
+        .filter_map(|e| match e {
+            Element::Token(Kind::Ident | Kind::RawIdent, r) => Some(r),
+            _ => None,
+        })
+        .last()
+}
+
+fn raw_pointer(ty: &Ty) -> Option<(&'static str, &Ty)> {
+    let Ty::Std(pointer @ ("*const" | "*mut"), args) = ty else {
+        return None;
+    };
+    Some((pointer, args.first()?))
+}
+
+// Only a useless transmute or rustc's integer-to-pointer check excludes the other rules.
+fn transmute_types<'a>(body: &Body<'a>, call: Node<'a>, value: Node<'a>, from: &Ty, to: &Ty, out: &mut Output) -> bool {
+    let types = body.typed;
+    let span = call.range();
+    let useless = "clippy::useless_transmute";
+    if from == to && types.borrows(from) == Some(false) {
+        if let Some(ty) = types.display_paths(from) {
+            out.add(useless, format!("transmute from a type (`{ty}`) to itself"), span);
+        }
+        return true;
+    }
+    let (source, target) = (raw_pointer(from), raw_pointer(to));
+    if let Some((pointer, pointee)) = target {
+        match from {
+            Ty::Std(name, _) if INTEGERS.contains(name) => return true,
+            Ty::Ref(mutable, inner) => {
+                if types.borrows(inner) == Some(false) {
+                    let hit = out.add(useless, "transmute from a reference to a pointer", span);
+                    let kind = if *mutable { "*mut" } else { "*const" };
+                    if let (Some(to), Some(ty)) = (types.display_paths(to), types.display_paths(inner)) {
+                        let arg = text::written(value);
+                        let edit = if pointer == kind && pointee == inner.as_ref() {
+                            format!("{arg} as {to}")
+                        } else {
+                            format!("{arg} as {kind} {ty} as {to}")
+                        };
+                        hit.replace(UNSPECIFIED, edit);
+                    }
+                }
+                return true;
+            }
+            _ => {}
+        }
+    }
+    if let Ty::Std(name @ ("char" | "f16" | "f32" | "f64" | "f128"), _) = from
+        && (target.is_some() || to.is_ref())
+    {
+        out.add(
+            "clippy::wrong_transmute",
+            format!("transmute from a `{name}` to a pointer"),
+            span.clone(),
+        );
+    }
+    let direction = if source.is_some_and(|(_, ty)| ty == to) {
+        Some("the type that it points to")
+    } else if target.is_some_and(|(_, ty)| ty == from) {
+        Some("a pointer to that type")
+    } else {
+        None
+    };
+    if let Some(direction) = direction
+        && let (Some(a), Some(b)) = (types.display_paths(from), types.display_paths(to))
+    {
+        let message = format!("transmute from a type (`{a}`) to {direction} (`{b}`)");
+        out.add("clippy::crosspointer_transmute", message, span.clone());
+    }
+    match (from, to) {
+        (Ty::Ref(..), Ty::Ref(..)) if from != to => transmute_references(body, call, value, from, to, out),
+        _ if (source.is_some() || matches!(from, Ty::Local(..))) && (target.is_some() || to.is_ref()) => {
+            transmute_pointer(body, call, value, from, to, out);
+        }
+        (Ty::Std(t @ ("u8" | "i8"), _), Ty::Std("bool", _)) => {
+            let msg = format!("transmute from a `{t}` to a `bool`");
+            out.add("clippy::transmute_int_to_bool", msg, span)
+                .replace(UNSPECIFIED, format!("{} != 0", text::written(value)));
+        }
+        (Ty::Std(t, _), Ty::Std("NonZero", args))
+            if INTEGERS.contains(t) && args.as_slice() == std::slice::from_ref(from) =>
+        {
+            let msg = format!("transmute from a `{t}` to a `NonZero<{t}>`");
+            let hit = out.add("clippy::transmute_int_to_non_zero", msg, span);
+            // The primitive aliases can be in scope without the generic type.
+            if body.minor >= 79
+                && let Some(rsc_resolve::Named::Foreign(path)) = types.named(call.range().start, &["NonZero"], false)
+                && matches!(path.as_str(), "std::num::NonZero" | "core::num::NonZero")
+            {
+                hit.replace(UNSPECIFIED, format!("NonZero::new_unchecked({})", text::written(value)));
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
+// The checked UTF-8 conversion is not a const function on all supported versions.
+fn transmute_references<'a>(body: &Body<'a>, call: Node<'a>, value: Node<'a>, from: &Ty, to: &Ty, out: &mut Output) {
+    let (Ty::Ref(a, source), Ty::Ref(b, target)) = (from, to) else {
+        return;
+    };
+    if gaps::rewritten(body.function) {
+        return;
+    }
+    let constant = minimum::in_constant(body, call.range().start);
+    if a == b
+        && let Ty::Slice(byte) = source.as_ref()
+        && matches!(byte.as_ref(), Ty::Std("u8", _))
+        && matches!(target.as_ref(), Ty::Std("str", _))
+        && let Some(lib) = body.krate.facts.library()
+    {
+        let since = match (constant, *a) {
+            (true, true) => 83,
+            (true, false) => 55,
+            (false, true) => 20,
+            (false, false) if lib == "core" => 6,
+            (false, false) => 0,
+        };
+        if body.minor >= since {
+            let path = if body.minor >= 87 {
+                "str"
+            } else if lib == "core" {
+                "core::str"
+            } else {
+                "std::str"
+            };
+            let (unsafe_name, check) = if constant {
+                ("_unchecked", "")
+            } else {
+                ("", ".unwrap()")
+            };
+            let (borrow, suffix) = if *a { ("&mut ", "_mut") } else { ("&", "") };
+            let msg = format!("transmute from a `{borrow}[u8]` to a `{borrow}str`");
+            let edit = format!(
+                "{path}::from_utf8{unsafe_name}{suffix}({}){check}",
+                text::written(value)
+            );
+            out.add("clippy::transmute_bytes_to_str", msg, call.range())
+                .replace(REVIEW, edit);
+            return;
+        }
+    }
+    if constant {
+        return;
+    }
+    let hit = out.add(
+        "clippy::transmute_ptr_to_ptr",
+        "transmute from a reference to a reference",
+        call.range(),
+    );
+    if !*a && *b {
+        return;
+    }
+    if let (Some(from), Some(to)) = (body.typed.display_paths(source), body.typed.display_paths(target)) {
+        let source = if *a { "*mut" } else { "*const" };
+        let (borrow, target) = if *b { ("&mut *", "*mut") } else { ("&*", "*const") };
+        hit.replace(
+            UNSPECIFIED,
+            format!("{borrow}({} as {source} {from} as {target} {to})", text::written(value)),
+        );
+    }
+}
+
+// The driver can unwrap a struct with one accessible field. A tuple field has no written name.
+fn pointer_field<'a>(body: &Body<'a>, ty: &Ty) -> Option<(Ty, &'a str)> {
+    let types = body.krate.types;
+    let facts = body.krate.facts;
+    let (file, item) = types.declaration(ty).filter(|(_, item)| form(*item) == Form::Struct)?;
+    let mut fields = fields(item);
+    let field = fields.next()?;
+    if fields.next().is_some() || !facts.accessible(body.facts(body.function)?.module, facts.item(file, field)?.nominal)
+    {
+        return None;
+    }
+    let label = last_ident(field).map_or("0", |r| slice(field, r));
+    Some((types.fields(ty).pop()?, label))
+}
+
+// A method keeps the pointer's mutability. An explicit reference type can also fix the lifetime of its pointee.
+fn transmute_pointer<'a>(body: &Body<'a>, call: Node<'a>, value: Node<'a>, from: &Ty, to: &Ty, out: &mut Output) {
+    let field = pointer_field(body, from);
+    let from = field.as_ref().map_or(from, |(ty, _)| ty);
+    let Some((kind, inner)) = raw_pointer(from) else { return };
+    let arg = match &field {
+        Some((_, label)) => Cow::Owned(format!("{}.{label}", text::receiver(value))),
+        None => text::receiver(value),
+    };
+    let types = body.typed;
+    let can_cast = |ty| body.minor >= 38 && types.holds(ty, "marker::Sized") == Some(true);
+    if let Some((pointer, target)) = raw_pointer(to) {
+        let hit = out.add(
+            "clippy::transmute_ptr_to_ptr",
+            "transmute from a pointer to a pointer",
+            call.range(),
+        );
+        if kind == pointer && can_cast(target) {
+            if let Some(text) = types.display_paths(target) {
+                hit.replace(REVIEW, format!("{arg}.cast::<{text}>()"));
+            }
+        } else if kind != pointer && inner == target && body.minor >= 65 && types.borrows(inner) == Some(false) {
+            let method = if pointer == "*mut" { "cast_mut" } else { "cast_const" };
+            hit.replace(REVIEW, format!("{arg}.{method}()"));
+        } else if let Some(ty) = types.display_paths(to) {
+            hit.replace(REVIEW, format!("{arg} as {ty}"));
+        }
+        return;
+    }
+    let Ty::Ref(mutable, target) = to else { return };
+    let (Some(a), Some(b)) = (types.display_paths(from), types.display_paths(to)) else {
+        return;
+    };
+    let msg = format!("transmute from a pointer type (`{a}`) to a reference type (`{b}`)");
+    let hit = out.add("clippy::transmute_ptr_to_ref", msg, call.range());
+    if *mutable && kind == "*const" {
+        return;
+    }
+    let (borrow, cast) = if *mutable { ("&mut *", "*mut") } else { ("&*", "*const") };
+    let explicit = first(call)
+        .and_then(|p| child(p, N::Generics))
+        .and_then(|g| nodes(g, N::Type).nth(1))
+        .filter(|t| src(*t).starts_with('&'))
+        .and_then(|t| child(t, N::Type));
+    let Some(regions) = types.borrows(inner) else { return };
+    let same = inner == target.as_ref();
+    if explicit.is_none() && same && !regions {
+        hit.replace(MACHINE, format!("{borrow}{arg}"));
+        return;
+    }
+    let Some(ty) = explicit
+        .map(|t| src(t).to_owned())
+        .or_else(|| types.display_paths(target))
+    else {
+        return;
+    };
+    if (explicit.is_some() || same) && can_cast(target) {
+        hit.replace(MACHINE, format!("{borrow}{arg}.cast::<{ty}>()"));
+    } else {
+        let erased = regions && (explicit.is_some() || same);
+        let sized = types.holds(target, "marker::Sized") == Some(true);
+        let via = if erased && sized {
+            format!(" as {cast} ()")
+        } else {
+            String::new()
+        };
+        let mode = if erased && !sized { REVIEW } else { MACHINE };
+        hit.replace(mode, format!("{borrow}({arg}{via} as {cast} {ty})"));
+    }
+}
+
 pub(super) const ROWS: &[Row] = &[
     Row(
-        "missing_transmute_annotations useless_transmute",
+        "missing_transmute_annotations useless_transmute crosspointer_transmute wrong_transmute \
+         transmute_int_to_bool transmute_int_to_non_zero transmute_ptr_to_ptr transmute_ptr_to_ref transmute_bytes_to_str",
         Check::Body(&[Form::Call], transmutes),
     ),
     Row(

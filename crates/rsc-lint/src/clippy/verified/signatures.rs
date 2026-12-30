@@ -36,7 +36,7 @@ fn underscore<'a>(_: &Cx<'a>, f: Node<'a>, out: &mut Output) {
 }
 
 // Whether a trait fixes the signature: a method in an implementation of one.
-fn fixed(cx: &Cx<'_>, f: Node<'_>) -> bool {
+pub(super) fn fixed(cx: &Cx<'_>, f: Node<'_>) -> bool {
     cx.parents(f)
         .next()
         .is_some_and(|h| form(h) == Form::Impl && word(h, "for"))

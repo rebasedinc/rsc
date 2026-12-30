@@ -377,6 +377,18 @@ It counts each known part, the padding and the tag of an enum whose parts have n
 A dependency record keeps the packing limit of each struct and the field restrictions that can let an enum omit its tag.
 The active build conditions select the packing limit.
 
+`large_enum_variant` needs the sizes of all active variants. A field of unknown size can hide a tie.
+For an enum without `Copy` in a crate that uses `std`, the rule can suggest boxing large fields. Review the allocation cost before applying it.
+
+For `&*x`, `borrow_deref_ref` can suggest `x`. When the referent implements `Deref`, the rule also offers `&**x`.
+These are separate choices. The second can change the type.
+
+The optional pointer rules check casts, raw borrows and target alignment.
+`cast_ptr_alignment` needs a known alignment for both types. It excludes the pointer argument of an unaligned load or store.
+`cast_slice_different_sizes` compares the element sizes at the ends of a cast chain.
+A slice pointer keeps its element count when the element size changes. Check the new count before using the pointer.
+Review each pointer edit. None qualifies for automatic application.
+
 `incompatible_msrv` reads the `#[stable]` version of each path, type and inherent method of `std`, `core` and `alloc`. A call in a constant context reads `#[rustc_const_stable]`.
 It gives no finding for a trait method, a type in a bound, the trait of an `impl` or the type in `LazyLock::new`. A name whose definitions have different versions gives none either.
 [`cargo xtask std-stability`](../../xtask/src/stability.rs) reads the versions from the `rust-src` of the pinned toolchain into [`stability.tsv`](../../crates/rsc-analysis/src/stability.tsv).
@@ -422,6 +434,16 @@ A row that names no control has it in the [probe crates](../../crates/rsc-lint/t
 | An edit whose range holds a comment, for example of `collapsible_if`, `let_and_return` or `manual_map` | Proposes an edit that removes the comment. | Keeps the warning. Withholds the edit. | An edit must not remove a comment. A `// SAFETY:` comment gives the reason for an `unsafe` block. The [control](../../crates/rsc-lint/tests/clippy/verified.rs) is `manual_maps_in_if_let`. |
 | `single_match` with three identical `// bla` comments | Replaces the match with an `if let` that keeps one comment. | Keeps the warning and withholds the edit. | Each comment can explain a different branch. The [control](../../crates/rsc-lint/tests/clippy.rs) in `proved_edits` keeps a comment inside an array. |
 | `question_mark` for a match on `&mut x` or `&x` with an `Option` payload | Proposes `&mut x?` or `&x?`. | Proposes `x.as_mut()?` or `x.as_ref()?` for a place. | The driver borrows a temporary. A write can change a copy. A move can invalidate another use of `x`. See [`borrowed_match_keeps_the_place`](../../crates/rsc-lint/tests/clippy.rs). |
+| `unnecessary_cast` on `1.5_f32 as f32`, `7e-3f64 as f64` or `0xff_u8 as u8` | Proposes `1_f32`, `7_f64` or `ff_u8`. | Keeps the fraction, exponent and radix in `1.5_f32`, `7e-3_f64` and `0xff_u8`. | The first two proposals change the number. The third names an identifier. Both sides suggest `-5_f32` for `-5 as f32`. See [`cast_values`](../../crates/rsc-lint/tests/clippy/verified.rs). |
+| `cast_slice_from_raw_parts` with `p.add(1)` inside an `unsafe` block | Moves the argument outside the block. | Keeps the warning and withholds the edit. | Rust reports E0133 on the pointer operation. See [`slice_parts`](../../crates/rsc-lint/tests/clippy/verified.rs). |
+| `cast_slice_different_sizes` with a statement before a cast | Replaces the block and removes the statement. | Reports the size change and keeps the block. | A statement can have side effects. See [`slice_chain`](../../crates/rsc-lint/tests/clippy/verified.rs). |
+| `fn_to_numeric_cast_any` on `one as u64` where `one` takes an argument | Proposes `one() as u64`. | Keeps the warning and withholds the edit. | Rust reports E0061 for the missing argument. See [`function_calls_in_casts`](../../crates/rsc-lint/tests/clippy/verified.rs). |
+| `large_enum_variant` with a local `Box` or no prelude | Proposes `Box<[u32; 51]>`. | Keeps the warning and withholds the edit. | A local type can keep the array inline. Rust reports E0107 for a type without parameters and E0425 without a binding. |
+| `missing_transmute_annotations` with a local `u128` | Uses the name `u128` for the primitive. | Keeps the warning and withholds the edit. | The argument has type `core::primitive::u128`. Rust reports E0308. |
+| `missing_transmute_annotations` inside `mod nested` with a local type `Bar` | Proposes `t::<u128, nested::Bar>`. | Keeps the warning and withholds the edit. | Rust reports E0433. The module name is out of scope inside the module. |
+| `missing_transmute_annotations` for a type that a macro defines | Prints the module path from the crate root. | Keeps the warning if the type has no written declaration. Withholds the unverified edit. | Importing a type does not import its module. Rust reports E0433. See [`transmute_module_scope`](../../crates/rsc-lint/tests/clippy/verified.rs). |
+| `transmute_ptr_to_ref` from `*const u8` to `&mut u8` | Proposes `&mut *p`. | Keeps the warning and withholds the edit. | Rust rejects a mutable borrow through a const pointer with E0596. See [`transmute_edits`](../../crates/rsc-lint/tests/clippy/verified.rs). |
+| `transmute_int_to_non_zero` with only `NonZeroU8` in scope | Proposes `NonZero::new_unchecked(x)`. | Keeps the warning and withholds the edit. | The alias does not bring `NonZero` into scope. Rust reports E0433. See [`transmute_edits`](../../crates/rsc-lint/tests/clippy/verified.rs). |
 | `precedence` for `a - b /* keep */ \| c` | Proposes `(a - b) \| c`. | Proposes `(a - b) /* keep */ \| c`. | The comment can explain the mask. |
 | `octal_escapes` for `b"\01"` | Proposes `b"\x0001"` for a null byte before a digit. | Proposes `b"\x001"`. | The driver's edit adds a digit. |
 | `int_plus_one` for `low + 1 <= high` | Proposes `low < high`. | Keeps the warning. Withholds the edit. | With overflow checks, `low + 1` can panic. |

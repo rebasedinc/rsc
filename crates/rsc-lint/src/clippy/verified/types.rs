@@ -1,5 +1,4 @@
-//! The pinned rules on the written type of a field and of a parameter. They read the names of the standard library as the
-//! source spells them.
+//! The pinned rules on written types. They read the names of the standard library as the source spells them.
 
 use super::*;
 
@@ -7,7 +6,7 @@ pub(super) const ROWS: &[Row] = &[
     Row(
         "borrowed_box box_collection linkedlist mut_mut option_option owned_cow rc_buffer rc_mutex \
          redundant_allocation ref_option_ref type_complexity",
-        Check::Node(&[Form::Field, Form::Parameter], container),
+        Check::Node(&[Form::Type], container),
     ),
     Row("ptr_arg ref_option", Check::Node(&[Form::Parameter], borrowed)),
     Row("result_unit_err", Check::Node(&[Form::Fn], unit_error)),
@@ -41,8 +40,53 @@ fn within(ty: Node<'_>) -> Option<Node<'_>> {
 }
 
 // The score of the pinned visitor. A reference adds one and does not nest its target.
-fn score(n: Node<'_>, nest: usize) -> usize {
-    let parts = |nest| n.child_nodes().map(|c| score(c, nest)).sum::<usize>();
+fn score(cx: &Cx<'_>, n: Node<'_>, nest: usize) -> usize {
+    let parts = |nest| n.child_nodes().map(|c| score(cx, c, nest)).sum::<usize>();
+    if n.kind() == N::Generics {
+        // In Item<T> = U or Item<T>: Bound, visit the arguments and the bound without scoring the name.
+        let mut args = n
+            .children()
+            .filter(|e| !matches!(e, Element::Token(k, _) if trivia(*k)))
+            .peekable();
+        let mut total = 0;
+        while let Some(arg) = args.next() {
+            let Element::Node(ty) = arg else { continue };
+            total += if matches!(args.peek(), Some(Element::Token(Kind::Punct(b'=' | b':'), _))) {
+                ty.child_nodes().map(|c| score(cx, c, nest)).sum()
+            } else {
+                score(cx, ty, nest)
+            };
+        }
+        return total;
+    }
+    if n.kind() == N::Path {
+        // In Fn(A, B) -> R the compiler groups the inputs in a tuple. R stays outside it.
+        if word(n, "(") {
+            let mut total = 10 * nest;
+            let mut input = true;
+            let mut unit = true;
+            for element in n.children() {
+                match element {
+                    Element::Node(t) => {
+                        unit &= input;
+                        total += score(cx, t, nest + usize::from(input));
+                    }
+                    Element::Token(Kind::Punct(b')'), _) => input = false,
+                    _ => {}
+                }
+            }
+            return total + usize::from(unit) * 10 * nest;
+        }
+        // The compiler visits the type parameter in T::Item as a type of its own.
+        if let Some((base, _)) = src(n).split_once("::")
+            && cx
+                .parents(n)
+                .filter(|p| p.kind() == N::Item)
+                .any(|i| lifetimes::parameter(i, &[base]))
+        {
+            return 10 * nest + parts(nest);
+        }
+    }
     if n.kind() != N::Type {
         return parts(nest);
     }
@@ -57,26 +101,45 @@ fn score(n: Node<'_>, nest: usize) -> usize {
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
     let external = ["extern \"", "unsafe extern \""].iter().any(|p| text.starts_with(p));
+    // A parenthesized type has no node in the compiler's type tree. A tuple keeps its level.
     if binder
+        || text.starts_with('(') && !word(n, ",") && child(n, N::Type).is_some()
         || before.is_some_and(|b| b.ends_with(char::is_whitespace))
         || constant
         || external && !text.contains("\"Rust\"")
     {
         return parts(nest);
     }
-    // A trait object with lifetime parameters, also the implicit ones of `&` in `Fn(..)`, counts as a function.
-    let called = ["Fn(", "FnMut(", "FnOnce("].iter().any(|f| text.contains(f));
-    let bound = text.contains("for<") || called && text.contains('&');
-    let functions = ["fn(", "unsafe fn(", "extern \"Rust\" fn(", "for<", "dyn "];
+    let functions = ["fn(", "unsafe fn(", "extern \"Rust\" fn(", "for<"];
     if text.starts_with(['&', '*']) || text == "_" {
         1 + parts(nest)
-    } else if text.starts_with("dyn ") && !bound {
-        20 * nest + parts(nest)
+    } else if word(n, "dyn") {
+        // Only an elided reference in Fn(..) introduces an implicit lifetime parameter.
+        let elided = |t: Node<'_>| {
+            t.kind() == N::Type
+                && word(t, "&")
+                && !t
+                    .children()
+                    .any(|c| matches!(c, Element::Token(Kind::Lifetime | Kind::RawLifetime, _)))
+        };
+        if word(n, "for") || n.child_nodes().any(|p| word(p, "(") && p.descendants().any(elided)) {
+            50 * nest + parts(nest + 1)
+        } else {
+            20 * nest + parts(nest)
+        }
     } else if text == "!" {
         0
-    } else if text.starts_with("impl ") {
-        // A type parameter: its bounds do not count.
-        10 * nest
+    } else if word(n, "impl") {
+        // An argument becomes a type parameter. The visitor enters the bounds of an opaque return type.
+        if cx
+            .parents(n)
+            .take_while(|p| p.kind() != N::Item)
+            .any(|p| p.kind() == N::Parameter)
+        {
+            10 * nest
+        } else {
+            parts(nest)
+        }
     } else if functions.iter().any(|f| text.starts_with(f)) {
         50 * nest + parts(nest + 1)
     } else {
@@ -84,12 +147,21 @@ fn score(n: Node<'_>, nest: usize) -> usize {
     }
 }
 
-fn container<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
-    let owner = if n.kind() == N::Field { Some(n) } else { taker(cx, n) };
-    let (Some(owner), Some(ty)) = (owner, child(n, N::Type)) else {
-        return;
-    };
-    if score(ty, 1) > cx.limit("type-complexity-threshold") {
+fn container<'a>(cx: &Cx<'a>, ty: Node<'a>, out: &mut Output) {
+    let mut parents = cx.parents(ty);
+    let Some(n) = parents.next() else { return };
+    let parameter = n.kind() == N::Parameter;
+    let site = if parameter { parents.next().unwrap_or(n) } else { n };
+    // Check each outer type once. An impl must repeat the trait signature. An async return is opaque.
+    match form(site) {
+        Form::Fn if !parameter && word(site, "async") => return,
+        Form::Fn | Form::Const | Form::Static
+            if !signatures::fixed(cx, site) && !parents.next().is_some_and(|p| form(p) == Form::ExternBlock) => {}
+        Form::Alias if word(site, "=") && parents.next().is_some_and(|p| form(p) == Form::Trait) => {}
+        Form::Field | Form::Statement | Form::Closure => {}
+        _ => return,
+    }
+    if score(cx, ty, 1) > cx.limit("type-complexity-threshold") {
         out.add(
             "clippy::type_complexity",
             "very complex type used. Consider factoring parts into `type` definitions",
@@ -97,6 +169,8 @@ fn container<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         );
         return;
     }
+    let owner = if n.kind() == N::Field { Some(n) } else { taker(cx, n) };
+    let Some(owner) = owner else { return };
     let Some(content) = within(ty) else { return };
     let (text, held) = (src(ty), src(content));
     let name = |t: &'a str| t.split('<').next().unwrap_or(t);

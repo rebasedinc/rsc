@@ -590,42 +590,48 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
     float.parse().ok().map(|v| (v, true))
 }
 
+// Casts of numeric literals use a suffix. A suffixed expression in parentheses or with `!` keeps its type.
+fn cast_literal(v: Node<'_>) -> Option<Node<'_>> {
+    let inner = unwrapped(v);
+    let lit = if inner.kind() == N::Prefix && src(inner).starts_with(['-', '!']) {
+        unwrapped(arg(inner)?)
+    } else {
+        inner
+    };
+    (lit.kind() == N::Literal
+        && src(lit).starts_with(|c: char| c.is_ascii_digit())
+        && (!src(v).contains(['(', '!']) || unsuffixed(lit)))
+    .then_some(lit)
+}
+
 // The pinned `unnecessary_cast` to the type of the value.
 fn recast<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let Some([a, o, b]) = binary(n) else { return };
-    if src(o) == "as" && src(b).starts_with('*') {
+    if src(o) != "as" {
+        return;
+    }
+    if src(b).starts_with('*') {
         pointer_cast(body, n, [a, b], out);
         return;
     }
-    // The literal form of `unnecessary_cast` owns a numeric literal, also a negated one. A byte literal is not one.
-    let numeric = |x: Node<'_>| {
-        let x = bare(x);
-        let x = if x.kind() == N::Prefix {
-            arg(x).map_or(x, bare)
-        } else {
-            x
-        };
-        x.kind() == N::Literal && src(x).starts_with(|c: char| c.is_ascii_digit())
-    };
     let to = src(b);
-    if src(o) != "as" || !INTEGERS.contains(&to) && !matches!(to, "f32" | "f64" | "char" | "bool") || numeric(a) {
+    if !integer_type(to) && !matches!(to, "f32" | "f64" | "char" | "bool") || cast_literal(a).is_some() {
         return;
     }
     if body.standard(a) != Some(to) {
         return;
     }
-    let parent = body.around(n).next();
-    // Removing a cast that holds an unsuffixed literal can change the inference of a method receiver.
-    let above = parent.map(|p| p.kind());
-    if above == Some(N::Postfix) && nodes(a, N::Literal).any(unsuffixed) || body.typed.aliased(a) {
+    if body.typed.aliased(a) || fixes_receiver(body, n, unwrapped(a)) {
         return;
     }
+    let parent = body.around(n).next();
+    let above = parent.map(|p| p.kind());
     let inner = bare(a);
-    let cast = binary(inner).is_some_and(|[_, o, _]| src(o) == "as");
+    let cast = op(inner, "as").is_some();
     let edit = if parent.is_some_and(|p| p.kind() == N::Prefix && src(p).starts_with('&')) {
         format!("{{ {} }}", src(a))
-    } else if (cast && above == Some(N::Prefix) || (cast || inner.kind() == N::Prefix) && above == Some(N::Postfix))
-        && inner.range() == a.range()
+    } else if cast && above == Some(N::Prefix)
+        || matches!(inner.kind(), N::Binary | N::Prefix) && above == Some(N::Postfix)
     {
         format!("({})", src(a))
     } else {
@@ -639,6 +645,73 @@ fn recast<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     .replace(MACHINE, edit);
 }
 
+// A cast can select an overload before a method call. Removing it can leave the receiver ambiguous (E0282).
+fn fixes_receiver<'a>(body: &Body<'a>, n: Node<'a>, value: Node<'a>) -> bool {
+    if !matches!(value.kind(), N::Postfix | N::Binary | N::Prefix) || !nodes(value, N::Literal).any(unsuffixed) {
+        return false;
+    }
+    if let Some(receiver) = value.method_receiver()
+        && let Some(method) = method_name(value)
+        && let Some(ty) = body.typed.ty(receiver)
+        && body.typed.method(&ty, method).is_some_and(|m| m.inherent)
+    {
+        return false;
+    }
+    let mut inferred = false;
+    let at = n.range().start;
+    let mut value = n;
+    for p in body.around(n) {
+        match form(p) {
+            Form::Method if p.method_receiver().is_some_and(|r| r.range().contains(&at)) => return inferred,
+            Form::Method | Form::Call => {
+                // A stated type or an argument that cannot affect the output ends inference.
+                if first(p)
+                    .and_then(|f| child(f, N::Generics))
+                    .is_some_and(|args| !nodes(args, N::Type).any(|ty| src(ty) == "_"))
+                    || body
+                        .formal(p, value)
+                        .is_some_and(|(item, input)| !passes_type(item, input))
+                {
+                    return false;
+                }
+                inferred = true;
+            }
+            Form::Binary => {
+                if let Some([a, o, b]) = binary(p)
+                    && src(o) != "as"
+                {
+                    let other = if a.range().contains(&at) { b } else { a };
+                    inferred |= !recursion::primitive(body.typed, other);
+                }
+            }
+            Form::Statement if word(p, "let") => {
+                let tail = body.parents(p).next().and_then(result);
+                if tail
+                    .and_then(|t| body.declaration(t))
+                    .is_none_or(|d| !p.range().contains(&d.start))
+                {
+                    return false;
+                }
+                inferred = true;
+            }
+            Form::If | Form::Match | Form::Loop => inferred = true,
+            _ => {}
+        }
+        value = p;
+    }
+    false
+}
+
+// The same parameter must occur in the input and the result of a generic wrapper.
+fn passes_type(item: Node<'_>, input: Node<'_>) -> bool {
+    let (Some(args), Some(output)) = (child(item, N::Generics), child(item, N::Type)) else {
+        return false;
+    };
+    nodes(args, N::TypeParameter)
+        .filter_map(name)
+        .any(|s| token(input, s).is_some() && token(output, s).is_some())
+}
+
 // The same rule for a raw pointer. The target states an intent when its pointee is `_`, an alias or a type below a `cfg`.
 fn pointer_cast<'a>(body: &Body<'a>, n: Node<'a>, [a, b]: [Node<'a>; 2], out: &mut Output) {
     let typed = body.typed;
@@ -648,12 +721,18 @@ fn pointer_cast<'a>(body: &Body<'a>, n: Node<'a>, [a, b]: [Node<'a>; 2], out: &m
     if let Some(ty) = typed.ty(b).filter(|ty| typed.ty(a).as_ref() == Some(ty) && !intent())
         && let Some(shown) = typed.display_paths(&ty)
     {
+        let span = body.span(n);
+        let edit = if span != n.range() && op(a, "as").is_some() {
+            format!("({})", src(a))
+        } else {
+            src(a).to_owned()
+        };
         out.add(
             "clippy::unnecessary_cast",
             format!("casting raw pointers to the same type and constness is unnecessary (`{shown}` -> `{shown}`)"),
-            body.span(n),
+            span,
         )
-        .replace(REVIEW, src(a).to_owned());
+        .replace(REVIEW, edit);
     }
 }
 
@@ -677,9 +756,7 @@ pub(super) fn value(n: Node<'_>) -> Option<i128> {
     i128::from_str_radix(digits, radix).ok()
 }
 
-// The pinned `unnecessary_cast` for a literal, which needs no type: an unsuffixed integer or float literal cast to a
-// primitive of its kind, a decimal integer that the float holds exactly, and an integer suffixed with the target.
-// A negative integer cast to a float and a suffixed float stay silent: the pinned edit drops the sign or fraction.
+// Keep the entire number when changing its suffix. Removing the sign, radix, fraction or exponent changes the value.
 fn literal_cast<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     let Some([v, o, t]) = binary(n) else { return };
     let to = src(t);
@@ -687,46 +764,25 @@ fn literal_cast<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     if src(o) != "as" || !float_to && !integer_type(to) {
         return;
     }
-    let inner = bare(v);
-    let negated = inner.kind() == N::Prefix && matches!(src(inner).as_bytes().first(), Some(b'-' | b'!'));
-    let Some(lit) = (if negated { arg(inner).map(bare) } else { Some(inner) }).filter(|l| l.kind() == N::Literal)
-    else {
-        return;
-    };
+    let Some(lit) = cast_literal(v) else { return };
     let text = src(lit);
     let decimal = !matches!(text.get(..2), Some("0x" | "0o" | "0b"));
     let suffix = INTEGERS
         .into_iter()
         .chain(["f32", "f64"])
         .find(|s| text.ends_with(s) && (decimal || !s.starts_with('f')));
-    if !text.starts_with(|c: char| c.is_ascii_digit()) {
+    let float = suffix.is_some_and(|s| s.starts_with('f')) || decimal && text.contains(['.', 'e', 'E']);
+    let exact = !float && float_to && !src(v).contains(['(', '!']) && casts::exact(v, to);
+    if !exact && (float != float_to || suffix.is_some_and(|s| s != to)) {
         return;
     }
-    let digits = suffix
-        .and_then(|s| text.strip_suffix(s))
-        .unwrap_or(text)
-        .trim_end_matches('_');
-    let float = suffix.is_some_and(|s| s.starts_with('f')) || decimal && digits.contains(['.', 'e', 'E']);
+    let kind = if float { "float" } else { "integer" };
     let shown = src(v).replace(['(', ')'], "");
-    let shown = shown.trim_end_matches('.');
-    // A float holds the integer exactly when its bits fit the mantissa.
-    let exact = || {
-        digits
-            .replace('_', "")
-            .parse::<u128>()
-            .is_ok_and(|v| v != 0 && u128::BITS - v.leading_zeros() <= if to == "f32" { 23 } else { 52 })
-    };
-    let (kind, literal) = if !float && decimal && float_to && !negated && exact() {
-        ("integer", digits)
-    } else if suffix.is_none() && !float && !float_to {
-        ("integer", shown)
-    } else if suffix.is_none() && float && float_to {
-        ("float", shown)
-    } else if suffix == Some(to) && !float && decimal {
-        ("integer", digits)
-    } else {
-        return;
-    };
+    let literal = shown
+        .trim_end()
+        .strip_suffix(suffix.unwrap_or(""))
+        .unwrap_or(&shown)
+        .trim_end_matches(['_', '.']);
     // A method call on a negated literal keeps its parentheses. The span holds the parentheses of the cast.
     let span = cx.span(n);
     let method = slice(n, span.end..n.source().len())

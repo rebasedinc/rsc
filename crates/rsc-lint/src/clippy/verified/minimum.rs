@@ -13,7 +13,7 @@ const NEVER: u32 = u32::MAX;
 
 // A rule, the minor number of the Rust 1.x version that each of its findings needs, and the minor number that a finding in
 // a `const` context needs. A need of one form of a rule stands at that form, in `Report::since`.
-const NEEDS: [(&str, u32, u32); 97] = [
+const NEEDS: &[(&str, u32, u32)] = &[
     ("clippy::allow_attributes", 81, 0),
     ("clippy::allow_attributes_without_reason", 81, 0),
     ("clippy::assert_is_empty", 0, NEVER),
@@ -91,7 +91,6 @@ const NEEDS: [(&str, u32, u32); 97] = [
     ("clippy::option_as_ref_deref", 40, 0),
     ("clippy::option_if_let_else", 0, NEVER),
     ("clippy::ptr_as_ptr", 38, 0),
-    ("clippy::ptr_cast_constness", 65, 0),
     ("clippy::ptr_offset_by_literal", 26, 0),
     ("clippy::ptr_offset_with_cast", 26, 0),
     ("clippy::question_mark", 13, NEVER),
@@ -114,7 +113,7 @@ const NEEDS: [(&str, u32, u32); 97] = [
 ];
 
 // Each row names a pinned rule, in the order of the catalog. The search needs that order.
-const _: () = assert!(crate::catalog::listed(&NEEDS));
+const _: () = assert!(crate::catalog::listed(NEEDS));
 
 /// The minor and the patch number of a minimum Rust 1.x version. The minor number is `u32::MAX` when nothing states one.
 pub(super) type Version = (u32, u32);

@@ -366,13 +366,7 @@ impl<'a> Body<'a> {
 
     // Whether the parameter of the function of the crate that takes an argument has a generic parameter as its type.
     fn generic(&self, call: Node<'a>, argument: Node<'a>) -> Option<bool> {
-        let (file, start) = self.typed.function(first(call)?)?;
-        let item = self.cx.definition(file, start)?;
-        let index = call
-            .child_nodes()
-            .skip(1)
-            .position(|a| unwrapped(a).range() == argument.range())?;
-        let stated = child(params(item).nth(index)?, N::Type)?;
+        let (item, stated) = self.formal(call, argument)?;
         let names = child(item, N::Generics)?;
         Some(nodes(names, N::TypeParameter).any(|name| src(name) == src(stated)))
     }
