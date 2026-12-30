@@ -150,6 +150,8 @@ The formatter keeps the comment at its part and lays out the code around it ([ex
 
 | Comment | Place |
 | --- | --- |
+| Between `pub` and an item keyword, or between a keyword and its name | Between the same two words. A line comment starts the next word on a new row. |
+| Between trait bounds or behind the last parameter of a closure | With the bound or parameter. The closing `\|` of a closure starts a row after a line comment. |
 | Between two operands or two alternatives of a pattern, or behind the `..` of a pattern | On the row of its part, or on its own row in front of the next part |
 | Beside the `:` of a parameter, a field, a constant or a static | There. The type behind a line comment starts a row one level deeper. A line comment in front of the `:` goes behind it, or above the parameter. |
 | In front of a value or of the body of a closure | In front of it. Behind a line comment, a value starts its own row, and a body gets braces. |

@@ -193,6 +193,7 @@ impl<'a> Engine<'a> {
     /// The same for the header of an item, which ends at `hi`.
     pub(crate) fn held_header(&mut self, id: Id, hi: u32, indent: Indent, t: Text) -> Text {
         let lo = self.ast.get(id).lo;
+        let t = self.header_comments(lo, hi, indent, t);
         if let Some(t) = self.kept(lo, hi, t) {
             return t;
         }
@@ -204,6 +205,7 @@ impl<'a> Engine<'a> {
     pub(crate) fn held_item(&mut self, id: Id, indent: Indent, t: R) -> R {
         let t = t?;
         let n = self.ast.get(id);
+        let t = self.header_comments(n.lo, n.hi, indent, t);
         Some(
             self.kept(n.lo, n.hi, t)
                 .unwrap_or_else(|| self.unchanged(n.lo, n.hi, indent)),
@@ -1279,20 +1281,58 @@ impl<'a> Engine<'a> {
         let g = self.generics(Text::source(it.name.0, it.name.1), it.generics, shape)?;
         let mut r = self.buf.cat(&[P::T(head), P::T(g)]);
         if it.bounds != NONE {
-            if self.ast.has_comment(it.name.1, self.ast.get(it.bounds).hi) {
+            let bounds = self.ast.get(it.bounds);
+            // Preserve standalone comments between groups and breaks after block comments.
+            let source = self.ast.text(bounds.lo, bounds.hi);
+            if self.ast.has_comment(bounds.lo, bounds.hi)
+                && source.contains(&b'\n')
+                && lex(source, self.edition).any(|t| {
+                    if !matches!(t.kind, Kind::LineComment(_) | Kind::BlockComment(_)) {
+                        return false;
+                    }
+                    self.ast
+                        .row_front(bounds.lo + pos(t.range.start))
+                        .trim_ascii()
+                        .is_empty()
+                        || matches!(t.kind, Kind::BlockComment(_))
+                            && source[t.range.end..]
+                                .iter()
+                                .take_while(|b| b.is_ascii_whitespace())
+                                .any(|&b| b == b'\n')
+                })
+            {
                 return None;
             }
-            let lhs = self.buf.cat(&[P::T(r), P::S(":")]);
-            let rhs = self.assign_rhs(lhs, Rhs::Bounds(it.bounds, 0), shape, Assign::SameIndent)?;
-            r = self.buf.cat(&[P::T(lhs), P::T(rhs)]);
+            let first = bounds.lo;
+            let end = if it.generics == NONE {
+                it.name.1
+            } else {
+                self.ast.get(it.generics).hi
+            };
+            r = if self.ast.has_comment(end, first) {
+                let at = Shape::indented(max, indent.deeper(self.cfg.tab));
+                let colon = end + pos(crate::lists::find_uncommented(self.ast.text(end, first), b":")?);
+                let (head, line) = self.note(r, end, colon, at);
+                let sep = if line { P::N(at.indent) } else { P::S("") };
+                let lhs = self.buf.cat(&[P::T(head), sep, P::S(":")]);
+                let rhs = self.bound_rows(it.bounds, 0, at)?;
+                self.combine(lhs, rhs, colon + 1, first, at, true)?
+            } else {
+                let lhs = self.buf.cat(&[P::T(r), P::S(":")]);
+                let rhs = self.assign_rhs(lhs, Rhs::Bounds(it.bounds, 0), shape, Assign::SameIndent)?;
+                self.buf.cat(&[P::T(lhs), P::T(rhs)])
+            };
         }
         if it.preds == NONE {
-            let hi = if it.generics == NONE {
-                it.open
+            // The bounds already own the comments around each `+`.
+            let (lo, hi) = if it.bounds != NONE {
+                (self.ast.get(it.bounds).hi, it.open)
+            } else if it.generics == NONE {
+                (it.name.1, it.open)
             } else {
-                self.ast.get(it.generics).lo
+                (it.name.1, self.ast.get(it.generics).lo)
             };
-            if let Some(lo) = self.ast.first_comment(it.name.1, hi) {
+            if let Some(lo) = self.ast.first_comment(lo, hi) {
                 let c = self.recover(lo, hi, indent, self.buf.last_width(r));
                 r = self.buf.cat(&[P::T(r), P::T(c)]);
             }

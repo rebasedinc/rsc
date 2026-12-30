@@ -1,6 +1,6 @@
 //! Closures.
 
-use crate::lists::{Format, Item, Tactic, Wish};
+use crate::lists::{Format, Item, Tactic, Wish, ends_in_line_comment};
 use crate::shape::Shape;
 use crate::text::{P, Text};
 use crate::{Engine, R};
@@ -58,8 +58,9 @@ impl<'a> Engine<'a> {
             texts.push(t);
         }
         let end = self.ast.lo(body);
+        let comments = self.ast.has_comment(n.a, end);
         let list = if self.flat_mode {
-            if self.ast.has_comment(n.a, end) {
+            if comments {
                 return None;
             }
             let start = self.buf.out.len();
@@ -71,7 +72,7 @@ impl<'a> Engine<'a> {
             }
             self.buf.since(start)
         } else {
-            let items: Vec<Item> = if self.ast.has_comment(n.a, end) {
+            let items: Vec<Item> = if comments {
                 let spans: Vec<(u32, u32)> = params.iter().map(|p| (ast.lo(*p), ast.get(*p).hi)).collect();
                 self.itemize(&spans, &texts, n.a + 1, end, "|", ",")
             } else {
@@ -90,10 +91,24 @@ impl<'a> Engine<'a> {
             f.preserve_newline = true;
             self.write_list(&items, &f)?
         };
-        let multi = self.buf.is_multi(list);
-        let mut parts = vec![P::T(binder), P::S(&words), P::S("|"), P::T(list), P::S("|")];
+        let line = comments && ends_in_line_comment(self.buf.get(list));
+        let close = if line { P::N(shape.start()) } else { P::S("") };
+        let mut parts = vec![P::T(binder), P::S(&words), P::S("|"), P::T(list), close, P::S("|")];
         if !ret.is_empty() {
-            parts.push(if multi { P::N(nested.indent.plus(1)) } else { P::S(" ") });
+            // A vertical list of one parameter still occupies one row.
+            let sep = if !line && self.buf.is_multi(list) {
+                P::N(nested.indent.plus(1))
+            } else if self.counts_all
+                && !self.flat_mode
+                && !line
+                && !self.buf.is_multi(ret)
+                && self.buf.width(list) + ret.len() + 1 > nested.width
+            {
+                P::N(shape.indent.deeper(self.cfg.tab))
+            } else {
+                P::S(" ")
+            };
+            parts.push(sep);
             parts.push(P::T(ret));
         }
         let t = self.buf.cat(&parts);

@@ -471,6 +471,49 @@ impl<'a> Engine<'a> {
         Some(self.buf.cat(&[P::T(prev), sep1, P::T(missing), sep2, P::T(next)]))
     }
 
+    /// Restore a missing header comment only between the same two tokens. Stop at the body or a changed token.
+    pub(crate) fn header_comments(&mut self, lo: u32, hi: u32, indent: Indent, t: Text) -> Text {
+        use crate::tokens::words;
+        if self.flat_mode || !self.ast.has_comment(lo, hi) || self.has_comments(lo, hi, &self.real(t)) {
+            return t;
+        }
+        let (source, layout) = (self.ast.text(lo, hi), self.buf.get(t));
+        let (mut old, mut new) = (0, 0);
+        let mut gaps = Vec::new();
+        for ((_, a), (_, b)) in words(source, self.edition).zip(words(layout, self.edition)) {
+            let token = &source[a.clone()];
+            // The type and its colon own their comments.
+            if token != &layout[b.clone()] || matches!(token, b"{" | b"=" | b";" | b":") {
+                break;
+            }
+            if old != 0
+                && self.ast.has_comment(lo + pos(old), lo + pos(a.start))
+                && layout[new..b.start].trim_ascii().is_empty()
+            {
+                gaps.push((lo + pos(old), lo + pos(a.start), new..b.start));
+            }
+            (old, new) = (a.end, b.end);
+        }
+        let mut parts = Vec::new();
+        let mut start = 0;
+        for (a, b, gap) in gaps {
+            let front = t.prefix(gap.start).skip(start);
+            let (with, row) = self.note(front, a, b, Shape::indented(self.cfg.max, indent));
+            parts.push(P::T(with));
+            start = gap.start;
+            if row {
+                parts.push(P::N(indent));
+                start = gap.end;
+            }
+        }
+        if start == 0 {
+            t
+        } else {
+            parts.push(P::T(t.skip(start)));
+            self.buf.cat(&parts)
+        }
+    }
+
     /// Does `t` hold all comments of `lo..hi`? A node can take the others in the next run of the item.
     pub(crate) fn keeps_comments(&mut self, lo: u32, hi: u32, t: Text) -> bool {
         let kept = !self.ast.has_comment(lo, hi) || self.has_comments(lo, hi, &self.real(t));

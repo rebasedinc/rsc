@@ -4,6 +4,23 @@
 # `edition` is "2024" and `options` is empty when a row has none. Two rows with one number are two examples of one issue.
 
 [[issue]]
+number = 2055
+defect = "A line comment after a plus stops the layout of the trait"
+source = '''
+trait   Pair :  Send  + // across threads
+ Sync {fn read(&self) ->u8;}
+'''
+expected = '''
+trait Pair:
+    Send
+    + // across threads
+    Sync
+{
+    fn read(&self) -> u8;
+}
+'''
+
+[[issue]]
 number = 3167
 defect = "A comment between two conditions stops the layout of the whole condition"
 source = '''
@@ -889,6 +906,21 @@ struct Seat(u32);
 expected = '''
 #[derive(Clone, Debug, Default)]
 struct Seat(u32);
+'''
+
+[[issue]]
+number = 5841
+defect = "A line comment after the visibility repeats the trait declaration"
+source = '''
+pub // available to clients
+trait   Service {fn apply ( &self ); }
+'''
+expected = '''
+pub // available to clients
+trait Service
+{
+    fn apply(&self);
+}
 '''
 
 [[issue]]

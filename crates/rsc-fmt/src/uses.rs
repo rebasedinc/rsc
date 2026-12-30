@@ -610,6 +610,7 @@ impl<'a> Engine<'a> {
         let t = self.use_text(tree, shape.offset_left(vis.len())?)?;
         let t = self.buf.cat(&[P::T(vis), P::S("use "), P::T(t), P::S(";")]);
         let (lo, hi) = (self.ast.get(id).lo, self.ast.get(self.ast.item_of(id).value).hi);
+        let t = self.header_comments(lo, hi, shape.indent, t);
         // A sorted name takes its comments with it, so their order can change.
         let kept = !self.ast.has_comment(lo, hi) || digest(self.ast.text(lo, hi)) == digest(&self.real(t));
         self.lost |= !self.flat_mode && !kept;

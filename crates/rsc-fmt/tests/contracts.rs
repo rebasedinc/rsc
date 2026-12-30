@@ -2571,6 +2571,71 @@ fn only_neat_code_that_fits_stays() {
     check(uneven, layout, Edition::E2024, StyleEdition::E2024);
 }
 
+/// Comments before the first bound, around a plus and after the last bound belong to different gaps.
+/// The former whole-header fallback left the methods unformatted too.
+#[test]
+fn trait_bound_comments() {
+    let input = b"trait P: Send  +/* key */Sync{fn  f(&self)->u8;}
+trait Q : // first
+    Send + Sync { fn  g ( ); }
+trait R /* why: */ : /* first */ Send+Sync // last
+{ }";
+    let expected = b"trait P: Send + /* key */ Sync {
+    fn f(&self) -> u8;
+}
+trait Q: // first
+    Send + Sync
+{
+    fn g();
+}
+trait R /* why: */: /* first */ Send + Sync // last
+{
+}
+";
+    for style in STYLES {
+        check(input, expected, Edition::E2021, style);
+    }
+}
+
+/// A line comment on the last parameter would hide the closing bar and the rest of the expression.
+#[test]
+fn closure_parameter_comment() {
+    let input = b"fn demo() {
+    let f = |x: u8,y:u8 // index
+   | x + y;
+    let g=|p: u8 // index
+      |->u8{p};
+}";
+    let expected = b"fn demo() {
+    let f = |x: u8,
+             y: u8 // index
+            | x + y;
+    let g = |p: u8 // index
+            | -> u8 { p };
+}
+";
+    for style in STYLES {
+        check(input, expected, Edition::E2021, style);
+    }
+}
+
+/// A single parameter can fit by itself while the result type needs a new row.
+/// The old vertical layout left the entire closure on one line.
+#[test]
+fn closure_result_on_another_row() {
+    let input = b"fn sample() {
+    let _closure = |argument_that_takes_the_full_width: usize| -> LongReturnTypeThatGoesOverTheLimitBecauseTheArgumentTakesTheRest {todo!()};
+}";
+    let expected = b"fn sample() {
+    let _closure = |argument_that_takes_the_full_width: usize|
+        -> LongReturnTypeThatGoesOverTheLimitBecauseTheArgumentTakesTheRest { todo!() };
+}
+";
+    for style in STYLES {
+        check(input, expected, Edition::E2021, style);
+    }
+}
+
 /// A final block closure shares the argument width with all preceding arguments.
 /// Ignoring the caller's remaining columns leaves nested calls on an overlong line.
 #[test]
@@ -14764,6 +14829,35 @@ fn e() {
     use b;
     /// E
     fn e() {}
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// Rustfmt drops comments on the visibility, signature and modifiers. Keeping the source also kept the extra spaces.
+#[test]
+fn header_words_keep_their_comments() {
+    let source = b"pub // exports
+mod   inner { pub  fn   entry ( ){}}
+pub // exports
+use   inner ::entry ;
+fn check(  ) // output
+ -> u8 {3}
+pub /* reason */ unsafe // caller obligation
+fn    helper ( ) { }
+";
+    let expected = b"pub // exports
+mod inner {
+    pub fn entry() {}
+}
+pub // exports
+use inner::entry;
+fn check() // output
+-> u8 {
+    3
+}
+pub /* reason */ unsafe // caller obligation
+fn helper() {
 }
 ";
     check_launch_pairs(source, expected);
