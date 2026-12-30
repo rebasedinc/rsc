@@ -234,6 +234,16 @@ fn panics(name: &str) -> bool {
     matches!(name, "panic" | "assert" | "debug_assert")
 }
 
+// The argument that holds the format string of a standard macro.
+fn position(name: &str) -> Option<usize> {
+    match name {
+        "format" | "print" | "println" | "eprint" | "eprintln" | "format_args" | "panic" => Some(0),
+        "write" | "writeln" | "assert" | "debug_assert" => Some(1),
+        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => Some(2),
+        _ => None,
+    }
+}
+
 // The rules on a direct call of a standard formatting macro or of a marked macro. `todo!` and `unimplemented!` pass their
 // arguments through a second formatting call, and the driver gives no finding there.
 fn check<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
@@ -241,12 +251,7 @@ fn check<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         return;
     };
     let written = src(path).rsplit("::").next().unwrap_or_default();
-    let known = match written {
-        "format" | "print" | "println" | "eprint" | "eprintln" | "format_args" | "panic" => Some(0),
-        "write" | "writeln" | "assert" | "debug_assert" => Some(1),
-        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => Some(2),
-        _ => None,
-    };
+    let known = position(written);
     let Some(name) = known.map(|_| written).or_else(|| marked(cx, src(path))) else {
         return;
     };
