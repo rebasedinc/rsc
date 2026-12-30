@@ -616,6 +616,21 @@ impl<'a> Typed<'a> {
             .filter(|n| n.kind() == N::Item || moved(n))
             .map(|n| n.range())
             .collect();
+        let holder = types.holder(file, function)?;
+        let w = types.world.borrow();
+        let site = w.site(holder)?;
+        let (ast, mut at) = (
+            w.src.ast(site.file),
+            At {
+                file: site.file,
+                start: site.start,
+                d: site.d,
+            },
+        );
+        let id = ast.item_of(site.id).body;
+        let scope = w.src.scope(at, if id == NONE { &[] } else { ast.kids(id) });
+        at.start = scope.unwrap_or(at.start);
+        let expanded = function.kind() == N::Argument && scope.is_some();
         let mut blocks = Vec::new();
         for block in body.descendants().filter(|n| n.kind() == N::Block) {
             // A definition of a macro adds no name of a type or a value.
@@ -631,26 +646,12 @@ impl<'a> Typed<'a> {
                 // neither has an item in an argument of a macro.
                 match held.find(|i| types.facts.item(file, *i).is_some()) {
                     Some(item) => blocks.push((block.range(), item.range().start)),
+                    // The whole body of a function can come from an argument. Its scope is already in `at`.
+                    None if expanded && types.find(file, &block.range()) == Some((at.file, id)) => {}
                     None => inner.push(block.range()),
                 }
             }
         }
-        let holder = types.holder(file, function)?;
-        let w = types.world.borrow();
-        let site = w.site(holder)?;
-        let (ast, mut at) = (
-            w.src.ast(site.file),
-            At {
-                file: site.file,
-                start: site.start,
-                d: site.d,
-            },
-        );
-        let body = ast.item_of(site.id).body;
-        at.start = w
-            .src
-            .scope(at, if body == NONE { &[] } else { ast.kids(body) })
-            .unwrap_or(at.start);
         Some(Self {
             types,
             function,
