@@ -20,12 +20,7 @@ fn report(cx: &Cx<'_>, span: Span, found: Option<stability::Stable>, constant: b
         return;
     };
     let since = found.constant.filter(|_| constant).unwrap_or(found.since);
-    // An attribute macro, such as `rustversion::since`, can rewrite its item.
-    let rewritten = || {
-        let mut attributes = item.child_nodes().filter(|a| a.kind() == N::Attribute);
-        attributes.any(|a| gaps::path(a).is_some_and(gaps::external))
-    };
-    if u32::from(since) > cx.minor && cx.facts(item).is_some() && !rewritten() {
+    if u32::from(since) > cx.minor && cx.facts(item).is_some() && !gaps::rewritten(item) {
         let context = if constant { " in a `const` context" } else { "" };
         let (minor, patch) = cx.krate.files[cx.file].scopes.at(span.start);
         out.add(

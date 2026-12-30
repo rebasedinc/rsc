@@ -332,25 +332,7 @@ fn passed<'a>(body: &Body<'a>, call: &Call<'a>, ty: &Ty, out: &mut Output) {
         }
         argument = p;
     }
-    let Some(index) = function.and_then(|f| f.child_nodes().position(|a| unwrapped(a).range() == argument.range()))
-    else {
-        return;
-    };
-    let item = function.and_then(|f| match Call::any(f) {
-        Some(method) => {
-            let own = body.typed.ty(method.receiver)?.peeled().clone();
-            match body.typed.types().associated(&own, method.name)[..] {
-                [(_, item)] => Some((item, index)),
-                _ => None,
-            }
-        }
-        None => {
-            let (file, start) = body.typed.function(first(f)?)?;
-            Some((body.definition(file, start)?, index.checked_sub(1)?))
-        }
-    });
-    let Some((item, index)) = item else { return };
-    let Some(parameter) = params(item).nth(index).and_then(|p| child(p, N::Type)) else {
+    let Some((item, parameter)) = function.and_then(|f| body.formal(f, argument)) else {
         return;
     };
     let plain = src(parameter);

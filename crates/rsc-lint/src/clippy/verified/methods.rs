@@ -588,6 +588,24 @@ impl<'a> Body<'a> {
         self.typed.method(&ty, call.name).map(|m| m.own)
     }
 
+    /// The local function and the stated parameter type of an argument. A method includes `self` in its parameters.
+    pub(super) fn formal(&self, call: Node<'a>, argument: Node<'a>) -> Option<(Node<'a>, Node<'a>)> {
+        let mut index = call
+            .child_nodes()
+            .position(|a| unwrapped(a).range() == argument.range())?;
+        let item = if let Some(receiver) = call.method_receiver() {
+            let ty = self.typed.ty(receiver)?;
+            let items = self.typed.types().associated(ty.peeled(), method_name(call)?);
+            let [(_, item)] = items[..] else { return None };
+            item
+        } else {
+            let (file, start) = self.typed.function(first(call)?)?;
+            index = index.checked_sub(1)?;
+            self.definition(file, start)?
+        };
+        Some((item, child(params(item).nth(index)?, N::Type)?))
+    }
+
     /// Whether the library alone has the method `name` of a value.
     fn trusted(&self, n: Node<'a>, name: &str) -> bool {
         let found = self.typed.ty(n).and_then(|ty| self.typed.method(&ty, name));
