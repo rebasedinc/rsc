@@ -5,7 +5,7 @@
 mod named;
 mod offers;
 
-use std::{borrow::Cow, cell::OnceCell, ops::Range};
+use std::{borrow::Cow, cell::OnceCell, ops::Range, sync::OnceLock};
 
 use rsc_syntax::{
     Edition, Element, Kind as Token, NodeKind as N, OwnedRevision, ParseRevision, SyntaxNode, SyntaxTree,
@@ -17,7 +17,7 @@ use crate::{
     LocalKind, Locals, Source,
     body::*,
     lower::*,
-    outline::outline,
+    outline::join,
     solve::Cx,
     store::*,
     typed::{
@@ -58,15 +58,7 @@ pub fn code(tree: &SyntaxTree<'_>) -> Vec<Range<usize>> {
 
 /// Map source bytes to the outline. A position inside a removed body maps to its first byte.
 /// Item heads usually follow source order. An enclosing item can end after the next head starts.
-fn positions(code: Vec<Range<usize>>) -> impl FnMut(usize) -> usize {
-    let mut hidden = 0;
-    let ends: Vec<_> = code
-        .into_iter()
-        .map(|part| {
-            hidden += part.len();
-            (part.end, hidden)
-        })
-        .collect();
+fn positions(ends: &[(usize, usize)]) -> impl FnMut(usize) -> usize {
     let mut passed = 0;
     move |at| {
         while passed < ends.len() && ends[passed].0 <= at {
@@ -240,8 +232,11 @@ pub struct Draft<'a> {
     name: (usize, usize),
     /// The first byte of the item and of each item in it, and the bytes in the outline up to the code of the item.
     places: Vec<(u32, Range<usize>)>,
-    /// The outline of the file, with [`CURSOR`] for the name at the cursor.
-    outline: Vec<u8>,
+    /// Borrow the visible bytes until a caller needs a new contiguous outline.
+    source: &'a [u8],
+    /// Each body end and the cumulative number of removed bytes there.
+    ends: &'a [(usize, usize)],
+    outline: OnceLock<Vec<u8>>,
     /// [`whole`].
     whole: bool,
     /// The bytes in the outline of the item that the user writes now. An item whose code holds the cursor has none.
@@ -349,9 +344,15 @@ impl Draft<'_> {
         }
         let around = item.map_or(cursor.start..cursor.start, SyntaxNode::range);
         let Range { start, end } = around;
-        let code = code(&tree);
-        let outline = outline(&text, &code);
-        let mut kept = positions(code);
+        let mut hidden = 0;
+        let ends: Vec<_> = code(&tree)
+            .into_iter()
+            .map(|part| {
+                hidden += part.len();
+                (part.end, hidden)
+            })
+            .collect();
+        let mut kept = positions(&ends);
         let head = |n: SyntaxNode<'_>| {
             let Range { start, end } = n.range();
             let to = child(n, N::Block).map_or(end, |body| body.range().start);
@@ -370,7 +371,9 @@ impl Draft<'_> {
                 .filter(|n| n.kind() == N::Item)
                 .map(head)
                 .collect(),
-            outline,
+            source: &text,
+            ends: &ends,
+            outline: OnceLock::new(),
             whole: whole(&tree),
             text: tree.root().slice(start..end)?,
             open: kept(open.start)..kept(open.end),
@@ -398,16 +401,43 @@ impl Draft<'_> {
     /// the next letter of it changes nothing. The answers are complete when [`Drafts`] has the same outline.
     #[must_use]
     pub fn outline(&self) -> Option<&[u8]> {
-        self.whole.then_some(&self.outline)
+        self.whole.then(|| self.bytes())
+    }
+
+    fn parts(&self) -> impl Iterator<Item = &[u8]> + Clone {
+        let last = (self.source.len(), self.ends.last().map_or(0, |end| end.1));
+        let (mut start, mut hidden) = (0, 0);
+        self.ends.iter().copied().chain([last]).map(move |(end, removed)| {
+            let visible = &self.source[start..end - (removed - hidden)];
+            (start, hidden) = (end, removed);
+            visible
+        })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.outline.get_or_init(|| join(self.parts()))
+    }
+
+    /// Keep the old outline when all visible ranges match, including the end of the file.
+    fn compared<'a>(&'a self, held: &'a [u8]) -> &'a [u8] {
+        if let Some(bytes) = self.outline.get() {
+            return bytes;
+        }
+        let rest = self.parts().try_fold(held, |rest, part| rest.strip_prefix(part));
+        if matches!(rest, Some([])) { held } else { self.bytes() }
     }
 
     /// Whether definitions from the outline `held` of the file can have an answer: the file differs from it only in the item
     /// that the user writes now, or the file is not [`whole`].
     #[must_use]
     pub fn continues(&self, held: &[u8]) -> bool {
-        let (before, after) = (&self.outline[..self.open.start], &self.outline[self.open.end..]);
+        if !self.whole {
+            return true;
+        }
+        let outline = self.compared(held);
+        let (before, after) = (&outline[..self.open.start], &outline[self.open.end..]);
         let rest = held.len() >= before.len() + after.len();
-        !self.whole || rest && held.starts_with(before) && held.ends_with(after)
+        rest && held.starts_with(before) && held.ends_with(after)
     }
 }
 
@@ -488,10 +518,15 @@ impl<'a> Drafts<'a> {
         ask: impl FnOnce(&mut World<'_>, &Answers, At, &SyntaxTree<'_>) -> R,
     ) -> Option<R> {
         let file = self.source.number(draft.path)?;
-        let (own, new) = (self.source.krate.expansion()?.source(draft.path)?, &draft.outline[..]);
+        let own = self.source.krate.expansion()?.source(draft.path)?;
+        let new = draft.compared(own);
         // An edit of the outline moves the items behind it. An item with another head has no place.
         let equal = |(a, b): &(&u8, &u8)| a == b;
-        let same = own.iter().zip(new).take_while(equal).count();
+        let same = if own == new {
+            own.len()
+        } else {
+            own.iter().zip(new).take_while(equal).count()
+        };
         let (old, moved) = (own[same..].iter().rev(), new[same..].iter().rev());
         let tail = new.len() - old.zip(moved).take_while(equal).count();
         let place = |(at, head): &(u32, Range<usize>)| {

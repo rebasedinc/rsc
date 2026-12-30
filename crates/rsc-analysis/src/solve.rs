@@ -855,8 +855,8 @@ impl Cx {
         parts.all(|(a, b)| self.can_match(*a, *b, end))
     }
 
-    /// The impls whose head can match a goal.
-    fn impls(&self, goal: T) -> Vec<D> {
+    /// The impls whose head can match a goal, and whether part of the head is unknown.
+    fn impls(&self, goal: T) -> impl Iterator<Item = (D, bool)> {
         let (of, this) = (self.s.t.def(goal), self.at(self.s.t.arg(goal, 0)));
         let keys = match self.is_free(this) {
             Some(Free::Int) => I8..USIZE + 1,
@@ -866,19 +866,18 @@ impl Cx {
                 key => key..key + 1,
             },
         };
-        let all = keys.chain([NO]).flat_map(|key| self.s.impls(of, key));
-        let fits = |&d: &D| {
+        let all = keys.chain([NO]).flat_map(move |key| self.s.impls(of, key));
+        all.filter_map(move |d| {
             let head = self.s.def(d).of;
-            if !self.is_dark(d) {
-                return self.all_fit(head, goal, NO);
+            if !self.s.t.has(head, ERROR) {
+                return self.all_fit(head, goal, NO).then_some((d, false));
             }
             // The orphan rule: an impl of a foreign trait names a type of its own crate.
             let (first, end) = self.s.krate(d);
             let mut parts = self.s.t.args(head).iter().zip(self.s.t.args(goal));
             let own = |(a, b): (&T, &T)| self.is_from(if *a == Terms::ERROR { *b } else { *a }, first, end);
-            (of >= first || parts.any(own)) && self.all_fit(head, goal, end)
-        };
-        all.filter(fits).collect()
+            ((of >= first || parts.any(own)) && self.all_fit(head, goal, end)).then_some((d, true))
+        })
     }
 
     /// Whether a type can belong to the crate with these definitions, also behind a pointer that the orphan rule ignores.
@@ -899,12 +898,7 @@ impl Cx {
             let parent = self.s.def(self.s.t.def(goal)).parent;
             goal = self.s.t.with_args(K::Is, &[parent], goal, 1..);
         }
-        self.is_more(goal) || self.impls(goal).into_iter().any(|d| self.is_dark(d))
-    }
-
-    /// Whether a part of the head of an impl is not known.
-    fn is_dark(&self, d: D) -> bool {
-        self.s.t.has(self.s.def(d).of, ERROR)
+        self.is_more(goal) || self.impls(goal).any(|(_, dark)| dark)
     }
 
     /// Whether a macro or the crate of an unknown type can give the trait or the self type of a goal more impls, or an
@@ -1045,6 +1039,16 @@ impl Cx {
         [k.async_fn, k.async_fn_mut, k.async_fn_once].contains(&of)
     }
 
+    /// A where clause takes precedence over the bounds of the type.
+    fn clauses(&mut self, this: T, environment: bool) -> [Option<Rc<[T]>>; 2] {
+        let env = environment.then(|| self.env.clone());
+        let bounds = match self.s.t.kind(this) {
+            K::Alias | K::Dyn => Some(self.bounds_of(this)),
+            _ => None,
+        };
+        [env, bounds]
+    }
+
     fn select(&mut self, goal: T) -> Sel {
         self.fuel = self.fuel.saturating_sub(1);
         let of = self.s.t.def(goal);
@@ -1053,30 +1057,23 @@ impl Cx {
             return Sel::Many;
         }
         let open = self.s.t.has(goal, VAR | ERROR);
-        // A where clause wins over each impl.
-        let mut found: Vec<Cand> = Vec::new();
         // For `Sized` the rule of the language wins: `i32: Default` says nothing about an open integer.
-        let mut lists = if of == self.k.sized && !matches!(self.s.t.kind(this), K::Param | K::Alias) {
-            Vec::new()
-        } else {
-            vec![self.env.clone()]
-        };
-        if matches!(self.s.t.kind(this), K::Alias | K::Dyn) {
-            lists.push(self.bounds_of(this));
-        }
-        for list in lists {
+        let environment = of != self.k.sized || matches!(self.s.t.kind(this), K::Param | K::Alias);
+        for list in self.clauses(this, environment).into_iter().flatten() {
+            let mut found = Sel::No;
             for &c in list.iter() {
                 if self.s.t.def(c) == of && self.s.t.kind(c) == K::Is && self.matches(c, goal) {
-                    found.push(Cand::Clause(c));
                     if !open {
-                        break;
+                        return Sel::One(Cand::Clause(c));
                     }
+                    found = match found {
+                        Sel::No => Sel::One(Cand::Clause(c)),
+                        _ => Sel::Many,
+                    };
                 }
             }
-            match found[..] {
-                [] => {}
-                [c] => return Sel::One(c),
-                _ => return Sel::Many,
+            if !matches!(found, Sel::No) {
+                return found;
             }
         }
         match self.given(of, this) {
@@ -1084,9 +1081,15 @@ impl Cx {
             Given::One(c) => return Sel::One(c),
             Given::Open => {}
         }
-        let impls = self.impls(goal);
-        let dark = impls.iter().any(|d| self.is_dark(*d));
-        found.extend(impls.into_iter().filter(|d| !self.is_dark(*d)).map(Cand::Impl));
+        let mut found = Vec::new();
+        let mut dark = false;
+        for (d, unknown) in self.impls(goal) {
+            if unknown {
+                dark = true;
+            } else {
+                found.push(Cand::Impl(d));
+            }
+        }
         if found.iter().all(|c| matches!(self.one(*c), Sel::No)) {
             found.clear();
         }
@@ -1098,18 +1101,20 @@ impl Cx {
         }
         if found.len() > 1 {
             // Keep the impls whose conditions can hold.
-            let mut left = Vec::new();
-            for c in found {
+            let mut left = 0;
+            for i in 0..found.len() {
+                let c = found[i];
                 match self.probe(|cx| cx.apply(goal, c).is_some()) {
                     Ans::No => continue,
                     Ans::Yes if !open => return self.one(c),
-                    _ => left.push(c),
+                    _ => found[left] = c,
                 }
-                if left.len() > 1 && open {
+                left += 1;
+                if left > 1 && open {
                     return Sel::Many;
                 }
             }
-            found = left;
+            found.truncate(left);
         }
         match found[..] {
             [] => Sel::No,
@@ -1282,15 +1287,13 @@ impl Cx {
         }
         let goal = self.s.t.with_args(K::Is, &[of], alias, ..n);
         // A clause that gives the value, then a clause without a value.
-        let mut lists = vec![self.env.clone()];
-        if matches!(self.s.t.kind(this), K::Alias | K::Dyn) {
-            lists.push(self.bounds_of(this));
-        }
+        let lists = self.clauses(this, true);
+        let clauses = || lists.iter().flatten().flat_map(|l| l.iter());
         let open = self.s.t.has(alias, VAR);
         if open {
             // Two clauses with other arguments leave the variable open.
             let mut fits: Vec<T> = Vec::new();
-            for &c in lists.iter().flat_map(|l| l.iter()) {
+            for &c in clauses() {
                 if self.s.t.def(c) == of && self.s.t.kind(c) == K::Is && !fits.contains(&c) && self.matches(c, goal) {
                     fits.push(c);
                 }
@@ -1299,7 +1302,7 @@ impl Cx {
                 return Proj::Stuck;
             }
         }
-        for list in &lists {
+        for list in lists.iter().flatten() {
             let mut found = Vec::new();
             for &c in list.iter() {
                 if self.s.t.def(c) == item && self.s.t.kind(c) == K::Gives && !found.contains(&c) {
@@ -1317,7 +1320,7 @@ impl Cx {
                 return Proj::Value(self.s.t.arg(*c, 0));
             }
         }
-        for c in lists.iter().flat_map(|l| l.iter()) {
+        for c in clauses() {
             if self.s.t.def(*c) == of && self.s.t.kind(*c) == K::Is && self.equate(*c, goal) {
                 return Proj::Rigid;
             }

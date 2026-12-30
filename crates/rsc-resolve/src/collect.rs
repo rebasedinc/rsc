@@ -1258,15 +1258,17 @@ impl<'t> Collector<'t, '_> {
     /// Keep each name of an item whose `cfg` the host cannot decide. The item can hide a name of the prelude.
     fn undecided(&mut self, node: SyntaxNode<'t>, scope: usize) {
         self.partial("cfg");
-        let names = match header(&direct(node)) {
-            ("impl", _) => Vec::new(),
-            ("use", _) => (leaves(node).iter())
-                .map(|leaf| leaf.name.map_or("", |_| leaf.binding))
-                .collect(),
-            ("extern" | "", _) => vec![""],
-            (_, name) => vec![name],
-        };
-        self.model.undecided.extend(names.into_iter().map(|name| (scope, name)));
+        let names = &mut self.model.undecided;
+        match header(&direct(node)) {
+            ("impl", _) => {}
+            ("use", _) => names.extend(
+                leaves(node)
+                    .iter()
+                    .map(|leaf| (scope, leaf.name.map_or("", |_| leaf.binding))),
+            ),
+            ("extern" | "", _) => names.push((scope, "")),
+            (_, name) => names.push((scope, name)),
+        }
     }
 
     /// An attribute or a derive that is not known can repeat each name of its item.

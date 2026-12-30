@@ -768,9 +768,14 @@ impl<'t> Model<'t> {
             (0, range) => (0, range.end),
             (_, range) => (self.defs[d].file, range.start),
         };
+        // Keep insertion order for the output tables. Read a header only for a scope with undecided names.
+        let mut unknown = self.undecided.clone();
+        unknown.sort_unstable();
         let unsure = |d: usize| {
-            let mut names = self.undecided.iter().filter(|(scope, _)| *scope == self.defs[d].scope);
-            d != 0 && names.any(|(_, name)| *name == header(&direct(self.defs[d].node)).1)
+            let def = &self.defs[d];
+            d != 0
+                && unknown.binary_search_by_key(&def.scope, |&(s, _)| s).is_ok()
+                && unknown.binary_search(&(def.scope, header(&direct(def.node)).1)).is_ok()
         };
         let mut names: Vec<_> = self
             .scopes
@@ -818,6 +823,7 @@ impl<'t> Model<'t> {
                 names
             })
             .collect();
+        drop(unknown);
         // An unresolved glob can hide any name. A known module can also export no names.
         for import in self.imports.iter().filter(|i| !i.resolved && i.anon == 0) {
             let names = &mut names[import.scope];
@@ -871,16 +877,18 @@ impl<'t> Model<'t> {
     /// the types and the macros get the same bindings. Only the report of an unresolved import needs its values.
     pub(crate) fn resolve_imports(&mut self, values: bool) {
         let mut done = false;
+        let mut add = Vec::new();
         for _ in 0..self.imports.len() + 2 {
             let mut changed = false;
             for i in 0..self.imports.len() {
-                changed |= self.import(i, values);
+                changed |= self.import(i, values, &mut add);
             }
             if !changed {
                 done = true;
                 break;
             }
         }
+        drop(add);
         if !done {
             self.partial.get_or_insert("import fixed point");
         }
@@ -915,7 +923,7 @@ impl<'t> Model<'t> {
     }
 
     /// Resolve one import with the current tables. Return whether a table or a target changed.
-    fn import(&mut self, i: usize, values: bool) -> bool {
+    fn import(&mut self, i: usize, values: bool, add: &mut Vec<(Key<'t>, Decl<'t>, bool)>) -> bool {
         let import = &self.imports[i];
         let (scope, name, binding, anon, types) =
             (import.scope, import.name, import.binding, import.anon, import.types);
@@ -944,7 +952,6 @@ impl<'t> Model<'t> {
         if self.preludes.contains(&i) {
             return changed;
         }
-        let mut add = Vec::new();
         match name {
             Some(name) => {
                 for ns in [Ns::Type, Ns::Value, Ns::Macro] {
@@ -1011,7 +1018,7 @@ impl<'t> Model<'t> {
                 _ => {}
             },
         }
-        for (key, decl, foreign) in add {
+        for (key, decl, foreign) in add.drain(..) {
             let current = self.scopes[scope].names.get(&key).copied();
             let free = match current {
                 None => true,

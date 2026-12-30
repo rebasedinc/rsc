@@ -19,6 +19,7 @@ pub use origins::{Arena, Call, Capture, Contribution, Observation, Occurrence, S
 use origins::{Caller, File, OUTPUT, Output, Piece, Stream, word};
 use rsc_syntax::stream::{Fragment, Invisible, Spacing};
 use rsc_syntax::{Kind, Literal, NodeKind as N, ParseError, SyntaxNode};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -338,10 +339,16 @@ impl<'s> Expanded<'s> {
         // Keep an unknown answer distinct from false. Drop all answers after this read.
         let options = std::cell::RefCell::new(BTreeMap::new());
         let cfg = |key: &str, value: Option<&str>| {
-            *options
-                .borrow_mut()
-                .entry((key.to_owned(), value.map(str::to_owned)))
-                .or_insert_with(|| (self.input.cfg)(key, value))
+            let mut options = options.borrow_mut();
+            if let Some(&answer) = options.get(&(Cow::Borrowed(key), value.map(Cow::Borrowed))) {
+                return answer;
+            }
+            let answer = (self.input.cfg)(key, value);
+            options.insert(
+                (Cow::Owned(key.to_owned()), value.map(|v| Cow::Owned(v.to_owned()))),
+                answer,
+            );
+            answer
         };
         let input = Input {
             cfg: &cfg,
@@ -369,10 +376,13 @@ impl<'s> Expanded<'s> {
             let mut duplicate = None;
             let tree = |path: &str| {
                 let id = self.files.len();
-                let file = self
-                    .files
-                    .entry(path.to_owned())
-                    .or_insert_with(|| File::read(id, load(path)));
+                let file = match self.files.get_mut(path) {
+                    Some(file) => file,
+                    None => self
+                        .files
+                        .entry(path.to_owned())
+                        .or_insert_with(|| File::read(id, load(path))),
+                };
                 if let Some(error) = file.failure {
                     return Err(error);
                 }

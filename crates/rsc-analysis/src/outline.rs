@@ -19,8 +19,15 @@ use crate::{
 pub fn outline(source: &[u8], bodies: &[Range<usize>]) -> Vec<u8> {
     let starts = std::iter::once(0).chain(bodies.iter().map(|body| body.end));
     let ends = bodies.iter().map(|body| body.start).chain([source.len()]);
-    let parts = starts.zip(ends).filter_map(|(start, end)| source.get(start..end));
-    parts.flatten().copied().collect()
+    join(starts.zip(ends).filter_map(|(start, end)| source.get(start..end)))
+}
+
+pub(crate) fn join<'a>(parts: impl Iterator<Item = &'a [u8]> + Clone) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(parts.clone().map(<[u8]>::len).sum());
+    for part in parts {
+        bytes.extend_from_slice(part);
+    }
+    bytes
 }
 
 impl Source<'_> {
@@ -33,10 +40,12 @@ impl Source<'_> {
         let Some(view) = self.krate.expansion() else {
             return BTreeMap::new();
         };
-        let undecided = |krate: &Crate<'_>, file| {
-            let parts = krate.conditional(file).iter().filter(|(_, active)| active.is_none());
-            parts.map(|(range, _)| range.start).collect::<Vec<_>>()
-        };
+        fn undecided<'a>(krate: &'a Crate<'_>, file: usize) -> impl Iterator<Item = usize> + 'a {
+            krate
+                .conditional(file)
+                .iter()
+                .filter_map(|(range, active)| active.is_none().then_some(range.start))
+        }
         let mut all = BTreeMap::new();
         for (file, (path, tree)) in facts.files().enumerate() {
             // The selected branch of a `cfg_if!` is a second tree of its file. The file holds it as a macro call.
@@ -50,7 +59,7 @@ impl Source<'_> {
                         bodies.push(body.range().start + 1..body.range().end - 1);
                     }
                 }
-                undecided(facts, file).into_iter().for_each(|at| show(&mut bodies, at));
+                undecided(facts, file).for_each(|at| show(&mut bodies, at));
                 // The names of such an item can be those of an export.
                 for (&(_, start), &(end, _)) in facts.rewritten().range((file, 0)..(file + 1, 0)) {
                     let place = |at| bodies.partition_point(|body: &Range<usize>| body.start < at);
