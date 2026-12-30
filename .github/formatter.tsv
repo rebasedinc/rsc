@@ -114,10 +114,10 @@ aws-lc-sys@0.48.0	default	52	2	0	22
 aws-lc-sys@0.48.0	max	52	2	0	22
 aws-lc-sys@0.48.0	narrow	42	12	0	22
 aws-runtime@1.12.0	default	53	11	0	92
-aws-sdk-s3@1.167.0	default	1528	1202	0	1068
-aws-sdk-sso@1.127.0	default	134	22	0	64
-aws-sdk-ssooidc@1.129.0	default	164	24	0	64
-aws-sdk-sts@1.135.0	default	256	168	0	150
+aws-sdk-s3@1.167.0	default	1528	1202	0	132
+aws-sdk-sso@1.127.0	default	134	22	0	6
+aws-sdk-ssooidc@1.129.0	default	164	24	0	6
+aws-sdk-sts@1.135.0	default	256	168	0	6
 aws-sigv4@1.7.2	default	41	3	0	172
 aws-smithy-async@1.3.1	default	34	0	0	78
 aws-smithy-checksums@0.65.3	default	20	0	0	78
@@ -179,7 +179,7 @@ borsh-derive@1.9.0	max	47	3	0	1740
 borsh-derive@1.9.0	narrow	38	12	0	1747
 borsh@1.9.0	default	65	1	0	804
 brotli-decompressor@6.4.2	default	58	4	6	118
-brotli@9.1.6	default	146	6	0	108
+brotli@9.1.6	default	144	8	0	88
 bs58@0.5.1	default	21	1	0	80
 bstr@1.14.0	default	68	2	0	94
 bstr@1.14.0	max	68	2	0	94
@@ -255,7 +255,7 @@ compression-core@0.4.34	default	8	0	0	0
 concurrent-queue@2.5.0	default	20	0	0	102
 config@0.15.27	default	66	0	0	124
 config@0.15.27	max	66	0	0	124
-config@0.15.27	narrow	65	1	0	214
+config@0.15.27	narrow	63	3	0	124
 console@0.16.8	default	22	0	0	8
 const-oid@0.10.3	default	26	0	0	58
 const-random-macro@0.1.18	default	4	0	0	0
@@ -693,7 +693,7 @@ nix@0.32.0	default	129	3	0	9724
 nohash-hasher@0.2.0	default	2	0	0	0
 nom@8.0.0	default	86	2	0	1821
 nom@8.0.0	max	86	2	0	1825
-nom@8.0.0	narrow	80	8	0	1902
+nom@8.0.0	narrow	80	8	0	1826
 normalize-line-endings@0.3.0	default	2	0	0	0
 notify-types@2.3.1	default	8	0	0	180
 notify@9.0.1	default	36	4	0	286
@@ -872,7 +872,7 @@ pyo3-build-config@0.30.1	default	2	4	0	22
 pyo3-ffi@0.30.1	default	214	6	0	6390
 pyo3-macros-backend@0.30.1	default	24	16	0	2144
 pyo3-macros-backend@0.30.1	max	22	18	0	2144
-pyo3-macros-backend@0.30.1	narrow	20	20	0	2208
+pyo3-macros-backend@0.30.1	narrow	20	20	0	2148
 pyo3-macros@0.30.1	default	0	2	0	26
 pyo3@0.30.1	default	340	55	19	4286
 quanta@0.13.0	default	30	0	0	4
@@ -1267,7 +1267,7 @@ wasm-encoder@0.264.0	default	72	0	0	464
 wasm-metadata@0.264.0	default	42	0	0	0
 wasm-streams@0.7.1	default	92	2	0	0
 wasm-streams@0.7.1	max	92	2	0	0
-wasm-streams@0.7.1	narrow	90	4	0	10
+wasm-streams@0.7.1	narrow	88	6	0	0
 wasmparser@0.264.0	default	132	0	0	3340
 wayland-client@0.31.15	default	15	1	0	130
 wayland-protocols@0.32.13	default	4	0	0	74
