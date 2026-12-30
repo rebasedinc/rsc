@@ -243,7 +243,9 @@ impl<'a> Types<'a> {
             let fields = w.cx.s.items(d).to_vec();
             Size::join(fields.into_iter().map(|f| {
                 let t = w.field_ty(t, f);
-                self.sized(w, t, pointer, depth)
+                let mut size = self.sized(w, t, pointer, depth);
+                size.niche |= w.cx.s.flag(f, RESTRICTED);
+                size
             }))
         };
         holders.into_iter().map(&mut size).collect()
@@ -299,13 +301,9 @@ impl<'a> Types<'a> {
                 let variants = self.variants(w, t, pointer, depth);
                 let mut all = Size::join(variants.iter().copied());
                 all.bytes = variants.iter().map(|v| v.bytes).max().unwrap_or(0);
-                if w.cx.s.kind(of) == Kind::Struct {
-                    // A record omits both `repr(packed)` and the valid range of the struct.
-                    let packed = |a: SyntaxNode<'_>| a.kind() == N::Attribute && text(a).contains("packed");
-                    if self.item(of).is_none_or(|(_, item)| item.child_nodes().any(packed)) {
-                        all.align = 1;
-                    }
-                    all.niche |= !w.cx.s.flag(of, LOCAL);
+                let packing = (w.cx.s.def(of).flags & PACKING) / PACKED;
+                if packing != 0 {
+                    all.align = all.align.min(1 << (packing - 1));
                 }
                 // An enum whose fields have no niche keeps its tag beside the largest variant.
                 if variants.len() > 1 {

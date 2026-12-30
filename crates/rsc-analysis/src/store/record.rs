@@ -70,7 +70,7 @@ pub fn place(places: &[u8], row: u32) -> Option<(&str, usize)> {
 }
 
 /// The first word of a record: `rsc`, then the version of the format.
-const FORMAT: u32 = 0x7273_6304;
+const FORMAT: u32 = 0x7273_6305;
 /// The words of the header: the format, then the number of rows in each table.
 const HEADER: usize = 7;
 /// The words of a definition.
@@ -538,7 +538,9 @@ fn check(words: &[u32], names: usize, defs: &[Def], lists: &[u32], known: &[[u32
             (Kind::Opaque, Some(up)) => matches!(up.kind, Kind::Fn | Kind::Type) && up.ty != NO,
             _ => true,
         };
-        (def.name == NO || is_name(def.name))
+        (def.flags < PACKED || def.kind == Kind::Struct && def.flags / PACKED <= 5)
+            && (def.flags & RESTRICTED == 0 || def.kind == Kind::Field)
+            && (def.name == NO || is_name(def.name))
             && stands
             && (def.of == NO || of)
             && (ty

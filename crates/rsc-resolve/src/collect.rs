@@ -608,7 +608,7 @@ pub fn conditions(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> Vec<Condition> {
                 whole = n.range();
             }
             match n.kind() {
-                N::Attribute => conditional(n, cfg).into_iter().collect(),
+                N::Attribute => conditional(n, cfg),
                 _ if attributed(n) => {
                     let mut parts = inactive(n, cfg);
                     // An attribute in front of a call, a field or an index decides the whole expression.
@@ -625,18 +625,43 @@ pub fn conditions(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> Vec<Condition> {
         .collect()
 }
 
-/// A `cfg_attr` attribute whose condition does not hold. A second condition inside it stays undecided.
-fn conditional(attribute: SyntaxNode<'_>, cfg: Cfg<'_>) -> Option<Condition> {
+/// The inactive parts of a `cfg_attr`. A nested condition applies only to its own attributes.
+fn conditional(attribute: SyntaxNode<'_>, cfg: Cfg<'_>) -> Vec<Condition> {
     let mut head = words(attribute).skip(1).filter(|t| t.0 != "!").skip(1);
-    if head.next()?.0 != "cfg_attr" {
-        return None;
+    if head.next().map(|t| t.0) != Some("cfg_attr") {
+        return Vec::new();
     }
+    // Each descent removes one pair of parentheses from the bounded syntax tree.
+    fn visit(
+        node: SyntaxNode<'_>,
+        args: &[Token<'_>],
+        cfg: Cfg<'_>,
+        range: std::ops::Range<usize>,
+        out: &mut Vec<Condition>,
+    ) {
+        let parts = commas(args);
+        let active = parts.first().and_then(|p| evaluate(p, cfg));
+        if active != Some(true) {
+            out.push((range, active));
+            return;
+        }
+        for part in parts.iter().skip(1) {
+            if let [(first @ "cfg_attr", _), ("(", _), inner @ .., (last @ ")", _)] = *part
+                && let Some(first) = node.source().subslice_range(first.as_bytes())
+                && let Some(last) = node.source().subslice_range(last.as_bytes())
+            {
+                visit(node, inner, cfg, first.start..last.end, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
     let all = tokens(attribute);
-    let open = all.iter().position(|t| t.0 == "(")?;
-    let parts = commas(group(all.get(open..all.len().checked_sub(1)?)?)?);
-    let nested = all.iter().filter(|t| t.0 == "cfg_attr").count() > 1;
-    let active = evaluate(parts.first()?, cfg).filter(|on| !on || !nested);
-    (active != Some(true)).then(|| (attribute.range(), active))
+    if let Some(open) = all.iter().position(|t| t.0 == "(")
+        && let Some(args) = all.get(open..all.len().saturating_sub(1)).and_then(group)
+    {
+        visit(attribute, args, cfg, attribute.range(), &mut out);
+    }
+    out
 }
 
 fn attributed(node: SyntaxNode<'_>) -> bool {

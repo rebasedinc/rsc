@@ -8,8 +8,8 @@ use std::{
 };
 
 use rsc_analysis::store::{
-    AUTO, D, DEFAULT, HIDDEN, K, Kind, LIFETIME, METHOD, NEGATIVE, NO, PUBLIC, Store, T, TUPLE, Terms, UNIT, UNSTABLE,
-    place,
+    AUTO, D, DEFAULT, HIDDEN, K, Kind, LIFETIME, METHOD, NEGATIVE, NO, PACKING, PUBLIC, RESTRICTED, Store, T, TUPLE,
+    Terms, UNIT, UNSTABLE, place,
 };
 use rsc_resolve::expand::OUT_DIR;
 use rustc_middle::ty::TyCtxt;
@@ -18,7 +18,18 @@ use rustc_span::{RemapPathScopeComponents, Span};
 use crate::{EXACT, NONE, PART, Report, WRONG, record::Writer};
 
 /// The flags of a definition that both sides have.
-const FLAGS: u32 = METHOD | TUPLE | UNIT | NEGATIVE | AUTO | PUBLIC | DEFAULT | UNSTABLE | HIDDEN | (3 * LIFETIME);
+const FLAGS: u32 = METHOD
+    | TUPLE
+    | UNIT
+    | NEGATIVE
+    | AUTO
+    | PUBLIC
+    | DEFAULT
+    | UNSTABLE
+    | HIDDEN
+    | (3 * LIFETIME)
+    | PACKING
+    | RESTRICTED;
 
 /// Compares each definition of each library. `library` is the record of the standard library.
 pub(crate) fn compare(tcx: TyCtxt<'_>, library: &[u8]) -> Result<Report, String> {

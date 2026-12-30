@@ -898,7 +898,8 @@ fn drops() {
     assert_eq!(found, Some((Some(true), Some(false))));
 }
 
-/// A size bound cannot include padding that a packed struct omits. A record used to raise 125 bytes to 128.
+/// A saved definition must give the same bound as its source. Losing the packing limit either
+/// warned on a 125-byte error or hid the warning on an ordinary 128-byte error.
 #[test]
 fn recorded_alignment() {
     let layout = |types: &Types<'_>, typed: &Typed<'_>, n: SyntaxNode<'_>| {
@@ -906,12 +907,21 @@ fn recorded_alignment() {
         Some((size.bytes, size.align))
     };
     let item = "pub struct Error(u32, [u8; 121]);";
-    for (repr, size) in [("#[repr(C, packed)]", (125, 1)), ("#[repr(C)]", (128, 4))] {
+    for (repr, size) in [
+        ("#[repr(C, packed)]", (125, 1)),
+        ("#[repr(C)]", (128, 4)),
+        ("#[repr(C, packed(2))]", (126, 2)),
+        ("#[cfg_attr(all(), repr(packed))]", (125, 1)),
+        ("#[cfg_attr(any(), repr(packed))]", (128, 4)),
+        ("#[cfg_attr(all(), cfg_attr(all(), repr(packed)))]", (125, 1)),
+        ("#[cfg_attr(all(), cfg_attr(any(), repr(packed)))]", (128, 4)),
+        ("#[doc = \"packed\"]", (128, 4)),
+    ] {
         let local = format!("{repr} {item} fn f(e: Error) {{ «e»; }}");
-        assert_eq!(ask(&local, layout), Some(size));
+        assert_eq!(ask(&local, layout), Some(size), "{repr}");
         let store = store_of(&[("dependency", &format!("{repr} {item}"))]);
         let code = "fn f(e: dependency::Error) { «e»; }";
-        assert_eq!(ask_with(store, Edition::E2024, code, layout), Some((125, 1)));
+        assert_eq!(ask_with(store, Edition::E2024, code, layout), Some(size), "{repr}");
     }
 }
 

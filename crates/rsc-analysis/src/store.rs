@@ -733,6 +733,23 @@ pub const FREES: u32 = 1 << 16;
 pub const HIDDEN: u32 = 1 << 17;
 /// The definition has a bound whose trait is not known, so its parameters, or its type, can have more traits.
 pub(crate) const VAGUE: u32 = 1 << 18;
+/// A pattern restricts the valid bit patterns of the field beyond its recorded type.
+pub const RESTRICTED: u32 = 1 << 19;
+/// One unit of the packing limit. Zero means ordinary alignment.
+pub(crate) const PACKED: u32 = 1 << 20;
+/// The three bits that store one plus the base-two logarithm of the packing limit.
+pub const PACKING: u32 = 7 * PACKED;
+
+/// Encode the alignment cap in bytes. No scalar in the size calculation needs more than 16 bytes.
+#[must_use]
+pub fn packing(bytes: u64) -> u32 {
+    let power = if bytes.is_power_of_two() {
+        bytes.trailing_zeros().min(4)
+    } else {
+        0
+    };
+    (power + 1) * PACKED
+}
 
 /// Some words of the lists of a store: the first one and their number.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

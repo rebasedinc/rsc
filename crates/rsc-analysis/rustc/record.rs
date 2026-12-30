@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use crate::store::{
     AUTO, BadRecord, D, DEFAULT, Def, FREES, HIDDEN, K, Kind, L, LIFETIME, LOCAL, METHOD, NEGATIVE, NO, PRIMS, PUBLIC,
-    Record, SKIP_ARRAY, SKIP_BOXED, Store, T, TUPLE, Terms, UNIT, UNSTABLE, constant_flag,
+    RESTRICTED, Record, SKIP_ARRAY, SKIP_BOXED, Store, T, TUPLE, Terms, UNIT, UNSTABLE, constant_flag, packing,
 };
 use rustc_attr_ir::find_attr;
 use rustc_hir::{
@@ -373,7 +373,13 @@ impl<'tcx> Writer<'tcx> {
                 items.extend(names.as_flattened());
             }
             DefKind::Struct | DefKind::Union => {
-                let fields = tcx.adt_def(id).non_enum_variant();
+                let adt = tcx.adt_def(id);
+                if adt.is_struct()
+                    && let Some(pack) = adt.repr().pack
+                {
+                    def.flags |= packing(pack.bytes());
+                }
+                let fields = adt.non_enum_variant();
                 def.flags |= constructor(fields);
                 items.extend(fields.fields.iter().map(|f| self.def(f.did)));
             }
@@ -390,7 +396,14 @@ impl<'tcx> Writer<'tcx> {
                 } else {
                     owner
                 };
-                def.ty = self.ty(tcx.type_of(id).skip_binder(), owner);
+                let ty = tcx.type_of(id).skip_binder();
+                if ty
+                    .walk()
+                    .any(|part| part.as_type().is_some_and(|t| matches!(t.kind(), ty::Pat(..))))
+                {
+                    def.flags |= RESTRICTED;
+                }
+                def.ty = self.ty(ty, owner);
             }
             DefKind::TraitAlias => def.bounds = self.clauses(tcx.explicit_implied_clauses_of(id).skip_binder(), id),
             DefKind::Trait => {

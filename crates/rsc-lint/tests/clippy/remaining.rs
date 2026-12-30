@@ -499,6 +499,35 @@ fn d(v: Vec<u8>) { for x in v { info!(\"{x}\"); } }";
     );
 }
 
+/// Only Plain and Tagged reach 128 bytes. The old record lost packing, and assuming an unused
+/// bit pattern in every imported struct hid the tag of Tagged. Compact needs no tag.
+#[test]
+fn error_sizes_across_crates() {
+    let ext = "#[repr(C, packed)] pub struct Packed(pub u32, pub [u8; 121]);
+#[repr(C, packed(2))] pub struct Pair(pub u32, pub [u8; 121]);
+#[repr(C)] pub struct Plain(pub u32, pub [u8; 121]);
+pub struct Data(pub [u32; 31]);
+pub enum Tagged { Some(Data), None }
+pub enum Compact { Some([std::num::NonZeroU32; 31]), None }";
+    let source = "pub fn a() -> Result<(), ext::Packed> { Ok(()) }
+pub fn b() -> Result<(), ext::Pair> { Ok(()) }
+pub fn c() -> Result<(), ext::Plain> { Ok(()) }
+pub fn d() -> Result<(), ext::Tagged> { Ok(()) }
+pub fn e() -> Result<(), ext::Compact> { Ok(()) }";
+    let case = Case {
+        ext,
+        cfg: &|key, value| Some(key == "target_pointer_width" && value == Some("64")),
+        ..Case::new(source, Edition::E2024)
+    };
+    let mut found = Vec::new();
+    with_checked(
+        &case,
+        |r| r == "clippy::result_large_err",
+        |hit| found.push(source.get(hit.range).expect("a finding in the source")),
+    );
+    assert_eq!(found, ["Result<(), ext::Plain>", "Result<(), ext::Tagged>"]);
+}
+
 /// A macro of a dependency gives its output a type, and the arguments of its call are code of the source. Without its
 /// rules, `flags.bits() as u32` of `bitflags!` has no finding, and no rule reads an argument of `try_call!`. The code
 /// that only the rules hold belongs to the dependency.

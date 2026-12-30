@@ -178,6 +178,21 @@ impl<'a> Source<'a> {
             || (self.krate).local_visible(file as usize, local as usize, name as usize)
     }
 
+    /// Read the active packing limit. The compiler treats `packed` as `packed(1)`.
+    fn packing(&self, file: u32, id: Id) -> u32 {
+        let ast = self.ast(file);
+        let limit = |m| {
+            let n = ast.get(*ast.kids(m).first()?);
+            let (bytes, _) = integer(self.text(file, (n.lo, n.hi)))?;
+            u64::try_from(bytes).ok()
+        };
+        self.listed(file, id, "repr")
+            .filter(|m| self.name(file, *m) == "packed")
+            .map(|m| packing(limit(m).unwrap_or(1)))
+            .min()
+            .unwrap_or(0)
+    }
+
     /// The integer type of `#[repr(..)]`.
     pub(crate) fn repr(&self, file: u32, id: Id) -> Option<T> {
         let mut words = self
@@ -190,21 +205,30 @@ impl<'a> Source<'a> {
     /// `cfg_attr` gives its attributes.
     fn listed(&self, file: u32, id: Id, name: &'a str) -> impl Iterator<Item = Id> {
         let ast = self.ast(file);
-        let known = ast.attrs(id).iter().filter(|x| x.meta != NONE);
-        let all = known.flat_map(move |x| match () {
-            () if !ast.meta_is(x.meta, "cfg_attr") => slice::from_ref(&x.meta),
-            () if self.active(file, x.lo, x.hi) == Some(true) => ast.kids(x.meta).get(1..).unwrap_or(&[]),
-            () => &[],
+        let mut known = ast.attrs(id).iter().map(|x| x.meta).filter(|m| *m != NONE);
+        let mut nested = Vec::new();
+        // Each meta item enters the stack at most once. Ordinary attributes need no allocation.
+        let all = iter::from_fn(move || {
+            loop {
+                let m = nested.pop().or_else(|| known.next())?;
+                if !ast.meta_is(m, "cfg_attr") {
+                    return Some(m);
+                }
+                let n = ast.get(m);
+                if self.active(file, n.lo, n.hi) == Some(true) {
+                    nested.extend(ast.kids(m).iter().skip(1).rev().copied());
+                }
+            }
         });
         // The library exports each attribute macro of the compiler under its own name.
-        let is_it = move |m: &&Id| {
-            let mut parts = self.name(file, **m).split(':').map(str::trim).filter(|p| !p.is_empty());
+        let is_it = move |m: &Id| {
+            let mut parts = self.name(file, *m).split(':').map(str::trim).filter(|p| !p.is_empty());
             match (parts.next(), parts.next_back()) {
                 (Some("core" | "std"), Some(last)) => last == name,
                 (first, last) => first == Some(name) && last.is_none(),
             }
         };
-        let lists = all.filter(is_it).flat_map(|m| ast.kids(*m));
+        let lists = all.filter(is_it).flat_map(|m| ast.kids(m));
         lists.copied().filter(|m| ast.get(*m).kind == N::Meta)
     }
 
@@ -521,6 +545,9 @@ impl<'a> World<'a> {
         let unknown = src.krate.rewritten().get(&(file as usize, start as usize));
         let open = gains && unknown.is_some_and(|(_, derive)| !derive) && src.boxes(file, id).is_none();
         self.cx.s.change(d).flags |= if open { OPEN } else { 0 };
+        if kind == Kind::Struct {
+            self.cx.s.change(d).flags |= src.packing(file, id);
+        }
         match kind {
             Kind::Struct | Kind::Union => self.fields(file, id, d, start),
             Kind::Enum => {
@@ -1028,7 +1055,7 @@ impl<'a> World<'a> {
             // The code of a union or a packed type copies each field.
             let copies = match own.kind {
                 Kind::Union => of == clone,
-                _ => of != copy && of != default && src.marked(site.file, site.id, "repr", "packed"),
+                _ => of != copy && of != default && own.flags & PACKING != 0,
             };
             if copies {
                 clauses.extend(bound.iter().map(|t| self.cx.is(copy, &[*t])));

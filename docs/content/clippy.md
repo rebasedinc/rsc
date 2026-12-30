@@ -374,6 +374,8 @@ A message prints a type as the driver does: each type by its name and each lifet
 
 `result_large_err` compares a lower bound of the size of the error type with `large-error-threshold`. The bound holds on each target.
 It counts each known part, the padding and the tag of an enum whose parts have no niche. An unknown part, such as a generic parameter, counts as empty.
+A dependency record keeps the packing limit of each struct and the field restrictions that can let an enum omit its tag.
+The active build conditions select the packing limit.
 
 `incompatible_msrv` reads the `#[stable]` version of each path, type and inherent method of `std`, `core` and `alloc`. A call in a constant context reads `#[rustc_const_stable]`.
 It gives no finding for a trait method, a type in a bound, the trait of an `impl` or the type in `LazyLock::new`. A name whose definitions have different versions gives none either.
