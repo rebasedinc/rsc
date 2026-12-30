@@ -244,6 +244,26 @@ fn position(name: &str) -> Option<usize> {
     }
 }
 
+// A named argument can supply a placeholder that looks like a use of a local.
+pub(super) fn captures(cx: &Cx<'_>, call: Node<'_>, at: Span) -> Option<bool> {
+    let name = called(call)?;
+    let index = position(name)?;
+    if cx.krate.types.defines_macro(name) || !cx.implicit_prelude(cx.inner?) {
+        return None;
+    }
+    let tree = child(call, N::TokenTree)?.parse_expression()?;
+    let mut parts = tree.root().child_nodes();
+    let literal = parts.nth(index)?;
+    let start = literal.range().start;
+    let named: Vec<_> = parts.map(key).collect();
+    let list = placeholders(src(literal), &named)?;
+    let arg = list
+        .iter()
+        .flat_map(Placeholder::uses)
+        .find(|a| start + a.name.start == at.start && start + a.name.end == at.end)?;
+    Some(arg.index.is_none())
+}
+
 // The rules on a direct call of a standard formatting macro or of a marked macro. `todo!` and `unimplemented!` pass their
 // arguments through a second formatting call, and the driver gives no finding there.
 fn check<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {

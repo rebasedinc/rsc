@@ -290,13 +290,12 @@ fn pattern<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         let around = cx
             .parents(n)
             .take_while(|p| matches!(p.kind(), N::Pattern | N::PatternField));
-        std::iter::once(n).chain(around).any(|p| word(p, "|"))
+        std::iter::once(n).chain(around).filter(|p| word(*p, "|")).last()
     };
     if s.starts_with("ref") && word(n, "ref") && !word(n, "mut") {
         out.add("clippy::ref_patterns", "usage of ref pattern", n.range());
         if !word(n, "@")
-            && !alternative()
-            && let Some((rule, parts)) = referenced(cx, n)
+            && let Some((rule, parts)) = referenced(cx, n, alternative())
         {
             out.add(rule, "this pattern creates a reference to a reference", n.range())
                 .parts(MACHINE, parts);
@@ -308,7 +307,7 @@ fn pattern<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     if s.starts_with('&')
         && !s.starts_with("&mut")
         && let Some(inner) = one(n)
-        && !alternative()
+        && alternative().is_none()
     {
         borrowed(n, inner, out);
     }
@@ -358,32 +357,66 @@ fn pattern<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     }
 }
 
-// Removing `ref` changes only the uses of this binding. The type of a use includes both shared references.
-fn referenced(cx: &Cx<'_>, pat: Node<'_>) -> Option<(&'static str, Vec<(Span, String)>)> {
+// An unused binding and one hidden by a later local have no use from which to infer the type.
+fn referenced(
+    cx: &Cx<'_>,
+    pat: Node<'_>,
+    alternatives: Option<Node<'_>>,
+) -> Option<(&'static str, Vec<(Span, String)>)> {
     use rsc_analysis::Ty;
 
     let typed = cx.typed(cx.inner?)?;
     let locals = typed.locals();
-    let (name, index) = locals.within(pat.range()).next()?;
-    let mut uses = locals.names(index).peekable();
-    if locals.partial() || uses.next()? != name || name.end != pat.range().end {
+    let name = bound_name(pat)?;
+    let mut uses = locals.names(locals.at(name.start)?);
+    if uses.next()? != name || !typed.types().binds(cx.file, name.start) {
         return None;
     }
-    let Ty::Ref(false, inner) = typed.ty(cx.holding(uses.peek()?)?)? else {
+    let spelling = slice(pat, name.clone());
+    let Ty::Ref(false, inner) = typed.place(name.start, spelling, &[])? else {
         return None;
     };
     if !matches!(*inner, Ty::Ref(false, _)) {
         return None;
     }
+    const BORROW: &str = "clippy::ref_binding_to_reference";
+    let warning = || Some((BORROW, Vec::new()));
     let mut rule = "clippy::needless_borrow";
-    let mut parts = vec![(pat.range(), slice(pat, name).into())];
+    let mut parts = vec![(pat.range(), spelling.into())];
+    if let Some(group) = alternatives {
+        // Only the first declaration has uses. Each branch must lose the same borrow in one edit.
+        for (at, local) in locals.within(group.range()) {
+            if at == name || locals.get(local)?.name != at || symbol(slice(group, at.clone())) != symbol(spelling) {
+                continue;
+            }
+            let other = cx.holding(&at)?;
+            if at.start < name.start
+                || !word(other, "ref")
+                || word(other, "mut")
+                || word(other, "@")
+                || bound_name(other)? != at
+            {
+                return None;
+            }
+            parts.push((other.range(), slice(other, at).into()));
+        }
+    }
     for at in uses {
         let path = cx.holding(&at)?;
-        if path.kind() != N::Path
-            || path.range() != at
-            || cx.parents(path).any(|p| matches!(p.kind(), N::TokenTree | N::Argument))
-        {
-            return None;
+        if path.kind() == N::Aggregate && word(path, "{") {
+            // The aggregate contains a shorthand field. It needs a name.
+            return warning();
+        }
+        if path.kind() != N::Path || path.range() != at {
+            let call = cx.parents(path).find(|p| called(*p).is_some())?;
+            if format::captures(cx, call, at)? {
+                return warning();
+            }
+            continue;
+        }
+        if cx.parents(path).any(|p| matches!(p.kind(), N::TokenTree | N::Argument)) {
+            // A new ampersand can select a different macro arm, even for an expression capture.
+            return (typed.types().declared(cx.file, path) == Some(name.start)).then_some((BORROW, Vec::new()));
         }
         if typed.dereferences(path).is_some_and(|(count, _)| count >= 2) {
             continue;
@@ -392,10 +425,26 @@ fn referenced(cx: &Cx<'_>, pat: Node<'_>) -> Option<(&'static str, Vec<(Span, St
         let parent = cx.parents(value).next()?;
         if parent.kind() == N::Prefix && child(parent, N::Operator).is_some_and(|op| src(op) == "*") {
             parts.push((cx.span(parent), src(value).into()));
-        } else if binding(parent).is_some_and(|(p, v)| src(p) == "_" && v.range() == value.range()) {
-            // The borrow of the new local cannot escape a discarded value.
-            rule = "clippy::ref_binding_to_reference";
+        } else if let Some((target, init)) = binding(parent)
+            && init.range() == value.range()
+        {
+            // A borrow of the new binding cannot satisfy an explicit lifetime or escape into another use.
+            let unused = src(target) == "_"
+                || identifier(target) && locals.names(locals.at(target.range().start)?).nth(1).is_none();
+            let local = child(parent, N::Type).is_none_or(|ty| {
+                word(ty, "&")
+                    && child(ty, N::Type).is_some_and(|t| word(t, "&"))
+                    && !ty
+                        .tokens()
+                        .any(|(k, _)| matches!(k, Kind::Lifetime | Kind::RawLifetime))
+            });
+            if !unused || !local {
+                return warning();
+            }
+            rule = BORROW;
             parts.push((value.range(), format!("&{}", src(value))));
+        } else if parent.kind() == N::Statement && !word(parent, ";") && typed.ty(path)? == typed.result() {
+            return warning();
         } else {
             return None;
         }

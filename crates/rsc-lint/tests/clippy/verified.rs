@@ -143,17 +143,70 @@ fn ref_binding() {
     fn mutable(ref x: &mut String) { let _ = x; }"#;
     let case = Case::new(source, Edition::E2024);
     let mut edits = Vec::new();
+    let mut warnings = Vec::new();
     with_checked(
         &case,
         |r| matches!(r, "clippy::ref_binding_to_reference" | "clippy::needless_borrow"),
         |hit| {
-            assert_eq!(hit.rule, "clippy::needless_borrow");
-            for (range, _, text) in hit.edits {
-                edits.push((source.get(range).unwrap(), text));
+            if hit.rule == "clippy::ref_binding_to_reference" {
+                assert!(hit.edits.is_empty());
+                warnings.push(hit.range.start);
             }
+            edits.extend(hit.edits);
         },
     );
-    assert_eq!(edits, [("ref x", "x".into()), ("(*(x))", "(x)".into())]);
+    let sites: Vec<_> = source.match_indices("ref x").map(|(at, _)| at).collect();
+    assert_eq!(warnings, sites[2..5]);
+    let deref = source.find("(*(x))").unwrap();
+    assert_eq!(
+        edits,
+        [
+            (sites[0]..sites[0] + 5, MACHINE, "x".into()),
+            (sites[1]..sites[1] + 5, MACHINE, "x".into()),
+            (deref..deref + 6, MACHINE, "(x)".into()),
+        ]
+    );
+}
+
+/// Alternatives declare a name more than once. Editing only one occurrence changes its binding mode.
+/// The unused parameter and the local copy also need the type at the declaration.
+#[test]
+fn ref_binding_alternatives() {
+    let source = "fn first(e: Result<&u8, &u8>, ref unused: &u8) -> u8 {
+        match e { Ok(ref y) | Err(ref y) => **y }
+    }
+    fn copy(&ref x: &&String) { let a = x; let b = *x; let c = x; }";
+    let case = Case::new(source, Edition::E2024);
+    let mut fixes = Vec::new();
+    with_checked(
+        &case,
+        |r| matches!(r, "clippy::ref_binding_to_reference" | "clippy::needless_borrow"),
+        |hit| {
+            let mut edited = source.to_string();
+            for (range, how, text) in hit.edits.into_iter().rev() {
+                assert_eq!(how, MACHINE);
+                edited.replace_range(range, &text);
+            }
+            fixes.push((hit.rule, edited));
+        },
+    );
+    assert_eq!(
+        fixes,
+        [
+            ("clippy::needless_borrow", source.replace("ref unused", "unused")),
+            (
+                "clippy::needless_borrow",
+                source.replace("ref y", "y").replace("**y", "*y")
+            ),
+            (
+                "clippy::ref_binding_to_reference",
+                source
+                    .replace("&ref x", "&x")
+                    .replace("= x;", "= &x;")
+                    .replace("= *x;", "= x;"),
+            ),
+        ]
+    );
 }
 
 /// Attribute and trait changes can move the start of a signature.
