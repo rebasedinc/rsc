@@ -28,7 +28,7 @@ impl Drafts<'_> {
     pub fn named(&mut self, draft: &Draft<'_>, own: bool) -> Option<Named> {
         let named = self.read(draft, |w, answers, at, tree| {
             let cursor = draft.cursor as usize;
-            let name = draft.text.get(..cursor)?.rsplit(|c| !word(c)).next()?;
+            let name = tree.root().slice(0..cursor)?.rsplit(|c| !word(c)).next()?;
             let locals = function(tree, cursor).map(Locals::of).unwrap_or_default();
             match locals.at(cursor).and_then(|index| locals.get(index)) {
                 Some(local) if local.kind == LocalKind::Generic => w.generic(at.d, name),
@@ -92,9 +92,8 @@ impl World<'_> {
             }
             A::FieldInit | A::PatField => self.field_of(called(ast.kid(up?, 0))?, name),
             A::Mac => {
-                let path: Vec<&str> = draft
-                    .text
-                    .get(n.lo as usize..n.b as usize)?
+                let path: Vec<&str> = str::from_utf8(ast.src.get(n.lo as usize..n.b as usize)?)
+                    .ok()?
                     .split("::")
                     .map(str::trim)
                     .collect();

@@ -552,21 +552,24 @@ impl<'a> World<'a> {
         }
         let s = &self.cx.s;
         let drop_trait = s.known("drop");
-        let distant = s.holders().flat_map(|part| &part.methods);
-        let mut far = Vec::new();
-        // Methods of one trait are consecutive before ranking. Only repeated traits need a cache.
-        let (mut previous, mut repeated) = (NO, Map::default());
-        for &(of, name) in distant {
-            if of != drop_trait
-                && traits.binary_search(&of).is_err()
-                && near.binary_search(&name).is_err()
-                && let Some(order) = (list.far)(s.names.text(name))
-            {
-                if previous == of {
-                    repeated.entry(of).or_insert_with(OnceCell::new);
+        let (mut far, mut repeated) = (Vec::new(), Map::default());
+        // Each trait owns one consecutive group of methods. Check its scope once before ranking.
+        let groups = s.holders().flat_map(|part| part.methods.chunk_by(|a, b| a.0 == b.0));
+        for group in groups {
+            let of = group[0].0;
+            if of == drop_trait || traits.binary_search(&of).is_ok() {
+                continue;
+            }
+            let start = far.len();
+            for &(_, name) in group {
+                if near.binary_search(&name).is_err()
+                    && let Some(order) = (list.far)(s.names.text(name))
+                {
+                    far.push((order, name, of));
                 }
-                previous = of;
-                far.push((order, name, of));
+            }
+            if far.len() - start > 1 {
+                repeated.insert(of, OnceCell::new());
             }
         }
         far.sort_unstable();

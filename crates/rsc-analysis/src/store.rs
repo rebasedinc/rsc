@@ -1156,12 +1156,17 @@ impl Store {
             _ => self.known(&format!("crate {first}")),
         };
         parts.fold(root, |at, part| {
-            let named = self.names.find(part).and_then(|s| self.children(at, s));
-            let opens = named.is_some_and(|[ty, _]| ty != NO);
-            if part == first && !opens && root != NO && !self.flag(root, OPEN) {
+            let [ty, value] = self
+                .names
+                .find(part)
+                .and_then(|s| self.children(at, s))
+                .unwrap_or([NO; 2]);
+            if ty != NO {
+                ty
+            } else if part == first && root != NO && !self.flag(root, OPEN) {
                 root
             } else {
-                self.child(at, part, false)
+                value
             }
         })
     }

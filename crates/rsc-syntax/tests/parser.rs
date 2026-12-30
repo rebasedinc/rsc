@@ -320,6 +320,21 @@ fn first_group<'t>(tree: &'t SyntaxTree<'_>) -> SyntaxNode<'t> {
         .expect("macro group")
 }
 
+/// A draft needs item-relative bytes and edges. A preceding item and a Unicode comment move both.
+#[test]
+fn item_file_offsets() {
+    let source = "mod before {} /* λ */ fn f() { fn inner() {} m!(a); } fn after() {}";
+    let tree = parse(source.as_bytes(), Edition::E2024);
+    let item = tree.root().child_nodes().nth(1).expect("second item");
+    let file = item.item_file().expect("top-level function");
+    assert_eq!(file, parse(b"fn f() { fn inner() {} m!(a); }", Edition::E2024));
+    let inner = item
+        .descendants()
+        .find(|n| n.text() == b"fn inner() {}")
+        .expect("nested item");
+    assert!(inner.item_file().is_none());
+}
+
 /// The items of a macro group keep their offsets in the file, so a reader can join them to the file.
 /// A node of another tree gives no items.
 #[test]

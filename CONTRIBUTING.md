@@ -18,7 +18,10 @@ It checks advisories, licenses, bans and sources for the [workspace](deny.toml),
 It fetches locked fuzz dependencies before the offline checks.
 It also compares the committed inputs and all Unicode scalar values with the pinned compiler.
 Use `cargo xtask gate --check` for a read-only check of the source.
-Each Cargo step has a ten-minute deadline.
+Each command that the driver starts has a ten-minute deadline. This includes Git and compiler queries and the time to read their output.
+The formatter rejects a Git file list of 16 MiB or more. A compiler directory query must return fewer than 8,192 bytes.
+At the deadline, the driver stops the Unix process group or the Windows job. It allows five seconds to verify cleanup.
+The step fails if a process remains or a reader cannot finish in time.
 
 The gate requires the pinned `rustc-dev` component, cargo-deny 0.22.3, and a cached RustSec advisory database.
 The Mac runs the local gate. CI runs Linux x86_64, Linux AArch64, and Windows x86_64 MSVC after push.

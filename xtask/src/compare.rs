@@ -8,9 +8,14 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{self, Stdio},
+    sync::Arc,
 };
 
-use crate::{command, step, wait};
+use crate::{
+    command,
+    process::{self as steps, capture},
+    step,
+};
 
 #[path = "../../crates/rsc-lint/tests/fixtures/cases.rs"]
 mod cases;
@@ -26,20 +31,11 @@ mod recorded;
 use finding::Finding;
 
 pub(super) fn run(paths: &[OsString]) -> Result<(), String> {
-    let mut query = command("rustc")?
-        .args(["--print", "sysroot", "--print", "host-tuple"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    wait("locate the pinned compiler", &mut query)?;
-    let mut location = String::new();
-    query
-        .stdout
-        .take()
-        .ok_or("missing compiler output")?
-        .take(8192)
-        .read_to_string(&mut location)
-        .map_err(|e| e.to_string())?;
+    let location = steps::output(
+        "locate the pinned compiler",
+        command("rustc")?.args(["--print", "sysroot", "--print", "host-tuple"]),
+        8192,
+    )?;
     let mut lines = location.lines();
     let root = Path::new(lines.next().ok_or("missing compiler installation path")?);
     let host = lines.next().ok_or("missing compiler host")?;
@@ -235,20 +231,20 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
     step(&format!("{channel} Clippy native expectations"), &mut clippy)?;
 
     let label = format!("{channel} Clippy control");
-    let mut child = clippy
-        .args([
-            "--cfg",
-            "clippy_control",
-            "-Dclippy::eq_op",
-            "-Dclippy::identity_op",
-            "-Dclippy::disallowed_names",
-            "--error-format=json",
-        ])
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{label}: {e}"))?;
-    let stderr = child.stderr.take().ok_or("missing Clippy diagnostics")?;
-    let (status, diagnostics) = capture(&label, &mut child, stderr, 16_384)?;
+    let (status, diagnostics) = capture(
+        &label,
+        clippy
+            .args([
+                "--cfg",
+                "clippy_control",
+                "-Dclippy::eq_op",
+                "-Dclippy::identity_op",
+                "-Dclippy::disallowed_names",
+                "--error-format=json",
+            ])
+            .stderr(Stdio::piped()),
+        16_384,
+    )?;
     // Each expected expression occurs once. The first occurrence of the configured name is its binding.
     let source = include_str!("../../crates/rsc-lint/tests/fixtures/stock/suppressions.rs");
     let controls = [
@@ -284,7 +280,7 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
             if matches!(fixture.input, Input::Configured) && !configured::available(fixture.name)? {
                 continue;
             }
-            fixture.compare(channel, &(fixture.expected)(false))?;
+            fixture.compare(channel, (fixture.expected)(false).into())?;
         }
         recorded::compare(channel, &recorded::chosen(&BTreeSet::new())?, false)?;
     }
@@ -595,27 +591,22 @@ pub(super) fn feature_corpus(directories: &[OsString]) -> Result<(), String> {
 }
 
 fn replay(directories: &[OsString]) -> Result<String, String> {
-    let mut child = command("cargo")?
-        .args([
-            "run",
-            "--locked",
-            "--offline",
-            "-p",
-            "rsc-lint",
-            "--example",
-            "feature_corpus",
-            "--",
-        ])
-        .args(directories)
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let pipe = child.stdout.take().ok_or("missing corpus output")?;
-    let (status, output) = capture("feature replay", &mut child, pipe, 16_384)?;
-    if !status.success() {
-        return Err(format!("feature replay failed ({status})"));
-    }
-    Ok(output)
+    steps::output(
+        "feature replay",
+        command("cargo")?
+            .args([
+                "run",
+                "--locked",
+                "--offline",
+                "-p",
+                "rsc-lint",
+                "--example",
+                "feature_corpus",
+                "--",
+            ])
+            .args(directories),
+        16_384,
+    )
 }
 
 // Select a whole fixture for each affected rule. Filtering diagnostics instead would miss changes to
@@ -638,7 +629,7 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
             }
         }
         if affected {
-            plan.push((fixture, driver, native));
+            plan.push((fixture, Arc::<[Finding]>::from(driver), native));
         }
     }
     let probes = recorded::chosen(&requested)?;
@@ -657,7 +648,7 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
     let replay = corpus.map(replay).transpose()?;
     native_tests(&tests)?;
     for (fixture, driver, _) in &plan {
-        fixture.compare(channel, driver)?;
+        fixture.compare(channel, Arc::clone(driver))?;
     }
     recorded::compare(channel, &probes, false)?;
     println!("# Lint comparisons on {channel}\n");
@@ -672,7 +663,7 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
     let mut differences = Vec::new();
     for (fixture, driver, native) in plan {
         let mut rows = BTreeMap::<_, [Vec<_>; 2]>::new();
-        for (index, hits) in [driver, native].into_iter().enumerate() {
+        for (index, hits) in [&*driver, &native].into_iter().enumerate() {
             for hit in hits {
                 rows.entry(hit.rule).or_default()[index].push(hit);
             }
@@ -713,7 +704,7 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
 
 // A missing occurrence must not shift the comparison of later messages and edits.
 // Pair equal ranges in occurrence order. A range change leaves an unmatched occurrence on each side.
-fn compare_rule(driver: &[Finding], native: &[Finding], mut report: impl FnMut(String)) {
+fn compare_rule(driver: &[&Finding], native: &[&Finding], mut report: impl FnMut(String)) {
     if driver == native {
         return;
     }
@@ -748,17 +739,17 @@ fn compare_rule(driver: &[Finding], native: &[Finding], mut report: impl FnMut(S
 
 // A test filter can silently match nothing after a rename. Require each named native check to run.
 fn native_tests(tests: &BTreeSet<&str>) -> Result<(), String> {
-    let mut child = command("cargo")?
-        .args([
-            "test", "--locked", "-p", "rsc-lint", "--test", "clippy", "--", "--exact", "--color", "never", "--format",
-            "pretty",
-        ])
-        .args(tests)
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let pipe = child.stdout.take().ok_or("missing native comparison output")?;
-    let (status, output) = capture("native comparisons", &mut child, pipe, 256 * 1024)?;
+    let (status, output) = capture(
+        "native comparisons",
+        command("cargo")?
+            .args([
+                "test", "--locked", "-p", "rsc-lint", "--test", "clippy", "--", "--exact", "--color", "never",
+                "--format", "pretty",
+            ])
+            .args(tests)
+            .stdout(Stdio::piped()),
+        256 * 1024,
+    )?;
     if !status.success() {
         return Err(format!("native comparisons failed ({status})\n{output}"));
     }
@@ -778,7 +769,7 @@ fn library(channel: &str) -> std::process::Command {
 }
 
 impl Fixture {
-    fn compare(&self, channel: &str, expected: &[Finding]) -> Result<(), String> {
+    fn compare(&self, channel: &str, expected: Arc<[Finding]>) -> Result<(), String> {
         match self.input {
             Input::Configured => configured::compare(channel, self.name, expected),
             Input::Cargo => cargo_findings(channel, expected),
@@ -786,14 +777,16 @@ impl Fixture {
                 let label = format!("{channel} {}", self.name);
                 let mut driver = library(channel);
                 driver.arg("-Aclippy::all");
-                compare_findings(&label, driver, path, expected, |line, hit| resolved(line, path, hit))
+                compare_findings(&label, driver, path, expected, move |line, hit| {
+                    resolved(line, path, hit)
+                })
             }
         }
     }
 }
 
 // Cargo metadata must work without a registry cache or access to the network.
-fn cargo_findings(channel: &str, expected: &[Finding]) -> Result<(), String> {
+fn cargo_findings(channel: &str, expected: Arc<[Finding]>) -> Result<(), String> {
     let scratch = std::env::temp_dir().join(format!("rsc-cargo-{}", std::process::id()));
     fs::create_dir(&scratch).map_err(|e| format!("create {}: {e}", scratch.display()))?;
     let result = compare_packages(channel, &scratch, expected);
@@ -801,7 +794,7 @@ fn cargo_findings(channel: &str, expected: &[Finding]) -> Result<(), String> {
     result
 }
 
-fn compare_packages(channel: &str, root: &Path, expected: &[Finding]) -> Result<(), String> {
+fn compare_packages(channel: &str, root: &Path, expected: Arc<[Finding]>) -> Result<(), String> {
     fs::create_dir(root.join("src"))
         .and_then(|()| fs::write(root.join("Cargo.toml"), packages::MANIFEST))
         .and_then(|()| fs::write(root.join("src/lib.rs"), "pub fn value() -> usize { 1 }\n"))
@@ -827,11 +820,11 @@ fn compare_findings(
     label: &str,
     mut driver: std::process::Command,
     path: &str,
-    expected: &[Finding],
-    matches: impl Fn(&str, &Finding) -> bool + Send,
+    expected: Arc<[Finding]>,
+    matches: impl Fn(&str, &Finding) -> bool + Send + 'static,
 ) -> Result<(), String> {
     let rules: BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
-    let mut child = driver
+    driver
         .args([
             "--emit=metadata=-",
             "--error-format=json",
@@ -841,12 +834,10 @@ fn compare_findings(
         .args(rules.iter().map(|name| format!("-W{name}")))
         .arg(path)
         .stderr(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("{label}: {e}"))?;
-    let stderr = child.stderr.take().ok_or("missing source diagnostics")?;
-    // Bound each record independently. Large fixtures still need only one compiler and one line of storage.
-    let (status, ()) = drain(label, &mut child, move || {
+        .stdout(Stdio::null());
+    // Check each record in order. Only one line must fit in memory.
+    let count = expected.len();
+    let (status, ()) = steps::drain(label, &mut driver, steps::LIMIT, move |stderr| {
         let mut input = BufReader::new(stderr);
         let mut line = String::new();
         let plural = if expected.len() == 1 { "" } else { "s" };
@@ -857,24 +848,22 @@ fn compare_findings(
                 .by_ref()
                 .take(256 * 1024)
                 .read_line(&mut line)
-                .map_err(|e| format!("{label}: {e}"))?;
+                .map_err(|e| e.to_string())?;
             if !line.ends_with('\n') {
-                return Err(format!(
-                    "{label}: missing, truncated or oversized diagnostic for {hit:?}"
-                ));
+                return Err(format!("missing, truncated or oversized diagnostic for {hit:?}"));
             }
             match hit {
                 Some(hit) if !matches(line.trim_end(), hit) => {
-                    return Err(format!("{label}: expected {hit:?}\nreceived {line}"));
+                    return Err(format!("expected {hit:?}\nreceived {line}"));
                 }
                 None if !line.contains(&summary) => {
-                    return Err(format!("{label}: expected {summary}\nreceived {line}"));
+                    return Err(format!("expected {summary}\nreceived {line}"));
                 }
                 _ => {}
             }
         }
-        if !input.fill_buf().map_err(|e| format!("{label}: {e}"))?.is_empty() {
-            return Err(format!("{label}: unexpected output after the summary"));
+        if !input.fill_buf().map_err(|e| e.to_string())?.is_empty() {
+            return Err("unexpected output after the summary".into());
         }
         Ok(())
     })?;
@@ -884,40 +873,9 @@ fn compare_findings(
     eprintln!(
         "{label}: {} rules, {} driver findings, one driver invocation",
         rules.len(),
-        expected.len()
+        count
     );
     Ok(())
-}
-
-// Drain the pipe while the child deadline runs. Drop the pipe on the first error.
-fn drain<T: Send>(
-    label: &str,
-    child: &mut std::process::Child,
-    read: impl FnOnce() -> Result<T, String> + Send,
-) -> Result<(std::process::ExitStatus, T), String> {
-    std::thread::scope(|scope| {
-        let reader = scope.spawn(read);
-        let status = crate::exit_status(label, child)?;
-        Ok((status, reader.join().map_err(|_| "Clippy diagnostic reader failed")??))
-    })
-}
-
-pub(super) fn capture(
-    label: &str,
-    child: &mut std::process::Child,
-    pipe: impl Read + Send,
-    limit: u64,
-) -> Result<(std::process::ExitStatus, String), String> {
-    drain(label, child, move || {
-        let mut output = String::new();
-        pipe.take(limit)
-            .read_to_string(&mut output)
-            .map_err(|e| format!("{label}: {e}"))?;
-        if output.len() as u64 == limit {
-            return Err(format!("{label}: output reached the {limit} byte limit"));
-        }
-        Ok(output)
-    })
 }
 
 // Other source locations and the origin of the diagnostic. Expansion sites belong to the driver.

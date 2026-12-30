@@ -599,6 +599,9 @@ pub type Condition = (std::ops::Range<usize>, Option<bool>);
 
 /// The inactive parts of each node of `tree`.
 pub fn conditions(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> Vec<Condition> {
+    if !tree.root().descendants().any(|n| n.kind() == N::Attribute) {
+        return Vec::new();
+    }
     // The outermost call, field or index with the start of the current one.
     let mut whole = 0..0;
     let nodes = tree.root().descendants();

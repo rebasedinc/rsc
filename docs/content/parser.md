@@ -21,6 +21,10 @@ Use `children()` for direct nodes and tokens or `child_nodes()` for direct nodes
 `descendants()` walks nodes in source order. Use `descendants_pruned()` to skip a node kind and its subtree.
 An argument, a field value and a `match` arm have no node of their own. Use `list_member` to get the range of one.
 
+Call `SyntaxNode::item_file` to copy a top-level item into a file that starts at byte zero.
+The copy borrows the item bytes and uses the same edition. The original tree keeps its file offsets.
+The method returns `None` for nested items, other grammar entries, opened trees and trees with diagnostics.
+
 ## Inspect a macro argument
 
 Call `SyntaxNode::parse_expression` on a macro token tree to check one group, including its delimiters.

@@ -3,9 +3,11 @@
 mod catalog;
 mod compare;
 mod fuzz;
+mod process;
 mod stability;
 mod unicode;
 
+use process::step;
 use rsc_fmt::{Options, Settings, Value};
 use rsc_syntax::Edition;
 use std::{
@@ -16,7 +18,7 @@ use std::{
     io,
     num::NonZero,
     path::Path,
-    process::{Child, Command, ExitCode, ExitStatus},
+    process::{Command, ExitCode},
     thread::{self, ScopedJoinHandle},
     time::{Duration, Instant},
 };
@@ -37,7 +39,6 @@ const INPUTS: [&str; 5] = [
     ":(exclude,glob)crates/rsc-lint/tests/fixtures/*/**",
     ":(exclude)crates/rsc-lint/tests/fixtures/checkout.rs",
 ];
-const STEP_LIMIT: Duration = Duration::from_secs(600);
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -175,16 +176,15 @@ fn fix(options: &[OsString]) -> Result<(), String> {
 fn format_sources(check: bool) -> Result<(), String> {
     eprintln!("rsc-fmt");
     let options = format_options()?;
-    let list = Command::new("git")
-        .current_dir(ROOT)
-        .args("ls-files -z --cached --others --exclude-standard -- *.rs".split(' '))
-        .args(INPUTS)
-        .output()
-        .map_err(|e| format!("git ls-files: {e}"))?;
-    if !list.status.success() {
-        return Err(String::from_utf8_lossy(&list.stderr).into_owned());
-    }
-    let list = String::from_utf8(list.stdout).map_err(|e| e.to_string())?;
+    let list = process::output(
+        "git ls-files",
+        Command::new("git")
+            .current_dir(ROOT)
+            .args("ls-files -z --cached --others --exclude-standard -- *.rs".split(' '))
+            .args(INPUTS)
+            .stdin(std::process::Stdio::null()),
+        16 << 20,
+    )?;
     // Git also names a file that is deleted and not staged yet.
     let exists = |name: &&str| Path::new(ROOT).join(name).exists();
     let names: Vec<_> = list.split_terminator('\0').filter(exists).collect();
@@ -323,34 +323,4 @@ fn command_on(channel: &str, program: &str) -> Command {
         }
     }
     command
-}
-
-fn step(step: &str, command: &mut Command) -> Result<(), String> {
-    eprintln!("{step}");
-    let failed = |error: io::Error| format!("{step} failed. {error}");
-    let mut child = command.spawn().map_err(failed)?;
-    wait(step, &mut child)
-}
-
-fn wait(step: &str, child: &mut Child) -> Result<(), String> {
-    let status = exit_status(step, child)?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{step} failed ({status})"))
-    }
-}
-
-fn exit_status(step: &str, child: &mut Child) -> Result<ExitStatus, String> {
-    let failed = |error: io::Error| format!("{step} failed. {error}");
-    let start = Instant::now();
-    while start.elapsed() < STEP_LIMIT {
-        if let Some(status) = child.try_wait().map_err(failed)? {
-            return Ok(status);
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    child.kill().map_err(failed)?;
-    child.wait().map_err(failed)?;
-    Err(format!("{step} exceeded {} seconds", STEP_LIMIT.as_secs()))
 }

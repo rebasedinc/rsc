@@ -1,7 +1,7 @@
 //! The types of a body, in the order of the pinned compiler (`rustc_hir_typeck`): an expectation goes down, a type comes
 //! up, and a coercion joins the two. An answer that needs an unknown part stays unknown.
 
-use std::{mem, rc::Rc};
+use std::{borrow::Cow, mem, rc::Rc};
 
 use rsc_resolve::Named;
 use rsc_syntax::{
@@ -226,8 +226,11 @@ impl<'a> Body<'_, 'a> {
     }
 
     /// The nodes that their attributes keep.
-    fn live(&self, list: &[Id]) -> Vec<Id> {
-        list.iter().copied().filter(|id| self.on(*id)).collect()
+    fn live<'b>(&self, list: &'b [Id]) -> Cow<'b, [Id]> {
+        if list.iter().all(|id| self.on(*id)) {
+            return Cow::Borrowed(list);
+        }
+        Cow::Owned(list.iter().copied().filter(|id| self.on(*id)).collect())
     }
 
     fn var(&mut self) -> T {
@@ -1419,7 +1422,7 @@ impl<'a> Body<'_, 'a> {
         let t = shape.map_or(Terms::ERROR, |(t, _)| t);
         let known = self.known_part(t, want);
         self.w.cx.equate(known, t);
-        for f in self.live(&kids[1..]) {
+        for &f in &*self.live(&kids[1..]) {
             let x = ast.kids(f).first().copied().unwrap_or(NONE);
             match ast.get(f).kind {
                 N::FieldInit => {
@@ -1466,15 +1469,19 @@ impl<'a> Body<'_, 'a> {
 
     // Calls.
 
-    fn arguments(&mut self, inputs: &[T], output: T, args: &[Id], want: Want) -> T {
+    /// The input terms stay at the same indices while inference appends terms.
+    fn arguments(&mut self, sig: T, start: usize, output: T, args: &[Id], want: Want) -> T {
         let ast = self.ast();
-        let mut hints = inputs.to_vec();
+        let mut hints = None;
         if let Some(w) = want.only() {
             let m = self.w.cx.mark();
             if self.w.cx.unify(output, w) {
-                let found: Vec<T> = inputs.iter().map(|t| self.w.cx.deep(*t)).collect();
+                // Only the inferred hints must survive rollback.
+                let found: Vec<T> = (start..self.w.cx.s.t.args(sig).len())
+                    .map(|i| self.w.cx.deep(self.w.cx.s.t.arg(sig, i)))
+                    .collect();
                 if !found.iter().any(|t| self.w.cx.since(*t, m)) {
-                    hints = found;
+                    hints = Some(found);
                 }
             }
             self.w.cx.undo(m);
@@ -1488,11 +1495,11 @@ impl<'a> Body<'_, 'a> {
                 .enumerate()
                 .filter(|(_, x)| (ast.get(**x).kind == N::Closure) == closures)
             {
-                let Some(&formal) = inputs.get(i) else {
+                let Some(&formal) = self.w.cx.s.t.args(sig).get(start + i) else {
                     self.check(x, Want::Any);
                     continue;
                 };
-                let hint = self.hint(hints[i]);
+                let hint = self.hint(hints.as_ref().map_or(formal, |types| types[i]));
                 let t = self.check(x, hint);
                 // The unknown context can ask for a coercion here.
                 if matches!(want, Want::Lost) && self.w.cx.unknown(formal) && self.w.cx.flexible(t) {
@@ -1529,8 +1536,7 @@ impl<'a> Body<'_, 'a> {
                 // The captures decide how a call borrows a closure. This engine does not compute them.
                 let by = if self.kind(t) == K::Closure { Terms::ERROR } else { t };
                 self.adjusted.push((kids[0], by, false));
-                let parts = self.args(sig);
-                return self.arguments(&parts[1..], parts[0], &kids[1..], want);
+                return self.arguments(sig, 1, self.w.cx.s.t.arg(sig, 0), &kids[1..], want);
             }
             let inputs: Vec<T> = kids[1..].iter().map(|_| self.w.cx.var()).collect();
             let all = self.w.tuple(&inputs);
@@ -1548,7 +1554,7 @@ impl<'a> Body<'_, 'a> {
                 self.w.cx.goal(goal);
                 let output = self.w.cx.assoc(k.fn_output, &[t, all]);
                 self.w.cx.run(0);
-                return self.arguments(&inputs, output, &kids[1..], want);
+                return self.arguments(all, 0, output, &kids[1..], want);
             }
             step = self.w.cx.deref(t, false);
         }
@@ -1588,10 +1594,9 @@ impl<'a> Body<'_, 'a> {
         let all = self.w.tuple(&all);
         self.callee.push((id, item, all));
         let sig = self.with(self.w.cx.s.def(item).ty, all);
-        let parts = self.args(sig);
-        self.w.cx.equate(parts[1], this);
+        self.w.cx.equate(self.w.cx.s.t.arg(sig, 1), this);
         self.w.cx.require(item, all);
-        self.arguments(&parts[2..], parts[0], &kids[2..], want)
+        self.arguments(sig, 2, self.w.cx.s.t.arg(sig, 0), &kids[2..], want)
     }
 
     /// The inputs and the output that some clauses give to a function type.
@@ -1625,7 +1630,7 @@ impl<'a> Body<'_, 'a> {
                 let bounds = self.w.cx.bounds_of(w).to_vec();
                 self.callable(bounds, w)
             }
-            K::FnPtr => Some((self.args(w)[1..].to_vec(), self.w.cx.s.t.arg(w, 0))),
+            K::FnPtr => Some((self.w.cx.s.t.args(w)[1..].to_vec(), self.w.cx.s.t.arg(w, 0))),
             _ => None,
         });
         let params: Vec<Id> = kids[2..]
@@ -1844,7 +1849,7 @@ impl<'a> Body<'_, 'a> {
         let stops = mem::replace(&mut self.diverges, false);
         let base = self.locals.len();
         let mut names = Vec::new();
-        for &arm in &arms {
+        for &arm in &*arms {
             self.top_pattern(ast.kid(arm, 0), on);
             names.push(self.locals.split_off(base));
         }
@@ -1870,10 +1875,13 @@ impl<'a> Body<'_, 'a> {
     }
 
     fn top_pattern(&mut self, id: Id, t: T) {
-        let bound = mem::take(&mut self.bound);
+        // A nested pattern must not see the bindings of the outer pattern.
+        let outer = (!self.bound.is_empty()).then(|| mem::take(&mut self.bound));
         self.pattern(id, t, By::Move);
         self.locals.append(&mut self.bound);
-        self.bound = bound;
+        if let Some(outer) = outer {
+            self.bound = outer;
+        }
     }
 
     /// Look through the references of the value.
@@ -1979,7 +1987,8 @@ impl<'a> Body<'_, 'a> {
                 let shape = self.shape(kids[0], false).filter(|(adt, _)| self.w.cx.equate(*adt, t));
                 for f in self
                     .live(&kids[1..])
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .filter(|f| ast.get(*f).kind == N::PatField)
                 {
                     let (field, sub, name) = (ast.get(f), ast.kid(f, 0), self.name(f));

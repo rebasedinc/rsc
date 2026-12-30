@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::process::Stdio;
 
 use super::help::Lint;
-use crate::{compare, pinned_channel};
+use crate::pinned_channel;
 
 // Driver help cannot reveal a new alias. Require a source review on every pin change.
 const REVIEWED_CHANNEL: &str = "nightly-2026-12-05";
@@ -183,9 +183,7 @@ pub(super) fn check(rules: &BTreeMap<String, Lint<'_>>) -> Result<BTreeMap<&'sta
             return Err(format!("missing Clippy replacement {name} for {old}"));
         }
     }
-    let mut child = probe.arg("-").spawn().map_err(|e| e.to_string())?;
-    let stderr = child.stderr.take().ok_or("missing Clippy rename diagnostics")?;
-    let (status, output) = compare::capture("Clippy history", &mut child, stderr, 65_536)?;
+    let (status, output) = crate::process::capture("Clippy history", probe.arg("-"), 65_536)?;
     if !status.success() {
         return Err(format!("Clippy history failed ({status})\n{output}"));
     }

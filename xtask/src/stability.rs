@@ -21,11 +21,11 @@ type Row = (String, String, u16, String);
 const TABLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../crates/rsc-analysis/src/stability.tsv");
 
 pub(super) fn generate() -> Result<(), String> {
-    let output = command("rustc")?
-        .args(["--print", "sysroot"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    let sysroot = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
+    let sysroot = crate::process::output(
+        "locate the standard library",
+        command("rustc")?.args(["--print", "sysroot"]),
+        8192,
+    )?;
     let library = Path::new(sysroot.trim()).join("lib/rustlib/src/rust/library");
     let mut rows: BTreeSet<Row> = BTreeSet::new();
     for (prefix, root) in [

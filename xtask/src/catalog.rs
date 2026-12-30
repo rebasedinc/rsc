@@ -4,7 +4,7 @@ mod diff;
 mod help;
 mod history;
 
-use std::{fmt::Write as _, fs, io::Write as _, process::Stdio};
+use std::{fmt::Write as _, fs, io::Write as _};
 
 use crate::{command_on, compare, pinned_channel};
 
@@ -21,17 +21,7 @@ pub(super) fn driver(channel: &str) -> std::process::Command {
 }
 
 fn driver_output(channel: &str, args: &[&str]) -> Result<String, String> {
-    let mut child = driver(channel)
-        .args(args)
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let stdout = child.stdout.take().ok_or("missing Clippy help")?;
-    let (status, output) = compare::capture("Clippy catalog", &mut child, stdout, 1_048_576)?;
-    if !status.success() {
-        return Err(format!("Clippy catalog failed ({status})"));
-    }
-    Ok(output)
+    crate::process::output("Clippy catalog", driver(channel).args(args), 1_048_576)
 }
 
 fn registrations(path: &std::ffi::OsStr) -> Result<String, String> {

@@ -19,15 +19,13 @@ const TARGET: &str = "--target=x86_64-unknown-linux-gnu";
 
 // Locate the library directory of the x86 Linux target. It exists only for an installed target.
 fn libraries() -> Result<PathBuf, String> {
-    let mut query = crate::command("rustc")?
-        .args(["--print=target-libdir", TARGET])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let pipe = query.stdout.take().ok_or("missing target query output")?;
-    let (status, path) = super::capture("locate the x86 Linux libraries", &mut query, pipe, 8192)?;
-    if !status.success() || path.trim().is_empty() {
-        return Err(format!("target query failed ({status})"));
+    let path = crate::process::output(
+        "locate the x86 Linux libraries",
+        crate::command("rustc")?.args(["--print=target-libdir", TARGET]),
+        8192,
+    )?;
+    if path.trim().is_empty() {
+        return Err("missing target library directory".into());
     }
     Ok(path.trim().into())
 }
@@ -45,7 +43,7 @@ fn libc() -> Result<PathBuf, String> {
     Ok(root.join(file.ok_or("std for x86 Linux lacks libc")?))
 }
 
-pub(super) fn compare(channel: &str, name: &str, expected: &[Finding]) -> Result<(), String> {
+pub(super) fn compare(channel: &str, name: &str, expected: std::sync::Arc<[Finding]>) -> Result<(), String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../crates/rsc-lint/tests/fixtures/stock/groups")
         .join(name);

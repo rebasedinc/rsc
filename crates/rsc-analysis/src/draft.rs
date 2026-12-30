@@ -226,7 +226,7 @@ pub struct Draft<'a> {
     path: &'a str,
     /// The first byte of the item in the file. Without an item, that of the cursor.
     start: usize,
-    text: &'a str,
+    item: Option<SyntaxNode<'a>>,
     cursor: u32,
     /// The length of the name at the cursor: in the file, then in the text.
     name: (usize, usize),
@@ -343,7 +343,7 @@ impl Draft<'_> {
             node = next;
         }
         let around = item.map_or(cursor.start..cursor.start, SyntaxNode::range);
-        let Range { start, end } = around;
+        let start = around.start;
         let mut hidden = 0;
         let ends: Vec<_> = code(&tree)
             .into_iter()
@@ -375,7 +375,7 @@ impl Draft<'_> {
             ends: &ends,
             outline: OnceLock::new(),
             whole: whole(&tree),
-            text: tree.root().slice(start..end)?,
+            item,
             open: kept(open.start)..kept(open.end),
             inside,
             generics,
@@ -535,7 +535,11 @@ impl<'a> Drafts<'a> {
             Some((*at, *self.places.get(&(file, row(from)))?))
         };
         let places: Vec<_> = draft.places.iter().filter_map(place).collect();
-        let tree = parse(draft.text.as_bytes(), self.source.edition);
+        let tree = draft
+            .item
+            .filter(|n| n.edition() == self.source.edition)
+            .and_then(SyntaxNode::item_file)
+            .unwrap_or_else(|| parse(draft.item.map_or(&[], SyntaxNode::text), self.source.edition));
         let tree = tree.open_at(draft.cursor as usize, |name| !self.source.krate.defines_macro(name));
         let ast = Ast::new(&tree)?;
         let start = draft.places.first().map_or(0, |place| place.0);

@@ -382,6 +382,54 @@ impl<'a> SyntaxNode<'a> {
         self.tree.edition()
     }
 
+    /// Copy one top-level item into a file with item-relative positions. Keep the original grammar.
+    /// Nested items, opened macros and errors need the context of the containing file.
+    #[must_use]
+    pub fn item_file(self) -> Option<SyntaxTree<'a>> {
+        let old = &self.tree.tables;
+        if self.kind() != NodeKind::Item
+            || self.tree.opened
+            || old.grammar != crate::parser::Grammar::Items
+            || !old.errors.is_empty()
+            || !self.tree.root().child_nodes().any(|n| n.id == self.id)
+        {
+            return None;
+        }
+        let item = self.record();
+        let tokens = &old.leaves[item.first as usize..item.end as usize];
+        let start = tokens.first()?.start;
+        let leaves = tokens.iter().map(|t| Leaf {
+            start: t.start - start,
+            kind: t.kind,
+        });
+        // The file occupies row zero. Each edge points past the last descendant.
+        let base = self.id - 1;
+        let file = Record {
+            first: 0,
+            end: item.end - item.first,
+            edge: item.edge - base,
+            kind: NodeKind::File,
+        };
+        let nodes = old.nodes[self.id as usize..item.edge as usize].iter().map(|n| Record {
+            first: n.first - item.first,
+            end: n.end - item.first,
+            edge: n.edge - base,
+            kind: n.kind,
+        });
+        Some(SyntaxTree {
+            source: self.text(),
+            text: self.slice(self.range()),
+            tables: Tables {
+                edition: old.edition,
+                grammar: old.grammar,
+                leaves: Table::Inline(leaves.collect()),
+                nodes: Table::Inline(core::iter::once(file).chain(nodes).collect()),
+                errors: Table::Inline(Vec::new()),
+            },
+            opened: false,
+        })
+    }
+
     /// Borrows the original file for positions outside this node, such as the start of its line.
     pub fn source(self) -> &'a [u8] {
         self.tree.source

@@ -6,7 +6,7 @@ use std::{
     process::Stdio,
 };
 
-use super::capture;
+use crate::process::capture;
 
 #[path = "../../../crates/rsc-lint/tests/fixtures/probes.rs"]
 mod probes;
@@ -57,25 +57,25 @@ pub(super) fn selected(probe: &Probe) -> impl Iterator<Item = &str> {
 }
 
 fn findings(channel: &str, probe: &Probe) -> Result<Findings, String> {
-    let mut child = crate::catalog::driver(channel)
-        .env(
-            "CLIPPY_CONF_DIR",
-            probe.path.parent().ok_or("a probe without a directory")?,
-        )
-        .arg(format!("--edition={}", probe.edition))
-        .args([
-            "--crate-type=lib",
-            "--emit=metadata=-",
-            "--error-format=json",
-            "-Aclippy::all",
-        ])
-        .arg(&probe.path)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let pipe = child.stderr.take().ok_or("missing probe diagnostics")?;
-    let (status, output) = capture("recorded probe", &mut child, pipe, 8 << 20)?;
+    let (status, output) = capture(
+        "recorded probe",
+        crate::catalog::driver(channel)
+            .env(
+                "CLIPPY_CONF_DIR",
+                probe.path.parent().ok_or("a probe without a directory")?,
+            )
+            .arg(format!("--edition={}", probe.edition))
+            .args([
+                "--crate-type=lib",
+                "--emit=metadata=-",
+                "--error-format=json",
+                "-Aclippy::all",
+            ])
+            .arg(&probe.path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+        8 << 20,
+    )?;
     if !status.success() {
         let errors = output.lines().filter(|line| line.contains(r#","level":"error""#));
         return Err(format!("{status}\n{}", errors.collect::<Vec<_>>().join("\n")));
