@@ -1095,7 +1095,10 @@ impl<'a> World<'a> {
         if constant != value {
             return None;
         }
-        let expanded = || self.site(d).map(|s| (self.src.krate, s.file as usize, s.start as usize));
+        let expanded = || {
+            self.site(d)
+                .map(|s| (self.src.krate, s.file as usize, s.start as usize))
+        };
         if let Some(scope) = scope
             && let Some((krate, file, start)) = written.or_else(expanded)
             && let Some(outer) = krate.scope(file, start)

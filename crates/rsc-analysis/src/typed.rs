@@ -1228,8 +1228,14 @@ impl<'a> Typed<'a> {
     pub fn parameter(&self, path: SyntaxNode<'_>) -> bool {
         let (krate, file, item) = self.scope(path.range().start);
         let w = self.types.world.borrow();
-        w.path_param(self.at.d, krate.scope(file, item), self.written_item(), &[text(path)], true)
-            .is_some()
+        w.path_param(
+            self.at.d,
+            krate.scope(file, item),
+            self.written_item(),
+            &[text(path)],
+            true,
+        )
+        .is_some()
     }
 
     /// The type of a place that the function writes, also in a macro group: `self`, the local or the constant or
