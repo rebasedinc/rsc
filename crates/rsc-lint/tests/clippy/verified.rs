@@ -642,6 +642,66 @@ fn function_calls_in_casts() {
     assert!(hits[1..].iter().all(|h| h.edits.is_empty()));
 }
 
+/// A field can share a method name. Calling the method, dereferencing a result or dropping metadata broke the cast.
+#[test]
+fn pointer_calls_in_casts() {
+    let source = br#"struct Handler { run: fn() -> u8 }
+    impl Handler { fn run(&self) -> &str { "wrong" } }
+    #[target_feature(enable = "sve")]
+    fn feature() -> u8 { 0 }
+    fn f(h: Handler, p: &fn() -> u8, thin: fn() -> *mut u8, wide: fn() -> *const [u8], raw: unsafe fn() -> u8) {
+        let _ = h.run as usize;
+        let _ = *p as usize;
+        let _ = thin as usize;
+        let _ = wide as usize;
+        let _ = raw as usize;
+        let _ = feature as usize;
+        let _ = ((|| 1) as fn() -> u8) as usize;
+        let _ = thin() as usize;
+    }"#;
+    let tree = crate::parse(source, Edition::E2024);
+    let hits = check(tree.root(), |r| r == "clippy::fn_to_numeric_cast_any");
+    let expected = [
+        "(h.run)() as usize",
+        "(*p)() as usize",
+        "thin() as usize",
+        "",
+        "",
+        "",
+        "((|| 1) as fn() -> u8)() as usize",
+    ];
+    assert_eq!(hits.len(), expected.len());
+    for (hit, text) in hits.into_iter().zip(expected) {
+        let fix = (!text.is_empty()).then_some((hit.range, super::finding::REVIEW, text.into()));
+        assert!(hit.edits.into_iter().eq(fix), "{text}");
+    }
+}
+
+/// Changing an inferred type to usize failed at a later use and at a sibling array element.
+#[test]
+fn numeric_cast_uses() {
+    let source = "fn f(cb: fn() -> u8) {
+        let n = cb as u8;
+        let _: u8 = n;
+        let _ = [cb as u8, 0u8];
+        let _ = cb as u8;
+    }";
+    let case = Case {
+        cfg: &|k, v| Some(k == "target_pointer_width" && v == Some("64")),
+        ..Case::new(source, Edition::E2024)
+    };
+    let mut warnings = Vec::new();
+    with_checked(
+        &case,
+        |r| r == "clippy::fn_to_numeric_cast_with_truncation",
+        |hit| warnings.push(hit),
+    );
+    assert_eq!(warnings.len(), 3);
+    let at = source.rfind("cb as u8").unwrap();
+    let edits: Vec<_> = warnings.into_iter().flat_map(|h| h.edits).collect();
+    assert_eq!(edits, [(at..at + 8, super::finding::REVIEW, "cb as usize".into())]);
+}
+
 /// An attribute macro made three functions in generic-array const. The written signatures produced false warnings.
 #[test]
 fn transmute_after_attribute() {

@@ -431,8 +431,7 @@ struct Number {
 }
 
 impl Number {
-    fn of(body: &Body<'_>, n: Node<'_>) -> Option<Self> {
-        let ty = body.typed.ty(n)?;
+    fn of(body: &Body<'_>, ty: Ty) -> Option<Self> {
         let Ty::Std(name, _) = ty else { return None };
         let bits = match name {
             "bool" => 1,
@@ -453,30 +452,47 @@ impl Number {
     }
 }
 
-// A function item has an address. Calling it instead requires a safe signature and a numeric result.
-fn address<'a>(body: &Body<'a>, n: Node<'a>, value: Node<'a>, to: &Number, out: &mut Output) {
-    let path = unwrapped(value);
-    if path.kind() != N::Path || !integer_type(to.name) {
+// An integer can hold the address of a thin pointer. A wide pointer also carries metadata.
+fn casts_to_integer(body: &Body<'_>, ty: &Ty) -> bool {
+    match ty {
+        Ty::Std("*const" | "*mut", args) => args
+            .first()
+            .is_some_and(|t| body.typed.holds(t, "marker::Sized") == Some(true)),
+        _ => primitive(ty).is_some(),
+    }
+}
+
+// An address can come from an item or a pointer. Check the call separately from the warning.
+fn address<'a>(body: &Body<'a>, n: Node<'a>, value: Node<'a>, name: &'static str, out: &mut Output) {
+    if !integer_type(name) {
         return;
     }
-    let Some((file, start)) = body.typed.function(path) else {
+    let Some(sig) = body.typed.function_signature(unwrapped(value)) else {
         return;
     };
-    let msg = format!("casting function pointer `{}` to `{}`", src(value), to.name);
+    let msg = format!("casting function pointer `{}` to `{name}`", src(value));
+    let to = Ty::Std(name, Vec::new());
     let any = "clippy::fn_to_numeric_cast_any";
     if body.on(any, n.range().start) {
         let hit = out.add(any, msg.clone(), body.span(n));
-        if let Some(item) = body.definition(file, start)
-            && params(item).next().is_none()
-            && !word(item, "unsafe")
-            && !word(item, "async")
-            && primitive(&body.typed.output(path)).is_some()
+        if sig.safe_call
+            && sig.inputs.is_empty()
+            && casts_to_integer(body, &sig.output)
+            && let Some(target) = platform::annotation(body, n, &to)
         {
-            hit.replace(REVIEW, format!("{}() as {}", src(value), to.name));
+            // Parenthesize a field to call its value rather than a method with its name.
+            let text = src(value);
+            let callee = if form(value) == Form::Member {
+                format!("({text})").into()
+            } else {
+                text::receiver(value)
+            };
+            hit.replace(REVIEW, format!("{callee}() as {target}"));
         }
     }
-    if to.name != "usize"
+    if name != "usize"
         && let Some(width) = body.krate.facts.pointer()
+        && let Some(to) = Number::of(body, to)
     {
         let hit = if u64::from(to.bits) < width * 8 {
             out.add(
@@ -487,8 +503,14 @@ fn address<'a>(body: &Body<'a>, n: Node<'a>, value: Node<'a>, to: &Number, out: 
         } else {
             out.add("clippy::fn_to_numeric_cast", msg, body.span(n))
         };
-        if body.typed.expected(n).is_none() {
-            hit.replace(REVIEW, format!("{} as usize", src(value)));
+        // A later use or a sibling array element can constrain a cast without an expected type here.
+        if let Some(stmt) = body.around(n).next()
+            && let Some((pattern, _)) = binding(stmt)
+            && child(stmt, N::Type).is_none()
+            && body.ignores(pattern)
+            && let Some(target) = platform::annotation(body, n, &Ty::Std("usize", Vec::new()))
+        {
+            hit.replace(REVIEW, format!("{} as {target}", src(value)));
         }
     }
 }
@@ -497,14 +519,20 @@ fn cast<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let Some([value, _, target]) = binary(n).filter(|[_, o, _]| src(*o) == "as") else {
         return;
     };
-    let Some(to) = Number::of(body, n) else { return };
-    let gated = child(target, N::Path).is_some_and(|p| body.gated(p) != Some(false));
-    if to.name == "bool" || gated || exact(value, src(target)) {
+    let Some(to @ Ty::Std(name, _)) = body.typed.ty(n) else {
+        return;
+    };
+    if !integer_type(name) && !matches!(name, "f32" | "f64") {
         return;
     }
-    let Some(from) = Number::of(body, value) else {
-        return address(body, n, value, &to, out);
+    let gated = child(target, N::Path).is_some_and(|p| body.gated(p) != Some(false));
+    if gated || exact(value, src(target)) {
+        return;
+    }
+    let Some(from) = body.typed.ty(value).and_then(|ty| Number::of(body, ty)) else {
+        return address(body, n, value, name, out);
     };
+    let Some(to) = Number::of(body, to) else { return };
     let (span, truth) = (body.span(n), from.name == "bool");
     let casting = format!("casting `{}` to `{}`", from.name, to.name);
     let shown = || match unwrapped(value) {

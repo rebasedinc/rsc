@@ -153,7 +153,7 @@ fn transmutes<'a>(body: &Body<'a>, c: Node<'a>, out: &mut Output) {
 }
 
 // A diagnostic can name a type by an out-of-scope module. Such a path cannot go into a cast.
-fn annotation<'a>(body: &Body<'a>, call: Node<'a>, ty: &Ty) -> Option<String> {
+pub(super) fn annotation<'a>(body: &Body<'a>, call: Node<'a>, ty: &Ty) -> Option<String> {
     let mut text = body.typed.display_paths(ty)?;
     // A no_std crate can also import std. Clippy uses the prelude's re-export of architecture types.
     if body.krate.facts.library() == Some("core") && text.starts_with("std::arch::") {

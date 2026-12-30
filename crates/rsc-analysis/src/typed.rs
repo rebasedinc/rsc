@@ -30,6 +30,17 @@ use syntax::*;
 pub use syntax::{bounds, operation};
 pub use ty::{INTEGERS, Selection, SelfKind, Ty};
 
+/// The input and result types of a function item or a function pointer after substitution.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Signature {
+    /// A call needs neither an unsafe context nor further proof of target features.
+    pub safe_call: bool,
+    /// The arguments in declaration order.
+    pub inputs: Vec<Ty>,
+    /// The value of a call.
+    pub output: Ty,
+}
+
 /// The record of a crate for the crates that use it, from its source. `store` holds the crates that it uses.
 ///
 /// # Errors
@@ -778,6 +789,38 @@ impl<'a> Typed<'a> {
             None if self.function.kind() == N::Argument => Ty::Unknown,
             None => Ty::Tuple(Vec::new()),
         }
+    }
+
+    /// A function item or a function pointer before coercion. A closure needs a cast to a pointer first.
+    #[must_use]
+    pub fn function_signature(&self, value: SyntaxNode<'_>) -> Option<Signature> {
+        let term = self.term(value)?;
+        let mut w = self.world();
+        let term = w.cx.normal(term);
+        // Function pointers carry the call safety in their type. A definition can also require CPU features.
+        let checked = match w.cx.s.t.kind(term) {
+            K::FnPtr => true,
+            K::FnDef => self.types.item(w.cx.s.t.def(term)).is_some_and(|(file, item)| {
+                !self.types.rewritten(file, item.range().start)
+                    && !item
+                        .child_nodes()
+                        .filter(|n| n.kind() == N::Attribute)
+                        .any(|attr| attr.tokens().any(|(_, r)| attr.slice(r) == Some("target_feature")))
+            }),
+            _ => return None,
+        };
+        let sig = w.cx.signature(term)?;
+        if w.cx.s.t.kind(sig) != K::FnPtr {
+            return None;
+        }
+        let safe_call = checked && w.cx.s.t.def(sig) == 0;
+        let types = w.cx.s.t.args(sig).to_vec();
+        let (output, inputs) = types.split_first()?;
+        Some(Signature {
+            safe_call,
+            inputs: inputs.iter().map(|t| self.types.show(&mut w, *t)).collect(),
+            output: self.types.show(&mut w, *output),
+        })
     }
 
     /// The type of the value that a function or a closure gives.
