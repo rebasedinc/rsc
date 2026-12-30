@@ -89,7 +89,14 @@ const fn space(what: What) -> u8 {
     }
 }
 
-impl World<'_> {
+/// The last step of a usable import. External paths win an exact tie.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Route<'a> {
+    External(D, S),
+    Local(usize, &'a str),
+}
+
+impl<'a> World<'a> {
     /// The paths of the public items of the crates that the code can name.
     pub(crate) fn paths(&self) -> Paths {
         let s = &self.cx.s;
@@ -208,15 +215,15 @@ impl World<'_> {
 
     /// The names of a list without a path: the `locals` with their types, the names in scope, then those that need an
     /// import.
-    pub(super) fn without_path(&mut self, at: At, locals: Vec<(String, What, T)>, list: &Listing<'_>) -> Vec<Offer> {
+    pub(super) fn without_path(&mut self, at: At, locals: Vec<(&str, What, T)>, list: &Listing<'_>) -> Vec<Offer> {
         let scope = self.src.names(at);
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
         let first = locals.len();
         for (steps, (name, what, t)) in locals.into_iter().enumerate() {
-            if (list.wanted)(&name) && seen.insert((name.clone(), space(what))) {
+            if (list.wanted)(name) && seen.insert((name, space(what))) {
                 let path = text(self, t, Print::Editor(at.d)).unwrap_or_default();
-                let offer = self.offer(name, (what, NO), steps, list, |_| t);
+                let offer = self.offer(name.to_owned(), (what, NO), steps, list, |_| t);
                 out.push(Offer { path, ..offer });
             }
         }
@@ -224,7 +231,7 @@ impl World<'_> {
         let near = reach
             .iter()
             .filter(|((name, ..), _)| !["_", CURSOR].contains(name) && (list.wanted)(name));
-        let near = near.filter(|((name, what, _), _)| seen.insert(((*name).to_owned(), space(*what))));
+        let near = near.filter(|((name, what, _), _)| seen.insert((*name, space(*what))));
         let near: Vec<_> = near
             .map(|((name, what, d), steps)| ((*name).to_owned(), *what, *d, first + steps, None))
             .collect();
@@ -253,49 +260,64 @@ impl World<'_> {
         };
         let holds = |module: D, next: &str| {
             let own = self.modules.iter().find(|(_, own)| **own == module);
-            let names = match own {
-                Some((module, _)) => self.given_in(*module, from),
-                None => self.given_by(module).collect(),
-            };
-            names.iter().any(|given| given.0 == next)
+            match own {
+                Some((module, _)) => self.given_in(*module, from).iter().any(|given| given.0 == next),
+                None => self.given_by(module).any(|given| given.0 == next),
+            }
         };
         let helps = |d: &D| {
             let whole = || s.kind(*d) != Kind::Mod || list.next.is_none_or(|next| holds(*d, next));
             !near.contains(d) && list.place.takes(What::Item(s.kind(*d))) && whole()
         };
-        let mut found = Vec::new();
-        for (module, name, named) in self.importable(from) {
-            if let Some(order) = (list.far)(name) {
-                let length = std::iter::successors(Some(module), |module| krate.parent(*module)).count();
-                let all = self.named(named).into_iter().filter(helps);
-                found.extend(all.map(|d| (order, length, name, d, Err(module))));
+        // Keep at most one route per definition. A better alias can replace an earlier choice.
+        let (mut ranked, mut best) = (BTreeSet::new(), Map::default());
+        let mut consider = |order, length, name, d, route| {
+            let rank = (order, length, name, d, route);
+            if ranked.len() == IMPORTS && ranked.last().is_some_and(|last| *last <= rank) {
+                return;
+            }
+            if let Some(old) = best.get(&d) {
+                if *old <= rank {
+                    return;
+                }
+                ranked.remove(old);
+            }
+            best.insert(d, rank);
+            ranked.insert(rank);
+            if ranked.len() > IMPORTS {
+                best.remove(&ranked.pop_last().expect("one excess import").3);
+            }
+        };
+        let matched = |name: &str, named: &Named| Some(((list.far)(name)?, self.named(named)));
+        for (length, module, name, (order, items)) in self.importable(from, matched) {
+            for d in items.into_iter().filter(helps) {
+                consider(order, length, name, d, Route::Local(module, name));
             }
         }
         let paths = list.paths.get_or_init(|| self.paths());
-        for (d, module, name) in paths.0.iter() {
-            let name = s.names.text(*name);
-            if let Some(order) = (list.far)(name).filter(|_| helps(d)) {
-                found.push((order, paths.to(s, *module).len(), name, *d, Ok(*module)));
+        for &(d, module, key) in paths.0.iter() {
+            let name = s.names.text(key);
+            if let Some(order) = (list.far)(name).filter(|_| helps(&d)) {
+                let length = std::iter::successors(Some(module), |d| paths.step(*d).map(|step| step.0)).count();
+                consider(order, length, name, d, Route::External(module, key));
             }
         }
-        found.sort_unstable();
-        let mut seen = BTreeSet::new();
-        let paths = found.into_iter().filter_map(|(_, _, name, d, module)| {
-            let way = match module {
-                Err(module) => self.way(from, module)?,
-                Ok(module) => paths.to(s, module).join("::"),
-            };
-            seen.insert(d).then(|| (name.to_owned(), d, format!("{way}::{name}")))
-        });
-        paths.take(IMPORTS).collect()
+        ranked
+            .into_iter()
+            .map(|(_, _, name, d, route)| (name.to_owned(), d, self.import(paths, route)))
+            .collect()
     }
 
-    /// Each name of the crate that the code of the module `from` can import, with the module that gives it. A private
-    /// import gives none.
-    fn importable(&self, from: usize) -> impl Iterator<Item = (usize, &str, &Named)> {
+    /// Check the path to each module once, when its first matching binding needs it.
+    fn importable<T>(
+        &self,
+        from: usize,
+        select: impl Fn(&str, &Named) -> Option<T> + Copy,
+    ) -> impl Iterator<Item = (usize, usize, &'a str, T)> {
         let krate = self.src.krate;
         let modules = std::iter::once(0).chain(krate.modules().map(|module| module.0));
         modules.flat_map(move |module| {
+            let depth = OnceCell::new();
             let own = move |named: &Named| match named {
                 Named::Local(file, start) => krate.item_at(*file, *start).is_none_or(|item| item.module == module),
                 _ => false,
@@ -303,38 +325,71 @@ impl World<'_> {
             krate.bound(module).filter_map(move |(name, (named, vis))| {
                 let named = named.as_ref()?;
                 let shown = *vis != Visibility::Restricted(module) || own(named);
-                (shown && name != "_" && krate.accessible(from, *vis)).then_some((module, name, named))
+                if !shown || name == "_" || !krate.accessible(from, *vis) {
+                    return None;
+                }
+                let selected = select(name, named)?;
+                let length = (*depth.get_or_init(|| self.depth(from, module)))?;
+                Some((length, module, name, selected))
             })
         })
     }
 
-    /// The path to a module of the crate, when the code of the module `from` can use it.
-    fn way(&self, from: usize, module: usize) -> Option<String> {
+    /// A private module or a module in a function can make a public item unreachable.
+    fn depth(&self, from: usize, mut module: usize) -> Option<usize> {
         let krate = self.src.krate;
-        let Some(up) = krate.parent(module) else {
-            return Some("crate".to_owned());
-        };
-        let name = self.cx.s.text(*self.modules.get(&module)?);
-        let seen = krate
-            .module(module)
-            .is_some_and(|item| krate.accessible(from, item.nominal));
-        // No path leads to a module in a function.
-        let opens = krate.opens(up, &["self", name]) == Some(module);
-        Some(self.way(from, up).filter(|_| seen && opens)? + "::" + name)
+        let mut depth = 1;
+        while let Some(up) = krate.parent(module) {
+            let name = self.cx.s.text(*self.modules.get(&module)?);
+            if !krate.accessible(from, krate.module(module)?.nominal)
+                || krate.opens(up, &["self", name]) != Some(module)
+            {
+                return None;
+            }
+            module = up;
+            depth += 1;
+        }
+        Some(depth)
     }
 
-    /// The path that imports an item for the code of a scope.
-    fn import(&self, scope: Option<usize>, d: D, list: &Listing<'_>) -> Option<String> {
-        let path = list.paths.get_or_init(|| self.paths()).to(&self.cx.s, d);
-        if path.len() > 1 {
-            return Some(path.join("::"));
+    /// The shortest accessible local route to each trait. Keep the first binding on a tie.
+    fn trait_imports(&self, from: usize) -> Map<D, (usize, Route<'a>)> {
+        let mut imports = Map::default();
+        let select = |_: &str, named: &Named| {
+            let d = self.definition(named);
+            (d != NO && self.cx.s.kind(d) == Kind::Trait).then_some(d)
+        };
+        for (length, module, name, d) in self.importable(from, select) {
+            let route = (length, Route::Local(module, name));
+            let best = imports.entry(d).or_insert(route);
+            if length < best.0 {
+                *best = route;
+            }
         }
-        let from = self.src.krate.normal(scope?)?;
-        let all = self
-            .importable(from)
-            .filter(|(_, _, named)| self.definition(named) == d);
-        let paths = all.filter_map(|(module, name, _)| Some(self.way(from, module)? + "::" + name));
-        paths.min_by_key(|path| path.matches("::").count())
+        imports
+    }
+
+    /// Write a complete path only for an accepted offer.
+    fn import(&self, paths: &Paths, route: Route<'_>) -> String {
+        let s = &self.cx.s;
+        let names = match route {
+            Route::External(module, name) => {
+                let mut names = paths.to(s, module);
+                names.push(s.names.text(name));
+                names
+            }
+            Route::Local(mut module, name) => {
+                let mut names = vec![name];
+                while let Some(up) = self.src.krate.parent(module) {
+                    names.push(s.text(self.modules[&module]));
+                    module = up;
+                }
+                names.push("crate");
+                names.reverse();
+                names
+            }
+        };
+        names.join("::")
     }
 
     /// The names after a path that has only names: those of a module, or the variants of an enum.
@@ -500,30 +555,51 @@ impl World<'_> {
         let drop_trait = s.known("drop");
         let distant = s.holders().flat_map(|part| &part.methods);
         let mut far = Vec::new();
+        // Methods of one trait are consecutive before ranking. Only repeated traits need a cache.
+        let (mut previous, mut repeated) = (NO, Map::default());
         for &(of, name) in distant {
             if of != drop_trait
                 && traits.binary_search(&of).is_err()
                 && near.binary_search(&name).is_err()
                 && let Some(order) = (list.far)(s.names.text(name))
             {
+                if previous == of {
+                    repeated.entry(of).or_insert_with(OnceCell::new);
+                }
+                previous = of;
                 far.push((order, name, of));
             }
         }
         far.sort_unstable();
-        let (scope, mut imports) = (self.src.names(at), Map::default());
+        let from = self.src.names(at).and_then(|scope| self.src.krate.normal(scope));
+        let local = OnceCell::new();
         let first = out.len();
         for (_, name, of) in far {
             // A trait without a path or without an impl gives no method.
-            let import = imports.entry(of).or_insert_with(|| {
-                let import = Some(of)
-                    .filter(|of| self.sees(at, *of))
-                    .and_then(|of| self.import(scope, of, list));
-                import.filter(|_| self.applies(of, &types))
+            let single = OnceCell::new();
+            let cache = repeated.get(&of);
+            let import = cache.unwrap_or(&single).get_or_init(|| {
+                if !self.sees(at, of) {
+                    return None;
+                }
+                let paths = list.paths.get_or_init(|| self.paths());
+                let route = match paths.step(of) {
+                    Some((module, name)) => Route::External(module, name),
+                    None => {
+                        let from = from?;
+                        local.get_or_init(|| self.trait_imports(from)).get(&of)?.1
+                    }
+                };
+                self.applies(of, &types).then(|| (paths, route, OnceCell::new()))
             });
-            if let Some(path) = import
+            if let Some((paths, route, path)) = import
                 && let Some(mut offer) = self.offer_method(at, &steps, name, &[of], list)
             {
-                offer.import = Some(path.clone());
+                offer.import = Some(if cache.is_some() {
+                    path.get_or_init(|| self.import(paths, *route)).clone()
+                } else {
+                    self.import(paths, *route)
+                });
                 out.push(offer);
                 if out.len() - first == IMPORTS {
                     break;

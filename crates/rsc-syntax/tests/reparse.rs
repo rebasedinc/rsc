@@ -201,6 +201,11 @@ fn owned_readers_keep_the_original_allocation_across_edits_and_repair() {
         );
         drop(first);
         let tree = reader.tree();
+        let borrowed = reader.as_file().expect("an item file");
+        assert_eq!(borrowed.tree().source().as_ptr(), allocation);
+        let temporary = borrowed.update(edited);
+        assert_eq!(temporary.reparsed(), Some((N::Literal, 9..10)));
+        assert_eq!(temporary.tree(), &changed.tree());
         assert_eq!(tree.source().as_ptr(), allocation);
         assert_eq!(same.tree().source().as_ptr(), allocation);
         assert_eq!(same.reparsed(), None);

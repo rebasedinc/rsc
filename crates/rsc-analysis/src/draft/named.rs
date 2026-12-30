@@ -25,7 +25,7 @@ pub enum Named {
 impl Drafts<'_> {
     /// What the name before the cursor names. With `own`, the name of an item in the impl of a trait names that item, and
     /// else the item of the trait. No answer for a name that needs an unknown type or a macro without an expansion.
-    pub fn named(&mut self, draft: &Draft, own: bool) -> Option<Named> {
+    pub fn named(&mut self, draft: &Draft<'_>, own: bool) -> Option<Named> {
         let named = self.read(draft, |w, answers, at, tree| {
             let cursor = draft.cursor as usize;
             let name = draft.text.get(..cursor)?.rsplit(|c| !word(c)).next()?;
@@ -66,7 +66,7 @@ fn is_value(ast: &Ast<'_>, path: Id) -> bool {
 
 impl World<'_> {
     /// The definition or the generic parameter with a name that ends at the cursor.
-    fn item_before(&mut self, at: At, draft: &Draft, name: &str, answers: &Answers, own: bool) -> Option<Named> {
+    fn item_before(&mut self, at: At, draft: &Draft<'_>, name: &str, answers: &Answers, own: bool) -> Option<Named> {
         let ast = self.src.ast(at.file);
         let id = name_before(ast, draft.cursor)?;
         let (n, at, up) = (ast.get(id), self.within(at, ast.get(id).lo), parent(ast, id));
@@ -101,7 +101,7 @@ impl World<'_> {
                 self.listed(at, &path, true)
             }
             A::UseTree => {
-                let before = draft.before.iter().flatten().map(String::as_str);
+                let before = draft.before.iter().flatten().copied();
                 self.listed(at, &before.chain([name]).collect::<Vec<_>>(), false)
             }
             _ => match (up?, ast.get(up?).kind) {

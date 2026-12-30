@@ -3,18 +3,19 @@
 use crate::store::*;
 
 impl Paths {
+    /// The parent module and name on the shortest public path.
+    pub(crate) fn step(&self, d: D) -> Option<(D, S)> {
+        let &(item, module, name) = self.0.get(self.0.partition_point(|path| path.0 < d))?;
+        (item == d).then_some((module, name))
+    }
+
     /// The names of the shortest path to a definition. One without a path has only its own name.
     pub(crate) fn to<'s>(&self, s: &'s Store, mut d: D) -> Vec<&'s str> {
         let mut out = Vec::new();
-        let last = |d| {
-            self.0
-                .get(self.0.partition_point(|path| path.0 < d))
-                .filter(|path| path.0 == d)
-        };
         // A module has a shorter path than its items.
-        while let Some((_, module, name)) = last(d) {
-            out.push(s.names.text(*name));
-            d = *module;
+        while let Some((module, name)) = self.step(d) {
+            out.push(s.names.text(name));
+            d = module;
         }
         out.push(s.text(d));
         out.reverse();

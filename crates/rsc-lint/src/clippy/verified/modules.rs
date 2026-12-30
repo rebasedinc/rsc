@@ -286,7 +286,7 @@ fn grouping(i: Node<'_>) -> Option<(usize, Span)> {
             .tokens()
             .filter(|(k, _)| matches!(k, Kind::Ident))
             .map(|(_, r)| r)
-            .last();
+            .next_back();
         if text.contains('{') || text.trim_end_matches(';').trim_end().ends_with('*') {
             None
         } else {

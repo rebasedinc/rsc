@@ -81,12 +81,21 @@ impl OwnedRevision {
                 reparsed: None,
             };
         }
-        let old = ParseRevision {
+        let old = self.borrowed();
+        Self::build(source, |bytes| old.changed(bytes))
+    }
+
+    /// Borrow the file and its grammar entries for a temporary edit. An included expression has a different grammar.
+    pub fn as_file(&self) -> Option<ParseRevision<'_>> {
+        (self.data.tables.grammar == Grammar::Items).then(|| self.borrowed())
+    }
+
+    fn borrowed(&self) -> ParseRevision<'_> {
+        ParseRevision {
             tree: self.tree(),
             points: self.data.points.clone(),
             reparsed: self.reparsed.clone(),
-        };
-        Self::build(source, |bytes| old.changed(bytes))
+        }
     }
 
     fn build(source: Vec<u8>, parse: impl FnOnce(&[u8]) -> ParseRevision<'_>) -> Self {

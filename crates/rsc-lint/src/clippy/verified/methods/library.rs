@@ -105,7 +105,7 @@ pub(super) fn method<'a>(body: &Body<'a>, call: &Call<'a>, out: &mut Output) {
 
 /// The checks of a call of a path.
 pub(super) fn function<'a>(body: &Body<'a>, n: Node<'a>, path: Node<'a>, args: &[Node<'a>], out: &mut Output) {
-    let Some(name) = path.tokens().filter(|(k, _)| *k == Kind::Ident).last().map(|(_, r)| r) else {
+    let Some(name) = path.tokens().rfind(|(k, _)| *k == Kind::Ident).map(|(_, r)| r) else {
         return;
     };
     passed(args, out);

@@ -467,7 +467,7 @@ impl<'a> SyntaxNode<'a> {
     }
 
     /// Visits the physical tokens of this subtree in source order. Each range uses file byte coordinates.
-    pub fn tokens(self) -> impl Iterator<Item = (Kind, Range<usize>)> + 'a {
+    pub fn tokens(self) -> impl DoubleEndedIterator<Item = (Kind, Range<usize>)> + Clone + 'a {
         let record = self.record();
         (record.first..record.end).map(move |i| {
             let leaf = self.tree.tables.leaves[i as usize];

@@ -1,17 +1,15 @@
 //! What an editor can ask about a function while a person writes it. `«` and `»` mark the name at the cursor. Each
 //! answer follows from the rules of the language, written by hand.
 
-use std::ops::Range;
-
 use rsc_analysis::{
     Source,
-    draft::{Called, Defined, Draft, Drafts, Named, Spot, What, code},
+    draft::{Called, Defined, Draft, Drafts, File, Named, Spot, What, code},
     outline,
     store::{Places, Store},
     typed,
 };
 use rsc_resolve::{Input, expand::Expanded};
-use rsc_syntax::{Edition, parse};
+use rsc_syntax::{Edition, OwnedRevision, parse};
 
 const EDITION: Edition = Edition::E2024;
 
@@ -65,14 +63,14 @@ fn split(marked: &str) -> (&str, &str, &str) {
 }
 
 /// The draft of a marked text.
-fn draft(marked: &str) -> Draft {
+fn draft<T>(marked: &str, take: impl FnOnce(&Draft<'_>) -> T) -> T {
     let (before, typed, after) = split(marked);
     let cursor = before.len()..before.len() + typed.len();
-    drafted(&[before, typed, after].concat(), cursor)
-}
-
-fn drafted(text: &str, cursor: Range<usize>) -> Draft {
-    Draft::read("lib.rs", text, cursor, EDITION, &cfg, |draft, _| draft.clone()).expect("a draft")
+    let text = [before, typed, after].concat();
+    Draft::read("lib.rs", File::Text(&text, EDITION), cursor, &cfg, |draft, _| {
+        take(draft)
+    })
+    .expect("a draft")
 }
 
 /// Read a crate from its root file. It takes the macros of other crates from `store`.
@@ -105,11 +103,13 @@ fn linked() -> Store {
 }
 
 /// Ask about a marked draft of a file. The definitions come from its saved text.
-fn ask<T>(saved: &str, marked: &str, question: impl FnOnce(&mut Drafts<'_>, &Draft) -> T) -> T {
+fn ask<T>(saved: &str, marked: &str, question: impl FnOnce(&mut Drafts<'_>, &Draft<'_>) -> T) -> T {
     let store = linked();
     let saved = outline(saved.as_bytes(), &code(&parse(saved.as_bytes(), EDITION)));
     read("case", &saved, &["again", "other"], &store, |source| {
-        question(&mut Drafts::new(source, store.clone(), &cfg), &draft(marked))
+        draft(marked, |draft| {
+            question(&mut Drafts::new(source, store.clone(), &cfg), draft)
+        })
     })
 }
 
@@ -147,11 +147,18 @@ fn members(saved: &str, marked: &str) -> Option<String> {
 /// or its type, and the path of its import. The definitions come from the outline of the draft.
 fn scoped(marked: &str) -> String {
     let (_, typed, _) = split(marked);
-    let draft = draft(marked);
-    let saved = str::from_utf8(draft.outline().expect("a whole file")).expect("a text");
     let wanted = |name: &str| name.contains(typed);
     let far = |name: &str| (!typed.is_empty() && name.starts_with(typed)).then_some(0);
-    let offers = ask(saved, marked, |drafts, draft| drafts.offers(draft, &wanted, &far));
+    let offers = draft(marked, |draft| {
+        let store = linked();
+        read(
+            "case",
+            draft.outline().expect("a whole file"),
+            &["again", "other"],
+            &store,
+            |source| Drafts::new(source, store.clone(), &cfg).offers(draft, &wanted, &far),
+        )
+    });
     let names = offers.into_iter().flatten().map(|o| {
         let what = match o.what {
             What::Item(kind) => format!("{kind:?}"),
@@ -196,7 +203,9 @@ fn code_of_functions() {
         ("impl S { fn f(s: S) { S { a: s.«» b: 1 }; } fn g() {} }", None),
     ];
     for (marked, expected) in drafts {
-        assert_eq!(draft(marked).outline(), expected.map(str::as_bytes), "{marked}");
+        draft(marked, |d| {
+            assert_eq!(d.outline(), expected.map(str::as_bytes), "{marked}")
+        });
     }
 }
 
@@ -205,9 +214,13 @@ fn code_of_functions() {
 fn invalid_cursor() {
     let text = "fn café() {}";
     let end = text.find('é').expect("multibyte name") + 'é'.len_utf8();
+    let revision = OwnedRevision::new(text.as_bytes().to_vec(), EDITION);
     for range in [end..end - 2, end - 1..end, end..text.len() + 1] {
-        assert!(Draft::read("lib.rs", text, range, EDITION, &cfg, |_, _| ()).is_none());
+        assert!(Draft::read("lib.rs", File::Text(text, EDITION), range.clone(), &cfg, |_, _| ()).is_none());
+        assert!(Draft::read("lib.rs", File::Revision(&revision), range, &cfg, |_, _| ()).is_none());
     }
+    let invalid = OwnedRevision::new(vec![0xff], EDITION);
+    assert!(Draft::read("lib.rs", File::Revision(&invalid), 0..0, &cfg, |_, _| ()).is_none());
 }
 
 /// Mask only the conditions around this cursor. Reusing the first cursor's text would reveal a sibling or
@@ -217,6 +230,7 @@ fn hidden_cursors() {
     let outer = "#[cfg(windows)]";
     let inner = "#[cfg(os = \"é\")]";
     let source = format!("{outer} mod m {{ {inner} fn f() {{ café.left }} {inner} fn g() {{ café.right }} }}");
+    let revision = OwnedRevision::new(source.as_bytes().to_vec(), EDITION);
     for name in ["left", "right"] {
         let at = source.find(name).unwrap();
         let attribute = source.get(..at).unwrap().rfind(inner).unwrap();
@@ -229,12 +243,59 @@ fn hidden_cursors() {
             if len != 0 {
                 text.replace_range(range.clone(), "__at_the_cursor");
             }
-            Draft::read("lib.rs", &source, range, EDITION, &cfg, |_, tree| {
-                assert_eq!(tree.source(), text.as_bytes());
+            Draft::read("lib.rs", File::Revision(&revision), range.clone(), &cfg, |_, tree| {
+                assert_eq!(tree, &parse(text.as_bytes(), EDITION));
             })
+            .unwrap();
+            Draft::read(
+                "lib.rs",
+                File::Revision(&revision),
+                range.clone(),
+                &|_, _| Some(true),
+                |_, tree| {
+                    let mut enabled = source.clone();
+                    if len != 0 {
+                        enabled.replace_range(range, "__at_the_cursor");
+                    }
+                    assert_eq!(tree, &parse(enabled.as_bytes(), EDITION));
+                },
+            )
             .unwrap();
         }
     }
+}
+
+/// A temporary cursor edit must preserve the base revision. A stale grammar or an edit across recovery
+/// can change a diagnostic, a source position or the type of the receiver.
+#[test]
+fn revision_edits() {
+    let mut base = OwnedRevision::new(Vec::new(), EDITION);
+    for body in ["s.«is_»;", "s.«»", "own!(s.«is_»);", "if s.«»", "s.«is_»\n let x = 1;"] {
+        let marked = format!("{ITEMS}fn f(s: S) {{ {body} }}");
+        let (before, typed, after) = split(&marked);
+        let cursor = before.len()..before.len() + typed.len();
+        let source = [before, typed, after].concat();
+        base = base.update(source.as_bytes().to_vec());
+        let semi = if after.starts_with('\n') { ";" } else { "" };
+        let edited = [before, "__at_the_cursor", semi, after].concat();
+        ask(&source, &marked, |drafts, fresh| {
+            let wanted = |name: &str| name == "is_ok";
+            let expected = drafts.offers(fresh, &wanted, &|_| None).expect("method");
+            assert_eq!(expected.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["is_ok"]);
+            Draft::read("lib.rs", File::Revision(&base), cursor, &cfg, |draft, tree| {
+                assert_eq!(tree, &parse(edited.as_bytes(), EDITION), "{body}");
+                assert_eq!(draft.outline(), fresh.outline());
+                assert_eq!(drafts.offers(draft, &wanted, &|_| None), Some(expected));
+            })
+            .unwrap();
+        });
+        assert_eq!(base.tree(), parse(source.as_bytes(), EDITION));
+    }
+    let expr = OwnedRevision::expression(b"f()".to_vec(), EDITION);
+    Draft::read("lib.rs", File::Revision(&expr), 3..3, &cfg, |_, tree| {
+        assert_eq!(tree, &parse(b"f()", EDITION));
+    })
+    .unwrap();
 }
 
 /// Contract: the list after a `.`, a `Type::` or a `Trait::` holds the names that the compiler accepts there, also in a
@@ -291,6 +352,8 @@ fn names() {
         ("mod n { fn g() { super::super::«tak»; } }", None),
         ("use m::«»;", Some("Far Private")),
         ("use crate::{E::«», m};", Some("One Two")),
+        ("use crate::{m::{Far, Private}, E /* path */ ::«»};", Some("One Two")),
+        ("let s = S::new(1); s. /* method */ «is_»;", Some("is_ok")),
         ("use std::{mem, collections::{HashMap, «BTreeS»}};", Some("BTreeSet")),
         ("use ::std::collections::«BTreeS»;", Some("BTreeSet")),
         ("let a = ::«»;", Some("again core other std")),
@@ -363,11 +426,19 @@ fn method_import_limit() {
     );
     ask(&marked.replace(['«', '»'], ""), &marked, |drafts, draft| {
         for count in 99..=101 {
-            let far = |name: &str| match name {
-                "other" | "hidden" => Some(0),
-                _ => name.strip_prefix("pick")?.parse().ok().filter(|i| *i <= count),
+            // Each distant method needs one score. A method in scope needs none.
+            let scores = [const { std::cell::Cell::new(0) }; 102];
+            let far = |name: &str| {
+                if matches!(name, "other" | "hidden") {
+                    return Some(0);
+                }
+                let i: usize = name.strip_prefix("pick")?.parse().ok()?;
+                scores[i].set(scores[i].get() + 1);
+                (i <= count).then_some(i)
             };
             let offers = drafts.offers(draft, &|name| name == "pick0", &far).expect("methods");
+            assert_eq!(scores[0].get(), 0);
+            assert!(scores[1..].iter().all(|score| score.get() == 1));
             let methods = offers.into_iter().map(|o| (o.name, o.import));
             let near = [("pick0".to_owned(), None)];
             let imports = (1..=count.min(100)).map(|i| (format!("pick{i}"), Some("crate::m::Choices".to_owned())));
@@ -401,6 +472,8 @@ fn scopes() {
             "fn f() { «leaf»; let leaf = 1u8; }",
             "leaf Mod crate::leaf, leaf Fn crate::leaf, leaf Macro crate::leaf",
         ),
+        // The two dots of a range do not start a member path.
+        ("fn f(until: usize) { let _ = 0..«until»; }", "until Local usize"),
         // An item of a block hides that of the module.
         (
             "fn f() { { const Twig: u8 = 1; «Twig»; } }",
@@ -488,6 +561,11 @@ fn paths() {
             "mod fmt { pub struct Page; } mod n { fn f() { «fmt»::Debug; } }",
             "fmt Mod alloc::fmt (std::fmt)",
         ),
+        // The next name can come from a glob in the local module.
+        (
+            "mod pages { pub use other::deep::*; } mod n { fn f() { «pages»::Cave; } }",
+            "pages Mod crate::pages (crate::pages)",
+        ),
         // The module of a function has no path.
         ("fn g() { pub mod n { pub struct Apart; } } fn f() { «Apart»; }", ""),
         (
@@ -538,6 +616,33 @@ fn paths() {
     assert_eq!(scoped("#![no_std] fn f() { «Duratio»; }"), expected);
 }
 
+/// The best import can occur last. Two names of one definition must take only one place at the limit.
+#[test]
+fn ranked_imports() {
+    let items: String = (0..=101).map(|i| format!("pub struct Pick{i:03};")).collect();
+    let marked =
+        format!("mod a {{ {items} }} mod b {{ pub use super::a::Pick000 as Pick000Alias; }} fn f() {{ «Pick»; }}");
+    ask(&marked.replace(['«', '»'], ""), &marked, |drafts, draft| {
+        for alias in [false, true] {
+            let far = |name: &str| {
+                let first = name == "Pick101" || alias && name == "Pick000Alias";
+                name.starts_with("Pick").then_some(usize::from(!first))
+            };
+            let found = drafts.offers(draft, &|_| false, &far).expect("imports");
+            let first = if alias {
+                ["crate::b::Pick000Alias", "crate::a::Pick101"]
+            } else {
+                ["crate::a::Pick101", "crate::a::Pick000"]
+            };
+            let expected = first
+                .map(String::from)
+                .into_iter()
+                .chain((1..99).map(|i| format!("crate::a::Pick{i:03}")));
+            assert!(found.into_iter().map(|offer| offer.import).eq(expected.map(Some)));
+        }
+    });
+}
+
 /// Two readers can share definitions and have different imports. A path from the previous reader can
 /// name an unavailable crate or hide an alias that the current reader can import.
 #[test]
@@ -546,20 +651,21 @@ fn shared_imports() {
     let reader = store.clone();
     let root = store.known("crate other");
     assert!(std::ptr::eq(store.def(root), reader.def(root)));
-    let draft = draft("fn f() { «Grotto»; }");
-    let saved = draft.outline().expect("an outline");
-    let imports = |store: &Store, crates: &[&str]| {
-        read("case", saved, crates, store, |source| {
-            let mut drafts = Drafts::new(source, store.clone(), &cfg);
-            let far = |name: &str| (name == "Grotto").then_some(0);
-            let offers = drafts.offers(&draft, &|_| false, &far).expect("a list");
-            offers.into_iter().filter_map(|offer| offer.import).collect::<Vec<_>>()
-        })
-    };
-    assert_eq!(imports(&store, &["other", "again"]), ["other::Grotto"]);
-    assert_eq!(imports(&reader, &["again"]), ["again::other::Grotto"]);
-    assert!(imports(&reader, &[]).is_empty());
-    assert_eq!(imports(&store, &["other", "again"]), ["other::Grotto"]);
+    draft("fn f() { «Grotto»; }", |draft| {
+        let saved = draft.outline().expect("an outline");
+        let imports = |store: &Store, crates: &[&str]| {
+            read("case", saved, crates, store, |source| {
+                let mut drafts = Drafts::new(source, store.clone(), &cfg);
+                let far = |name: &str| (name == "Grotto").then_some(0);
+                let offers = drafts.offers(draft, &|_| false, &far).expect("a list");
+                offers.into_iter().filter_map(|offer| offer.import).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(imports(&store, &["other", "again"]), ["other::Grotto"]);
+        assert_eq!(imports(&reader, &["again"]), ["again::other::Grotto"]);
+        assert!(imports(&reader, &[]).is_empty());
+        assert_eq!(imports(&store, &["other", "again"]), ["other::Grotto"]);
+    });
 }
 
 /// Contract: code that a `cfg` attribute removes from the crate has the names that it has with the attribute gone. Defect:
@@ -581,9 +687,10 @@ fn other_platforms() {
     ];
     for (own, expected) in cases {
         let marked = [ITEMS, own].concat();
-        let draft = draft(&marked);
-        let host = str::from_utf8(draft.outline().expect("a whole file")).expect("a text");
-        assert_eq!(members(host, &marked).as_deref(), Some(expected), "{own}");
+        draft(&marked, |draft| {
+            let host = str::from_utf8(draft.outline().expect("a whole file")).expect("a text");
+            assert_eq!(members(host, &marked).as_deref(), Some(expected), "{own}");
+        });
     }
 }
 
@@ -625,6 +732,14 @@ fn open_items() {
             true,
         ),
         ("struct S; fn f(s: «S») { 1; } mod m { fn g() {} }", true),
+        (
+            "struct S; fn f() { let café = 3; } mod m { fn g(s: «S») { café; } }",
+            true,
+        ),
+        (
+            "struct S; fn f() { let café = 3; } mod m { fn g(s: «S») { café; } fn h() {} }",
+            false,
+        ),
         ("struct S; fn f() { 1; } fn new(s: «S») mod m { fn g() {} }", true),
         ("struct S; fn f() { 1; } mod m { fn g() {} const A: «S» }", true),
         ("struct New; fn f(s: «S») { 1; } mod m { fn g() {} }", false),
@@ -632,7 +747,7 @@ fn open_items() {
         ("struct S; fn f(a: u8) { «S» } mod m { fn g() {} }", false),
     ];
     for (marked, expected) in cases {
-        assert_eq!(draft(marked).continues(&outline), expected, "{marked}");
+        assert_eq!(draft(marked, |d| d.continues(&outline)), expected, "{marked}");
     }
 }
 
@@ -654,13 +769,12 @@ fn own_types() {
         "fn f<const N: usize>(s: S) {} fn g(s: S) { s.«» }",
     ];
     for case in cases {
-        let (start, _, end) = split(case);
-        let start = [ITEMS, start].concat();
+        let next = [ITEMS, case].concat();
         let names = ask(&saved, &before, |drafts, draft| {
             drafts.offers(draft, &|_| true, &|_| None).expect("the type is known");
-            let cursor = start.len()..start.len();
-            let next = drafted(&[&start, end].concat(), cursor);
-            drafts.offers(&next, &|name| name.contains("ok"), &|_| None)
+            self::draft(&next, |next| {
+                drafts.offers(next, &|name| name.contains("ok"), &|_| None)
+            })
         });
         let names: Vec<String> = names.into_iter().flatten().map(|offer| offer.name).collect();
         assert_eq!(names, ["ok", "is_ok"], "{case}");
@@ -739,6 +853,11 @@ fn calls() {
 fn locals() {
     let cases = [
         ("let a = 1u8; let b = &S::new(a);", "a: u8, b: &S"),
+        // The end of the module passes both item heads. Their starts still map to different definitions.
+        (
+            "mod n { pub fn one() -> u8 { 1 } pub fn two() -> bool { true } } let a = n::one(); let b = n::two();",
+            "a: u8, b: bool",
+        ),
         (
             "let a = vec![1]; let b = [true; 3]; let c = (E::One, 'c');",
             "a: Vec<i32>, b: [bool; 3], c: (E, char)",
