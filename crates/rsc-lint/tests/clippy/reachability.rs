@@ -241,6 +241,7 @@ fn checked(facts: &Crate<'_>, rule: &str, level: Level, minor: u32) -> Vec<(usiz
         crates: &[],
         macros: &[],
         library: None,
+        harness: false,
     };
     let code = rsc_analysis::Source::new(facts);
     let store = rsc_analysis::store::Store::standard();

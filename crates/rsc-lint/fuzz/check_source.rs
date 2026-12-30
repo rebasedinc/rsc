@@ -221,6 +221,7 @@ fn check_outlines(files: [&[u8]; 2]) {
             crates: &[],
             macros: &[],
             library: Some("fuzz"),
+            harness: false,
         };
         let code = Source::new(&expanded);
         let asked = |path: &str| path == asked;
@@ -270,6 +271,7 @@ fn crate_check(bytes: &[u8]) {
         crates: &[],
         macros: &[],
         library: None,
+        harness: false,
     };
     let code = Source::new(&expanded);
     let (hits, _) = check_crate(&facts, &code, Store::standard(), &package, |_| true, |_| Level::Warn);

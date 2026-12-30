@@ -26,6 +26,8 @@ pub struct Package<'a> {
     pub macros: &'a [&'a str],
     /// The name of a crate that others can link. Its check also gives its record.
     pub library: Option<&'a str>,
+    /// True when the compiler invocation uses `--test`. The flag `--cfg test` alone keeps the original entry point.
+    pub harness: bool,
 }
 
 /// A finding with its effective level, or the error of a file.

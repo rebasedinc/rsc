@@ -44,6 +44,7 @@ fn findings(probe: &Probe) -> Result<Findings, String> {
         macros: &[],
         // The record comes before the rules, and it changes no finding.
         library: Some("probe"),
+        harness: false,
     };
     let mut found = Findings::new();
     let code = Source::new(&code);

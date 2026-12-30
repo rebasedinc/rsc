@@ -44,11 +44,12 @@ pub(super) const ROWS: &[Row] = &[
 
 // A call of the `main` function of a program. A crate without the standard library can call it again.
 fn entered<'a>(body: &Body<'a>, call: Node<'a>, out: &mut Output) {
+    let package = body.krate.package;
+    if package.harness || package.library.is_some() || body.krate.no_std != Some(false) {
+        return;
+    }
     let path = first(call).filter(|p| p.kind() == N::Path && src(*p).ends_with("main"));
-    let root = body
-        .other(0)
-        .filter(|_| body.krate.no_std == Some(false) && body.krate.package.library.is_none());
-    let (Some(path), Some(root), None) = (path, root, arg(call)) else {
+    let (Some(path), Some(root), None) = (path, body.other(0), arg(call)) else {
         return;
     };
     let main = items(root.root).find(|i| form(*i) == Form::Fn && name(*i) == Some("main") && root.active(*i));

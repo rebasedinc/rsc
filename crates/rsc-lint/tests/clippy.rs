@@ -379,6 +379,7 @@ struct Case<'a> {
     files: &'a [(&'a str, &'a str)],
     edition: rsc_syntax::Edition,
     cfg: &'a dyn Fn(&str, Option<&str>) -> Option<bool>,
+    harness: bool,
     /// The text of the `clippy.toml`.
     config: &'a str,
     /// The marked format macros of the dependencies.
@@ -393,6 +394,7 @@ impl<'a> Case<'a> {
             files: &[],
             edition,
             cfg: &|_, _| Some(false),
+            harness: false,
             config: "",
             macros: &[],
         }
@@ -446,6 +448,7 @@ fn with_checked(
         crates: input.crates,
         macros: case.macros,
         library: None,
+        harness: case.harness,
     };
     let level = |e: rsc_lint::catalog::Entry<'_>| if selected(e.name) { Warn } else { Allow };
     let code = rsc_analysis::Source::new(&code);
@@ -1044,21 +1047,27 @@ fn shorthand_edits() {
     assert_eq!(edits, ["n", "f"]);
 }
 
-/// An active test can contain a function. Its calls to main and its parameter names escaped the test filter.
-/// A regular function in the same file still checks both rules.
+/// A nested function in a test escaped the test filter. A regular function still gets the name warning.
+/// Only `--test` replaces the entry point. The same `cfg(test)` with `--cfg test` must keep the recursion warning.
 #[test]
 fn nested_test_calls() {
     let source = "fn main() {}
         fn run(foo: u8) { main(); }
         #[test] fn example() { fn inner(foo: u8) { main(); } inner(1); }";
-    let case = Case {
-        cfg: &|name, _| Some(name == "test"),
-        ..Case::new(source, rsc_syntax::Edition::E2024)
+    let hits = |harness| {
+        let case = Case {
+            cfg: &|name, _| Some(name == "test"),
+            harness,
+            ..Case::new(source, rsc_syntax::Edition::E2024)
+        };
+        let mut found = Vec::new();
+        let selected = |rule: &str| matches!(rule, "clippy::main_recursion" | "clippy::disallowed_names");
+        with_checked(&case, selected, |h| found.push((h.rule, h.range)));
+        found
     };
-    let mut spans = Vec::new();
-    let selected = |rule: &str| matches!(rule, "clippy::main_recursion" | "clippy::disallowed_names");
-    with_checked(&case, selected, |h| spans.push(h.range));
-    assert_eq!(spans, [28..31, 39..43]);
+    let name = ("clippy::disallowed_names", 28..31);
+    assert_eq!(hits(false), [name.clone(), ("clippy::main_recursion", 39..43)]);
+    assert_eq!(hits(true), [name]);
 }
 
 /// Clippy requires review for a range expression. The preview treated it like a named range.

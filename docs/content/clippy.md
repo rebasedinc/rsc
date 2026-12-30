@@ -21,8 +21,11 @@ driver does in one build. A host calls it once for each build of a crate. No oth
 2. Read the crate with [`rsc_resolve::expand::Expanded::read`](parser.md#resolve-names-and-trace-macro-expansions). Supply the edition, the external crates and the host `cfg`. `Store::macro_at` gives the macros of the other crates.
    `facts()` gives the crate after the expansion of its macros. `written(&facts)` gives the files as the source writes them.
 3. Make an `rsc_analysis::Source` from `facts()`. The [types](#types-of-the-crate) come from it and from the store.
-4. Supply a `Package` with the minimum Rust minor version, `clippy.toml` settings, external crates and format macros.
-5. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
+4. Supply a `Package` with the minimum Rust minor and patch versions, `clippy.toml` settings, external crates and format macros.
+5. Set `Package::library` to `Some(name)` for a linkable library and `None` for an executable. Only a library supplies a dependency record.
+6. Set `Package::harness` to `true` if the compiler invocation uses `--test` and to `false` otherwise.
+   The harness replaces the entry point. A binary with only `--cfg test` keeps its own `main` and the `main_recursion` check.
+7. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
 
 One walk of each module file calls each rule that can be on. It also gives the rustc lint [`unreachable_pub`](#unreachable-public-items).
 Each `Finding` has the rule, the primary range, the message and the edits of the driver. `note` holds the reason that `clippy.toml` gives.
@@ -36,7 +39,7 @@ A rule that depends on another rule, such as `question_mark` on `question_mark_u
 `#[clippy::msrv]` sets the minimum version for its item. A rule stays silent where that version lacks its proposal.
 An `allow-*-in-tests` setting applies below `#[cfg(test)]`.
 A file with a syntax error gives its error and no finding. Syntax that only needs a nightly feature is no error.
-The check has no crate type, so a `pub` item of a binary counts as exported.
+The `unreachable_pub` check counts a `pub` item of a binary as exported.
 
 ## Discover rules
 
