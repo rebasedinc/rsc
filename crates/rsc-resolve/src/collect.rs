@@ -885,7 +885,7 @@ impl<'t> Attrs<'t> {
 pub(crate) enum Next<'s> {
     /// An external module: its candidate paths, and whether a `path` attribute names them.
     Module(Vec<String>, bool),
-    /// The selected branch of a `cfg_if!` or `cfg_select!` call with the places of its module.
+    /// A selected branch or forwarded item group with the places of its module.
     Branch(SyntaxTree<'s>, [String; 3]),
     /// No branch was active in the structural view.
     Empty,
@@ -899,6 +899,8 @@ pub(crate) struct Declared<'a, 's> {
     pub(crate) structural: bool,
     /// The path of the file that an `include!` put at a byte of the tree.
     pub(crate) included: &'a dyn Fn(usize) -> Option<&'a str>,
+    /// Whether a call at this path returned its source items unaltered.
+    pub(crate) forwarded: &'a dyn Fn(usize) -> bool,
     /// Each tree with the start of its item.
     pub(crate) found: Vec<(usize, Next<'s>)>,
     pub(crate) partial: Option<&'static str>,
@@ -931,8 +933,12 @@ impl Declared<'_, '_> {
                 _ => places,
             };
             if call {
+                let forwarded = || {
+                    let path = child(item, N::Path)?;
+                    (self.forwarded)(path.range().start).then(|| child(item, N::TokenTree))
+                };
                 if self.structural
-                    && let Some(branch) = select(item, self.cfg)
+                    && let Some(branch) = forwarded().or_else(|| select(item, self.cfg))
                 {
                     let next = match branch {
                         Some(n) => {

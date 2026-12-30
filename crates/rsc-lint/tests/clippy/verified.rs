@@ -97,6 +97,40 @@ fn changed_bindings() {
     assert!(hits("clippy::ifs_same_cond", source).is_empty());
 }
 
+/// A macro can forward a module under an active configuration. The written view lost the child file.
+/// Only the original declaration can supply the module path and its lint levels.
+#[test]
+fn forwarded_modules() {
+    let proxy = "use std::sync::Arc;
+pub struct Url;
+
+#[derive(Clone)]
+pub struct Custom {
+    func: Arc<dyn Fn(&Url) -> Option<crate::Result<Url>> + Send + Sync + 'static>,
+}
+";
+    for (body, expected) in [
+        ("$(#[cfg(not(wasm))] $i)*", true),
+        ("$(#[cfg(wasm)] $i)*", false),
+        ("$(#[allow(clippy::type_complexity)] $i)*", false),
+        ("$(#[path = \"other.rs\"] $i)*", false),
+        ("", false),
+    ] {
+        let root = format!(
+            "pub type Result<T> = core::result::Result<T, ()>;
+             macro_rules! choose {{ ($($i:item)*) => {{ {body} }} }}
+             choose! {{ #[cfg(test)] mod tests; mod proxy; }}"
+        );
+        let case = Case {
+            files: &[("proxy.rs", proxy), ("other.rs", "")],
+            ..Case::new(&root, Edition::E2024)
+        };
+        let mut found = Vec::new();
+        with_checked(&case, |r| r == "clippy::type_complexity", |hit| found.push(hit.range));
+        assert!(found.into_iter().eq(expected.then_some(84..155)), "{body}");
+    }
+}
+
 /// Counting spellings rewrote a new binding and borrowed a method result. Both edits failed with E0308.
 #[test]
 fn ref_binding() {

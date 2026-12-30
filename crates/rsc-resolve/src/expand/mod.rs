@@ -401,7 +401,7 @@ impl<'s> Expanded<'s> {
                 Ok(Some((file.id, tree)))
             };
             let included = origins::included(&self.streams, &self.included);
-            let loaded = Loaded::read(&self.root, &input, !self.observed, tree, included);
+            let loaded = Loaded::read(&self.root, &input, !self.observed, tree, included, |_, _| false);
             if source_bytes > 64 << 20 {
                 return Err(Error::Limit);
             }
@@ -961,6 +961,9 @@ impl<'s> Expanded<'s> {
             operands,
             observation: matched.observation,
             includes_source: matches!(callee, Callee::Eager("include")),
+            forwards_modules: parent.is_none()
+                && site.form == Form::Item
+                && matcher::forwards_modules(args, &stream.pieces, input.cfg),
             site: location,
             definition,
             depth,
@@ -1018,7 +1021,20 @@ impl<'s> Expanded<'s> {
         };
         let included = origins::included(&self.streams, &self.included);
         let included = |id, byte| included(id, byte).filter(|_| !written);
-        Loaded::read(&self.root, &self.input, written || !self.observed, tree, included)
+        let mut forwarded = BTreeSet::new();
+        if written {
+            for call in self.calls.iter().filter(|c| c.forwards_modules) {
+                forwarded.insert((call.site.file, call.site.range.start));
+            }
+        }
+        Loaded::read(
+            &self.root,
+            &self.input,
+            written || !self.observed,
+            tree,
+            included,
+            |id, at| forwarded.contains(&(id, at)),
+        )
     }
 
     /// Resolve the final token streams with the existing module owner. [`Expanded::written`] gives the effective

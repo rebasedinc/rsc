@@ -217,6 +217,7 @@ impl<'s> Loaded<'s> {
         structural: bool,
         mut load: impl FnMut(&str) -> expand::Read<(usize, SyntaxTree<'s>)>,
         included: impl Fn(usize, usize) -> Option<&'p str>,
+        forwarded: impl Fn(usize, usize) -> bool,
     ) -> Self {
         let mut files: Vec<(String, SyntaxTree<'s>)> = Vec::new();
         let mut links = BTreeMap::new();
@@ -245,6 +246,7 @@ impl<'s> Loaded<'s> {
                 cfg: input.cfg,
                 structural,
                 included: &|byte| included(id, byte),
+                forwarded: &|byte| forwarded(id, byte),
                 found: Vec::new(),
                 partial,
             };
@@ -336,7 +338,7 @@ impl<'s> Crate<'s> {
     /// Each tree holds the arguments of the standard macros ([`SyntaxTree::open`]).
     pub fn read(root: &str, input: &Input<'_>, load: &mut dyn FnMut(&str) -> Option<&'s [u8]>) -> Self {
         let mut tree = |path: &str| Ok(load(path).map(|bytes| (0, parse(bytes, input.edition))));
-        let loaded = Loaded::read(root, input, true, &mut tree, |_, _| None);
+        let loaded = Loaded::read(root, input, true, &mut tree, |_, _| None, |_, _| false);
         Self::from_loaded(loaded, input, None, |_| &[])
     }
 

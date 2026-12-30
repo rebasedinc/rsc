@@ -186,6 +186,39 @@ fn group_end(tokens: &[Piece], at: usize) -> Result<usize, Error> {
     Err(Error::Definition)
 }
 
+/// The source group can supply the module tree only if the macro returns each input item once, in order.
+/// A true configuration predicate changes neither the module path nor the lint levels.
+pub(super) fn forwards_modules(args: &[Piece], mut output: &[Piece], cfg: crate::collect::Cfg<'_>) -> bool {
+    if !args.iter().any(|p| p.text() == "mod") {
+        return false;
+    }
+    let mut source = args.iter();
+    while !output.is_empty() {
+        while word(output, 0) == "#" && word(output, 1) == "[" && word(output, 2) == "cfg" && word(output, 3) == "(" {
+            let Ok(end) = group_end(output, 3) else { return false };
+            let predicate: Vec<_> = output[4..end].iter().map(|p| (p.text(), p.kind)).collect();
+            if word(output, end + 1) != "]" || crate::collect::predicate(&predicate, cfg, 0) != Ok(Some(true)) {
+                return false;
+            }
+            output = &output[end + 2..];
+        }
+        if output.first().and_then(|p| p.invisible) != Some((Invisible::MetaVar(Fragment::Item), true)) {
+            return false;
+        }
+        let Ok(end) = group_end(output, 0) else { return false };
+        for piece in &output[1..end] {
+            if source
+                .next()
+                .is_none_or(|p| p.span() != piece.span() || p.text() != piece.text())
+            {
+                return false;
+            }
+        }
+        output = &output[end + 1..];
+    }
+    source.next().is_none()
+}
+
 struct Repeat {
     body: Range<usize>,
     separator: Option<usize>,
