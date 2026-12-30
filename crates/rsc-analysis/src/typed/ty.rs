@@ -321,7 +321,7 @@ pub(crate) enum Print<'p> {
     /// Each type by its name.
     Names,
     /// Each type by its path. A source edit has a place where local names can resolve.
-    Paths(&'p Paths, Option<At>),
+    Paths(&'p OnceCell<Paths>, Option<At>),
     /// Each type by its name, for an editor, in the code of an item. A function pointer has no ABI.
     Editor(D),
 }
@@ -392,7 +392,7 @@ pub(crate) fn text(w: &mut World<'_>, t: T, by: Print<'_>) -> Option<String> {
                 if w.cx.s.flag(d, LOCAL) {
                     name = local_path(w, d, name, source)?;
                 } else {
-                    let names = paths.to(&w.cx.s, d);
+                    let names = paths.get_or_init(|| w.paths()).to(&w.cx.s, d);
                     name = (names.len() > 1).then(|| names.join("::"))?;
                 }
             }

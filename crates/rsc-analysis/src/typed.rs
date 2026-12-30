@@ -814,12 +814,12 @@ impl<'a> Typed<'a> {
             return None;
         }
         let safe_call = checked && w.cx.s.t.def(sig) == 0;
-        let types = w.cx.s.t.args(sig).to_vec();
-        let (output, inputs) = types.split_first()?;
+        let (&output, inputs) = w.cx.s.t.args(sig).split_first()?;
+        let inputs = inputs.to_vec();
         Some(Signature {
             safe_call,
-            inputs: inputs.iter().map(|t| self.types.show(&mut w, *t)).collect(),
-            output: self.types.show(&mut w, *output),
+            inputs: inputs.into_iter().map(|t| self.types.show(&mut w, t)).collect(),
+            output: self.types.show(&mut w, output),
         })
     }
 
@@ -1369,17 +1369,13 @@ impl<'a> Typed<'a> {
     /// The diagnostic path includes the function that declares a local type.
     #[must_use]
     pub fn display_paths(&self, ty: &Ty) -> Option<String> {
-        self.printed(ty, ty::Print::Paths(self.paths(), None))
+        self.printed(ty, ty::Print::Paths(&self.types.paths, None))
     }
 
     /// Paths for a source edit. Use the short name in its own module. Check each path at the edit.
     #[must_use]
     pub fn source_paths(&self, ty: &Ty) -> Option<String> {
-        self.printed(ty, ty::Print::Paths(self.paths(), Some(self.at)))
-    }
-
-    fn paths(&self) -> &Paths {
-        self.types.paths.get_or_init(|| self.types.world.borrow().paths())
+        self.printed(ty, ty::Print::Paths(&self.types.paths, Some(self.at)))
     }
 
     fn printed(&self, ty: &Ty, by: ty::Print<'_>) -> Option<String> {
