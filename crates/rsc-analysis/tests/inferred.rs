@@ -47,12 +47,18 @@ fn ask_with<T>(
         root.descendants()
             .filter(|n| n.range().start <= range.start && range.end <= n.range().end)
     };
-    let item = nodes().filter(|n| n.kind() == N::Item).last().expect("an item");
     let expression = nodes()
         .find(|n| n.range() == range && n.kind() != N::Statement)
         .expect("a marked expression");
     let code = Source::new(&code);
     let types = Types::new(&facts, &code, store);
+    let item = nodes()
+        .fold(None, |owner, n| match n.kind() {
+            N::Item => Some(n),
+            N::Argument if types.moved(0, n, owner) => Some(n),
+            _ => owner,
+        })
+        .expect("a body");
     let typed = Typed::of(&types, 0, item).expect("an item with a body");
     question(&types, &typed, expression)
 }
