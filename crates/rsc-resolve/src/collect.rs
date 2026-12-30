@@ -670,10 +670,8 @@ fn attributed(node: SyntaxNode<'_>) -> bool {
 
 /// The attributes before byte `at` of `tree` that keep the code there out of the crate.
 pub fn hiding(tree: &SyntaxTree<'_>, at: usize, cfg: Cfg<'_>) -> Vec<std::ops::Range<usize>> {
-    let around = tree
-        .root()
-        .descendants()
-        .filter(|n| n.range().contains(&at) && attributed(*n));
+    let around = std::iter::successors(Some(tree.root()), |n| n.child_nodes().find(|c| c.range().contains(&at)))
+        .filter(|n| attributed(*n));
     let parts = around.flat_map(parts).filter(|(part, _)| part.contains(&at));
     let hides = |x: &SyntaxNode<'_>| x.range().end <= at && Attrs::of([*x], cfg, false).active != Some(true);
     parts

@@ -111,13 +111,14 @@ impl SyntaxTree<'_> {
     }
 
     fn opened(mut self, by: &By<'_>) -> Self {
-        if !self.opened {
+        // Only a token tree can receive new nodes. Keep the original tables for ordinary expressions.
+        if !self.opened && self.tables.nodes.iter().any(|n| n.kind == N::TokenTree) {
             let mut nodes = Vec::with_capacity(self.tables.nodes.len());
             graft(self.root(), 0, by, DEPTH, &mut nodes);
             nodes.shrink_to_fit();
             self.tables.nodes = Table::new(nodes, false);
-            self.opened = true;
         }
+        self.opened = true;
         self
     }
 }

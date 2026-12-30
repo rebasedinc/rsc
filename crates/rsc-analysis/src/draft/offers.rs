@@ -1,6 +1,6 @@
 //! The names that can complete the one at the cursor of a draft.
 
-use std::collections::BTreeSet;
+use std::{cell::OnceCell, collections::BTreeSet};
 
 use rsc_resolve::{Named, Visibility};
 use rsc_syntax::ast::Id;
@@ -84,7 +84,7 @@ pub(super) struct Holders {
     /// The inherent impls by the key of the self type.
     inherent: Map<u32, Vec<D>>,
     traits: Vec<D>,
-    paths: Paths,
+    paths: OnceCell<Paths>,
 }
 
 /// A name that a scope gives, and its definition or [`NO`].
@@ -111,7 +111,6 @@ impl World<'_> {
                 _ => {}
             }
         }
-        out.paths = self.paths();
         out
     }
 
@@ -293,10 +292,11 @@ impl World<'_> {
                 found.extend(all.map(|d| (order, length, name, d, Err(module))));
             }
         }
-        for (d, module, name) in &list.names.paths.0 {
+        let paths = list.names.paths.get_or_init(|| self.paths());
+        for (d, module, name) in &paths.0 {
             let name = s.names.text(*name);
             if let Some(order) = (list.far)(name).filter(|_| helps(d)) {
-                found.push((order, list.names.paths.to(s, *module).len(), name, *d, Ok(*module)));
+                found.push((order, paths.to(s, *module).len(), name, *d, Ok(*module)));
             }
         }
         found.sort_unstable();
@@ -304,7 +304,7 @@ impl World<'_> {
         let paths = found.into_iter().filter_map(|(_, _, name, d, module)| {
             let way = match module {
                 Err(module) => self.way(from, module)?,
-                Ok(module) => list.names.paths.to(s, module).join("::"),
+                Ok(module) => paths.to(s, module).join("::"),
             };
             seen.insert(d).then(|| (name.to_owned(), d, format!("{way}::{name}")))
         });
@@ -346,7 +346,7 @@ impl World<'_> {
 
     /// The path that imports an item for the code of a scope.
     fn import(&self, scope: Option<usize>, d: D, list: &Listing<'_>) -> Option<String> {
-        let path = list.names.paths.to(&self.cx.s, d);
+        let path = list.names.paths.get_or_init(|| self.paths()).to(&self.cx.s, d);
         if path.len() > 1 {
             return Some(path.join("::"));
         }

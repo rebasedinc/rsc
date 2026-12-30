@@ -5,7 +5,7 @@
 mod named;
 mod offers;
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use rsc_syntax::{
     Edition, Element, Kind as Token, NodeKind as N, SyntaxNode, SyntaxTree,
@@ -241,22 +241,27 @@ impl Draft {
         // A name at the end of a line stands before the `;` that nobody wrote yet.
         let line = after.trim_start_matches([' ', '\t', '\r']);
         let ends = line.starts_with('\n') && line.trim_start().starts_with(word);
-        let changed;
-        let (text, len) = if ended {
-            (source, 0)
+        let (mut text, len) = if ended {
+            (Cow::Borrowed(source.as_bytes()), 0)
         } else {
             let end = if ends { ";" } else { "" };
-            changed = [before, CURSOR, end, after].concat();
-            (changed.as_str(), CURSOR.len() + end.len())
+            (
+                Cow::Owned([before, CURSOR, end, after].concat().into_bytes()),
+                CURSOR.len() + end.len(),
+            )
         };
-        let tree = parse(text.as_bytes(), edition);
-        let hidden = rsc_resolve::hiding(&tree, cursor.start, cfg);
-        if !hidden.is_empty() {
-            let mut shown = source.as_bytes().to_vec();
-            for part in hidden {
-                shown.get_mut(part)?.fill(b' ');
+        let mut tree = parse(&text, edition);
+        // Each pass removes at least one attribute before the cursor. Keep only one tree and one edited buffer.
+        loop {
+            let hidden = rsc_resolve::hiding(&tree, cursor.start, cfg);
+            if hidden.is_empty() {
+                break;
             }
-            return Self::read(path, str::from_utf8(&shown).ok()?, cursor, edition, cfg, take);
+            drop(tree);
+            for part in hidden {
+                text.to_mut().get_mut(part)?.fill(b' ');
+            }
+            tree = parse(&text, edition);
         }
         let (mut item, mut node) = (None, tree.root());
         let (mut inside, mut generics, mut place) = (Vec::new(), Vec::new(), Place::Value);
@@ -314,9 +319,9 @@ impl Draft {
                 .filter(|n| n.kind() == N::Item)
                 .map(head)
                 .collect(),
-            outline: outline(text.as_bytes(), &code),
+            outline: outline(&text, &code),
             whole: whole(&tree),
-            text: text.get(start..end)?.to_owned(),
+            text: tree.root().slice(start..end)?.to_owned(),
             open: kept(open.start)..kept(open.end),
             inside,
             generics,
@@ -394,7 +399,8 @@ pub struct Drafts<'a> {
     words: (usize, usize),
     /// Each item by the number of its file and its first byte in the source: its place in the engine.
     places: Map<(u32, u32), (usize, usize)>,
-    names: Holders,
+    /// Only completion needs the index of methods and import paths.
+    names: Option<Holders>,
 }
 
 impl<'a> Drafts<'a> {
@@ -415,7 +421,7 @@ impl<'a> Drafts<'a> {
         Self {
             source,
             cfg,
-            names: world.holders(),
+            names: None,
             world: Some(world),
             words,
             places,
@@ -486,7 +492,7 @@ impl<'a> Drafts<'a> {
         wanted: &dyn Fn(&str) -> bool,
         far: &dyn Fn(&str) -> Option<usize>,
     ) -> Option<Vec<Offer>> {
-        let names = std::mem::take(&mut self.names);
+        let mut names = self.names.take();
         let offers = self.read(draft, |w, answers, at, tree| {
             let ast = w.src.ast(at.file);
             let at = w.within(at, draft.cursor);
@@ -512,7 +518,7 @@ impl<'a> Drafts<'a> {
                 name: whole.and_then(|id| w.place_name(at.file, id, answers)),
                 next: draft.next.as_deref().filter(|next| !next.is_empty()),
                 place: draft.place,
-                names: &names,
+                names: names.get_or_insert_with(|| w.holders()),
             };
             let Some(before) = &draft.before else {
                 let field = up.filter(|up| matches!(ast.get(*up).kind, A::FieldInit | A::PatField));

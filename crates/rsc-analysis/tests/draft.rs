@@ -204,6 +204,33 @@ fn invalid_cursor() {
     }
 }
 
+/// Mask only the conditions around this cursor. Reusing the first cursor's text would reveal a sibling or
+/// move the second cursor after the multibyte attribute.
+#[test]
+fn hidden_cursors() {
+    let outer = "#[cfg(windows)]";
+    let inner = "#[cfg(os = \"é\")]";
+    let source = format!("{outer} mod m {{ {inner} fn f() {{ café.left }} {inner} fn g() {{ café.right }} }}");
+    for name in ["left", "right"] {
+        let at = source.find(name).unwrap();
+        let attribute = source.get(..at).unwrap().rfind(inner).unwrap();
+        let mut expected = source.clone();
+        expected.replace_range(..outer.len(), &" ".repeat(outer.len()));
+        expected.replace_range(attribute..attribute + inner.len(), &" ".repeat(inner.len()));
+        for len in [0, name.len()] {
+            let range = at + name.len() - len..at + name.len();
+            let mut text = expected.clone();
+            if len != 0 {
+                text.replace_range(range.clone(), "__at_the_cursor");
+            }
+            Draft::read("lib.rs", &source, range, EDITION, &cfg, |_, tree| {
+                assert_eq!(tree.source(), text.as_bytes());
+            })
+            .unwrap();
+        }
+    }
+}
+
 /// Contract: the list after a `.`, a `Type::` or a `Trait::` holds the names that the compiler accepts there, also in a
 /// statement that is not complete. A type that is not known gives no list. Defect: the editor offers a name that does
 /// not compile, or it offers none while a person writes.
