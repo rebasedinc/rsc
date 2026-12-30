@@ -7,7 +7,7 @@ use rsc_analysis::{
     Source,
     draft::{Called, Defined, Draft, Drafts, Named, Spot, What, code},
     outline,
-    store::{Store, place},
+    store::{Places, Store},
     typed,
 };
 use rsc_resolve::{Input, expand::Expanded};
@@ -91,8 +91,8 @@ fn read<T>(name: &str, text: &[u8], crates: &[&str], store: &Store, ask: impl Fn
     ask(&Source::new(&expanded.facts()))
 }
 
-/// Ask about a marked draft of a file. The definitions come from its saved text.
-fn ask<T>(saved: &str, marked: &str, question: impl FnOnce(&mut Drafts<'_>, &Draft) -> T) -> T {
+/// The two dependencies of a draft. Only `again` needs `other`.
+fn linked() -> Store {
     let mut store = Store::standard();
     for (name, text, crates) in [("other", OTHER, &[][..]), ("again", AGAIN, &["other"])] {
         let record = |source: &Source<'_>| typed::record(name, source, store.clone()).expect("a record");
@@ -101,6 +101,12 @@ fn ask<T>(saved: &str, marked: &str, question: impl FnOnce(&mut Drafts<'_>, &Dra
         let root = store.load(name, load).expect("a crate");
         store.know(&format!("crate {name}"), root);
     }
+    store
+}
+
+/// Ask about a marked draft of a file. The definitions come from its saved text.
+fn ask<T>(saved: &str, marked: &str, question: impl FnOnce(&mut Drafts<'_>, &Draft) -> T) -> T {
+    let store = linked();
     let saved = outline(saved.as_bytes(), &code(&parse(saved.as_bytes(), EDITION)));
     read("case", &saved, &["again", "other"], &store, |source| {
         question(&mut Drafts::new(source, store.clone(), &cfg), &draft(marked))
@@ -341,6 +347,35 @@ fn imports() {
     }
 }
 
+/// Only the first 100 usable imports belong in the list. A hidden trait, a missing impl or a method in scope
+/// must not displace the last usable method.
+#[test]
+fn method_import_limit() {
+    let methods: String = (1..=101).map(|i| format!("fn pick{i}(&self) {{}}")).collect();
+    let marked = format!(
+        "struct S; impl S {{ fn pick0(&self) {{}} }}
+         mod m {{
+             trait Hidden {{ fn hidden(&self) {{}} }} impl Hidden for super::S {{}}
+             pub trait Other {{ fn other(&self) {{}} }}
+             pub trait Choices {{ fn pick0(&self) {{}} {methods} }} impl Choices for super::S {{}}
+         }}
+         fn f(s: S) {{ s.«pick»; }}"
+    );
+    ask(&marked.replace(['«', '»'], ""), &marked, |drafts, draft| {
+        for count in 99..=101 {
+            let far = |name: &str| match name {
+                "other" | "hidden" => Some(0),
+                _ => name.strip_prefix("pick")?.parse().ok().filter(|i| *i <= count),
+            };
+            let offers = drafts.offers(draft, &|name| name == "pick0", &far).expect("methods");
+            let methods = offers.into_iter().map(|o| (o.name, o.import));
+            let near = [("pick0".to_owned(), None)];
+            let imports = (1..=count.min(100)).map(|i| (format!("pick{i}"), Some("crate::m::Choices".to_owned())));
+            assert!(methods.eq(near.into_iter().chain(imports)), "{count} candidates");
+        }
+    });
+}
+
 /// Contract: a name without a path completes to what the compiler finds there: the locals, the items of each block and of
 /// the module, the macros, the crates, the prelude and the primitive types. The nearest one hides the others of its
 /// namespace. Defect: the editor offers a name that the code cannot use, or it misses one.
@@ -501,6 +536,30 @@ fn paths() {
     }
     let expected = "Duration Struct core::time::Duration (core::time::Duration)";
     assert_eq!(scoped("#![no_std] fn f() { «Duratio»; }"), expected);
+}
+
+/// Two readers can share definitions and have different imports. A path from the previous reader can
+/// name an unavailable crate or hide an alias that the current reader can import.
+#[test]
+fn shared_imports() {
+    let store = linked();
+    let reader = store.clone();
+    let root = store.known("crate other");
+    assert!(std::ptr::eq(store.def(root), reader.def(root)));
+    let draft = draft("fn f() { «Grotto»; }");
+    let saved = draft.outline().expect("an outline");
+    let imports = |store: &Store, crates: &[&str]| {
+        read("case", saved, crates, store, |source| {
+            let mut drafts = Drafts::new(source, store.clone(), &cfg);
+            let far = |name: &str| (name == "Grotto").then_some(0);
+            let offers = drafts.offers(&draft, &|_| false, &far).expect("a list");
+            offers.into_iter().filter_map(|offer| offer.import).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(imports(&store, &["other", "again"]), ["other::Grotto"]);
+    assert_eq!(imports(&reader, &["again"]), ["again::other::Grotto"]);
+    assert!(imports(&reader, &[]).is_empty());
+    assert_eq!(imports(&store, &["other", "again"]), ["other::Grotto"]);
 }
 
 /// Contract: code that a `cfg` attribute removes from the crate has the names that it has with the attribute gone. Defect:
@@ -778,6 +837,10 @@ fn types() {
 /// after an edit that nobody saved.
 #[test]
 fn named() {
+    let other = read("other", OTHER.as_bytes(), &[], &Store::standard(), |source| {
+        let record = typed::record("other", source, Store::standard()).expect("a record");
+        Places::read(record.places).expect("the places of other")
+    });
     let cases = [
         // The items of the crate: the path, then the text at the place.
         ("takes«»(1);", Some(("crate::takes", "takes(size"))),
@@ -894,11 +957,6 @@ fn named() {
         let saved = draft.replace(['«', '»'], "");
         let found = ask(&saved, &draft, |drafts, draft| drafts.named(draft, false));
         let outline = outline(saved.as_bytes(), &code(&parse(saved.as_bytes(), EDITION)));
-        let other = read("other", OTHER.as_bytes(), &[], &Store::standard(), |source| {
-            typed::record("other", source, Store::standard())
-                .expect("a record")
-                .places
-        });
         // A place without an expected text has at least one letter.
         let length = expected.map_or(0, |(_, text)| text.len()).max(1);
         let shown = found.map(|named| match named {
@@ -907,7 +965,7 @@ fn named() {
                 let text = match &at {
                     Some(Spot::Crate(file, at)) if file == "lib.rs" => &outline[*at..],
                     Some(Spot::Record(record, row)) if record == "other" => {
-                        &OTHER.as_bytes()[place(&other, *row).expect("a place").1..]
+                        &OTHER.as_bytes()[other.find(*row).expect("a place").1..]
                     }
                     _ => b"",
                 };

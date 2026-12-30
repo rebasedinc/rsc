@@ -2,11 +2,6 @@
 
 use crate::store::*;
 
-/// Each name of a public item of another crate, with the module that gives it the shortest path, in the order of the
-/// items. The shortest path of an item comes first.
-#[derive(Debug, Default)]
-pub(crate) struct Paths(pub(crate) Vec<(D, D, S)>);
-
 impl Paths {
     /// The names of the shortest path to a definition. One without a path has only its own name.
     pub(crate) fn to<'s>(&self, s: &'s Store, mut d: D) -> Vec<&'s str> {

@@ -6,7 +6,7 @@ use std::{fs, io, path::Path};
 
 use rsc_analysis::{
     SelfKind, Source, Ty, Typed, Types,
-    store::{BadRecord, NO, Record, Store},
+    store::{BadRecord, NO, Places, Record, Store},
     typed,
 };
 use rsc_resolve::{Input, Named, expand::Expanded};
@@ -1657,6 +1657,68 @@ fn record_bytes() {
     let mut places = words.map(u32::to_le_bytes).as_flattened().to_vec();
     places.extend_from_slice("a.rs\0é.rs".as_bytes());
     assert_eq!(record.places, places);
+    let note = Places::read(record.places).expect("two files");
+    assert_eq!(
+        [0, 1, 2, 3].map(|row| note.find(row)),
+        spots.map(|p| p.map(|(file, at)| (file, at as usize)))
+    );
+    assert_eq!(note.find(4), None);
+    places[8] = 2;
+    assert_eq!(Places::read(places.clone()).err(), Some(BadRecord::Table("places")));
+    places[8] = 0;
+    places.pop();
+    places.push(0xff);
+    assert_eq!(Places::read(places).err(), Some(BadRecord::Table("places")));
+}
+
+/// A comment can move a definition without changing its type. Reusing the type digest for navigation
+/// would open the previous position after the edit or after undo.
+#[test]
+fn record_locations() {
+    let make = |text| {
+        check_record::with(text, &Store::standard(), |_, code| {
+            typed::record("used", code, Store::standard()).expect("a public item")
+        })
+    };
+    let before = make("pub struct A;");
+    let after = make("// hi\npub struct A;");
+    assert_eq!(before.types, after.types);
+    let old = Places::read(before.places).expect("original places");
+    let new = Places::read(after.places).expect("new places");
+    for (places, at) in [(&old, 11), (&new, 17), (&old, 11)] {
+        assert_eq!(places.find(1), Some(("lib.rs", at)));
+    }
+}
+
+/// An external row must match its named record and arity. A shorter dependency can redirect a reexport
+/// to the next record. Repeated loads must keep the result of both successful and failed links.
+#[test]
+fn external_rows() {
+    let reexport = |store: &Store| {
+        check_record::with("pub use inner::Part;", store, |_, code| {
+            typed::record("used", code, store.clone()).expect("a reexport").types
+        })
+    };
+    let mut original = store_of(&[("inner", "pub mod Part {}")]);
+    let used = reexport(&original);
+    let mut short = store_of(&[("inner", " "), ("next", " ")]);
+    let mut reads = 0;
+    let mut read = |_: &str| {
+        reads += 1;
+        Some(used.as_slice())
+    };
+    assert_eq!(short.load("used", &mut read), Err(BadRecord::Missing));
+    assert_eq!(short.load("used", &mut read), Err(BadRecord::Missing));
+    assert_eq!(Store::standard().load("inner", &mut read), Err(BadRecord::Missing));
+    let first = original.count();
+    for (name, root) in [("left", first), ("right", first + 1), ("left", first)] {
+        assert_eq!(original.load(name, &mut read), Ok(root));
+    }
+    assert_eq!(reads, 4);
+
+    let generic = reexport(&store_of(&[("inner", "pub struct Part<T>(pub T);")]));
+    let mut plain = store_of(&[("inner", "pub struct Part;")]);
+    assert_eq!(plain.load("used", &mut |_| Some(&generic)), Err(BadRecord::Missing));
 }
 
 /// Contract: a damaged record gives an error, or types without a panic. Defect: a file that a crash or a full disk

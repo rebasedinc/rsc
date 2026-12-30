@@ -5,7 +5,7 @@
 mod named;
 mod offers;
 
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, cell::OnceCell, ops::Range};
 
 use rsc_syntax::{
     Edition, Element, Kind as Token, NodeKind as N, SyntaxNode, SyntaxTree,
@@ -27,7 +27,7 @@ use crate::{
 };
 
 pub use named::Named;
-use offers::{Holders, Listing};
+use offers::Listing;
 pub use offers::{IMPORTS, Offer, What};
 
 /// The name that stands for the one at the cursor. No crate defines it.
@@ -363,7 +363,7 @@ impl Draft {
 pub enum Spot {
     /// A file of the crate, and the first byte of the name in the outline of that file.
     Crate(String, usize),
-    /// The name of the record of another crate, and the number of the definition there ([`place`]).
+    /// The record name and definition number in another crate. Use [`Places::find`] to locate the definition.
     Record(String, u32),
 }
 
@@ -399,8 +399,8 @@ pub struct Drafts<'a> {
     words: (usize, usize),
     /// Each item by the number of its file and its first byte in the source: its place in the engine.
     places: Map<(u32, u32), (usize, usize)>,
-    /// Only completion needs the index of methods and import paths.
-    names: Option<Holders>,
+    /// Paths depend on the crates that this source can name.
+    paths: OnceCell<Paths>,
 }
 
 impl<'a> Drafts<'a> {
@@ -421,7 +421,7 @@ impl<'a> Drafts<'a> {
         Self {
             source,
             cfg,
-            names: None,
+            paths: OnceCell::new(),
             world: Some(world),
             words,
             places,
@@ -492,7 +492,7 @@ impl<'a> Drafts<'a> {
         wanted: &dyn Fn(&str) -> bool,
         far: &dyn Fn(&str) -> Option<usize>,
     ) -> Option<Vec<Offer>> {
-        let mut names = self.names.take();
+        let paths = std::mem::take(&mut self.paths);
         let offers = self.read(draft, |w, answers, at, tree| {
             let ast = w.src.ast(at.file);
             let at = w.within(at, draft.cursor);
@@ -518,7 +518,7 @@ impl<'a> Drafts<'a> {
                 name: whole.and_then(|id| w.place_name(at.file, id, answers)),
                 next: draft.next.as_deref().filter(|next| !next.is_empty()),
                 place: draft.place,
-                names: names.get_or_insert_with(|| w.holders()),
+                paths: &paths,
             };
             let Some(before) = &draft.before else {
                 let field = up.filter(|up| matches!(ast.get(*up).kind, A::FieldInit | A::PatField));
@@ -547,7 +547,7 @@ impl<'a> Drafts<'a> {
             let before: Vec<&str> = before.iter().map(String::as_str).collect();
             found.or_else(|| w.after_path(at, &before, &list))
         });
-        self.names = names;
+        self.paths = paths;
         offers.flatten()
     }
 

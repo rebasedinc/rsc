@@ -36,7 +36,7 @@ impl std::error::Error for BadRecord {}
 pub struct Record {
     /// The names, the impls and the definitions. [`Store::load`] reads them.
     pub types: Vec<u8>,
-    /// The place of the name of each definition in `types`. [`place`] reads it.
+    /// The place of the name of each definition in `types`. [`Places::read`] reads it.
     pub places: Vec<u8>,
 }
 
@@ -64,21 +64,54 @@ impl Record {
     }
 }
 
-/// The path of the file with the name of a definition, and the first byte of the name there. `row` is the number of the
-/// definition in the record with these `places`. A definition that a macro of another crate gives has no place.
-#[must_use]
-pub fn place(places: &[u8], row: u32) -> Option<(&str, usize)> {
-    let word = |at: usize| Some(u32::from_le_bytes(*places.get(at * 4..)?.first_chunk()?) as usize);
-    let (row, rows) = (
-        row as usize,
-        word(1).filter(|_| places.starts_with(&FORMAT.to_le_bytes()))?,
-    );
-    let files = places.get(rows.checked_add(1)?.checked_mul(8)?..)?;
-    if row >= rows {
-        return None;
+/// The locations of one source revision. Keep this note with that revision, even when its types stay the same.
+#[derive(Debug)]
+pub struct Places {
+    bytes: Vec<u8>,
+    /// The first byte of each filename.
+    files: Vec<usize>,
+}
+
+impl Places {
+    /// Check the location note and index its NUL-separated filenames.
+    /// The header and each row hold two little-endian 32-bit words.
+    ///
+    /// # Errors
+    /// The version, row table, file numbers or UTF-8 text are invalid.
+    pub fn read(bytes: Vec<u8>) -> Result<Self, BadRecord> {
+        let mut text = bytes.as_slice();
+        let Some([FORMAT, count]) = take::<2>(&mut text, 1, BadRecord::Format)?.next() else {
+            return Err(BadRecord::Format);
+        };
+        let bad = BadRecord::Table("places");
+        let rows = take::<2>(&mut text, count, bad)?;
+        let names = str::from_utf8(text).map_err(|_| bad)?;
+        let mut at = bytes.len() - names.len();
+        let mut files = Vec::new();
+        for name in names.split('\0') {
+            if files.len() == rows.len().max(1) {
+                return Err(bad);
+            }
+            files.push(at);
+            at += name.len() + 1;
+        }
+        for [file, at] in rows {
+            if [file, at] != [NO; 2] && file as usize >= files.len() {
+                return Err(bad);
+            }
+        }
+        Ok(Self { bytes, files })
     }
-    let (file, at) = (word(2 + 2 * row)?, word(3 + 2 * row)?);
-    Some((str::from_utf8(files).ok()?.split('\0').nth(file)?, at))
+
+    /// The filename and byte of a definition. An unknown row or a definition without a source gives none.
+    #[must_use]
+    pub fn find(&self, row: u32) -> Option<(&str, usize)> {
+        let rows = self.bytes[8..self.files[0]].as_chunks::<4>().0.as_chunks::<2>().0;
+        let [file, at] = rows.get(row as usize)?.map(u32::from_le_bytes);
+        let (&start, rest) = self.files.get(file as usize..)?.split_first()?;
+        let end = rest.first().map_or(self.bytes.len(), |next| next - 1);
+        Some((str::from_utf8(&self.bytes[start..end]).ok()?, at as usize))
+    }
 }
 
 /// The first word of a record: `rsc`, then the version of the format.
@@ -223,7 +256,7 @@ impl Store {
         let names = Names::new(bytes.to_vec(), spans);
         let mut store = Self::new(terms, names, defs, lists.flatten().collect());
         let count = check(&store, known.clone())?;
-        store.known = known.map(|[s, d]| (s, d)).collect();
+        Arc::make_mut(&mut store.known).extend(known.map(|[s, d]| (s, d)));
         Ok((store, count))
     }
 
@@ -234,7 +267,7 @@ impl Store {
     pub fn read(bytes: &[u8]) -> Result<Self, BadRecord> {
         let (store, count) = Self::rows(bytes)?;
         let mut store = store.indexed(count);
-        store.records = vec![(store.names.add("std"), 0)];
+        Arc::make_mut(&mut store.records).push((store.names.add("std"), 0));
         Ok(store)
     }
 
@@ -254,37 +287,42 @@ impl Store {
         }
         // A record that needs itself finds this row.
         let at = self.records.len();
-        self.records.push((s, NO));
+        Arc::make_mut(&mut self.records).push((s, NO));
         let (from, _) = Self::rows(read(name).ok_or(BadRecord::Missing)?.as_ref())?;
-        let mut others: Map<S, D> = Map::default();
+        let mut others = Map::default();
         for def in from.defs.all().filter(|def| def.kind == Kind::Extern) {
             if let Entry::Vacant(other) = others.entry(def.name) {
-                other.insert(self.load(from.names.text(def.name), read)?);
+                let root = self.load(from.names.text(def.name), read)?;
+                other.insert(root..self.krate(root).1.min(self.count()));
             }
         }
         let first = self.count();
         let mut next = first;
         let mut defs = Vec::with_capacity(from.defs.len());
         for def in from.defs.all() {
-            defs.push(match others.get(&def.name) {
-                Some(other) if def.kind == Kind::Extern => {
-                    let d = other.saturating_add(def.before);
-                    let same = |d: &D| *d < first && [self.kind(*d) as u32, row(self.arity(*d))] == [def.flags, def.of];
-                    Some(d).filter(same).ok_or(BadRecord::Missing)?
+            if def.kind == Kind::Extern {
+                let other = &others[&def.name];
+                let d = other.start.saturating_add(def.before);
+                if d >= other.end || self.kind(d) as u32 != def.flags || row(self.arity(d)) != def.of {
+                    return Err(BadRecord::Missing);
                 }
-                _ => {
-                    next += 1;
-                    next - 1
-                }
-            });
+                defs.push(d);
+            } else {
+                defs.push(next);
+                next += 1;
+            }
         }
+        drop(others);
+        self.defs.added.edit().reserve((next - first) as usize);
         let mut copy = Copier::new(&from, self, defs);
         for d in (0..from.count()).filter(|d| from.kind(*d) != Kind::Extern) {
             let def = copy.facts(d);
             copy.to.define(def);
         }
+        drop(copy);
+        drop(from);
         self.index();
-        self.records[at].1 = first;
+        Arc::make_mut(&mut self.records)[at].1 = first;
         Ok(first)
     }
 
@@ -307,7 +345,7 @@ impl Store {
         known.sort_unstable();
         for (name, d) in known {
             let row = (copy.name(*name), copy.public(*d));
-            copy.to.known.insert(row.0, row.1);
+            Arc::make_mut(&mut copy.to.known).insert(row.0, row.1);
         }
         let mut impls: Vec<D> = (first..self.count()).filter(|d| self.kind(*d) == Kind::Impl).collect();
         loop {
@@ -353,6 +391,8 @@ struct Copier<'a> {
     exported: Vec<D>,
     /// The modules whose names another crate can use. Each other module only holds definitions.
     open: Map<D, ()>,
+    /// Copy item identities before the types, then write the items after the types in the record.
+    items: Vec<u32>,
 }
 
 impl<'a> Copier<'a> {
@@ -367,6 +407,7 @@ impl<'a> Copier<'a> {
             queue: Vec::new(),
             exported: Vec::new(),
             open: Map::default(),
+            items: Vec::new(),
         }
     }
 
@@ -437,49 +478,39 @@ impl<'a> Copier<'a> {
             || from.args(t).iter().any(|t| self.is_opaque(*t))
     }
 
-    fn terms(&mut self, l: L) -> L {
-        let terms: Vec<T> = self.from.list(l).iter().map(|t| self.term(*t)).collect();
-        self.to.add_list(&terms)
+    /// Names and terms add no list of their own.
+    fn list<const N: usize>(&mut self, l: L, copy: impl Fn(&mut Self, [u32; N]) -> [u32; N]) -> L {
+        let start = row(self.to.lists.len());
+        for &part in self.from.list(l).as_chunks().0 {
+            let words = copy(self, part);
+            self.to.lists.extend(&words);
+        }
+        L(start, l.1)
     }
 
     /// The facts of a definition with the numbers of the other store.
     fn facts(&mut self, d: D) -> Def {
         let (from, def) = (self.from, *self.from.def(d));
-        let (generics, items) = (from.list(def.generics).as_chunks().0, from.list(def.items));
-        let generics = generics
-            .iter()
-            .map(|[name, flag, default]| [self.name(*name), *flag, self.term(*default)]);
-        let generics: Vec<[u32; 3]> = generics.collect();
-        let items: Vec<u32> = match def.kind {
-            Kind::Mod => {
-                let items = items
-                    .as_chunks()
-                    .0
-                    .iter()
-                    .map(|[name, d]| [self.name(*name), self.public(*d)]);
-                items.collect::<Vec<_>>().into_flattened()
+        let generics = self.list(def.generics, |c, [name, flag, default]| {
+            [c.name(name), flag, c.term(default)]
+        });
+        let items = from.list(def.items);
+        self.items.clear();
+        self.items.reserve(items.len());
+        if def.kind == Kind::Mod {
+            for &[name, d] in items.as_chunks().0 {
+                let pair = [self.name(name), self.public(d)];
+                self.items.extend(pair);
             }
-            // No other crate can use a private item of an inherent impl.
-            Kind::Impl if def.of == NO => {
-                let items = items.iter().filter(|d| from.flag(**d, PUBLIC));
-                items.map(|d| self.def(*d)).collect()
+        } else {
+            for &item in items {
+                if def.kind != Kind::Impl || self.exported_item(def.of, item) {
+                    let item = self.def(item);
+                    self.items.push(item);
+                }
             }
-            // The trait gives the types of its functions and constants. An impl can only refine an `impl Trait`.
-            Kind::Impl => {
-                let refines = |d: &D| match from.def(*d) {
-                    Def {
-                        kind: Kind::Fn, of, ty, ..
-                    } if *of != NO && *ty != NO => {
-                        // A record does not repeat the types of another one, and it holds only functions that refine.
-                        from.kind(*of) == Kind::Extern || self.is_opaque(from.def(*of).ty)
-                    }
-                    item => item.kind == Kind::Type,
-                };
-                let items: Vec<D> = items.iter().copied().filter(refines).collect();
-                items.into_iter().map(|d| self.def(d)).collect()
-            }
-            _ => items.iter().map(|d| self.def(*d)).collect(),
-        };
+        }
+        let terms = |c: &mut Self, [t]: [T; 1]| [c.term(t)];
         Def {
             name: self.name(def.name),
             parent: self.def(def.parent),
@@ -490,11 +521,26 @@ impl<'a> Copier<'a> {
             },
             ty: self.term(def.ty),
             place: NO,
-            generics: self.to.add_list(generics.as_flattened()),
-            clauses: self.terms(def.clauses),
-            bounds: self.terms(def.bounds),
-            items: self.to.add_list(&items),
+            generics,
+            clauses: self.list(def.clauses, terms),
+            bounds: self.list(def.bounds, terms),
+            items: self.to.add_list(&self.items),
             ..def
+        }
+    }
+
+    /// An inherent impl gives public items. A trait impl gives types and methods that refine an `impl Trait`.
+    fn exported_item(&self, of: T, item: D) -> bool {
+        if of == NO {
+            return self.from.flag(item, PUBLIC);
+        }
+        let item = self.from.def(item);
+        match item.kind {
+            Kind::Fn if item.of != NO && item.ty != NO => {
+                let method = self.from.def(item.of);
+                method.kind == Kind::Extern || self.is_opaque(method.ty)
+            }
+            _ => item.kind == Kind::Type,
         }
     }
 }
@@ -550,7 +596,7 @@ fn check(store: &Store, mut known: impl Iterator<Item = [u32; 2]>) -> Result<usi
     }
     let is_term = |t: &u32| levels.get(*t as usize).is_some_and(|l| *l > 0);
     let is_type = |t: &u32| is_term(t) && !is_clause(t);
-    let initial = Terms::initial().words.own;
+    let initial = Terms::initial().words.added.linked;
     if words.range(0, initial.len()) != Some(initial.as_slice()) {
         return Err(BadRecord::Table("terms"));
     }

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use rsc_analysis::{
     Source, Types,
-    store::{BadRecord, Record, Store, place},
+    store::{BadRecord, Places, Record, Store},
     typed,
 };
 use rsc_resolve::{Crate, Input, expand::Expanded};
@@ -122,8 +122,10 @@ pub(crate) fn input(bytes: &[u8]) {
             words[at].copy_from_slice(value);
         }
     }
-    let [.., outside] = [0, 1, u32::MAX].map(|row| place(&places, row));
-    assert_eq!(outside, None);
+    if let Ok(places) = Places::read(places) {
+        let [.., outside] = [0, 1, u32::MAX].map(|row| places.find(row));
+        assert_eq!(outside, None);
+    }
     if let Ok(mut store) = used(&types) {
         let user = with(USER, &store, |facts, code| {
             let record = typed::record("user", code, store.clone()).expect("a complete record");

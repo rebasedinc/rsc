@@ -14,7 +14,7 @@ use rsc_syntax::{
 };
 
 pub use crate::lower::Source;
-use crate::{LocalKind, Locals, body::*, lower::*, solve::*, store::*, text::Paths};
+use crate::{LocalKind, Locals, body::*, lower::*, solve::*, store::*};
 
 mod certain;
 mod consts;

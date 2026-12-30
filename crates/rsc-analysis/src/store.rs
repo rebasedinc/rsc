@@ -4,8 +4,8 @@
 //! A term is a type, a constant or a clause: a head, raw numbers, then terms. Equal terms have one place, so a
 //! comparison is one integer comparison. No lifetime is stored, because type inference does not read it.
 //!
-//! A record holds the definitions of another crate, and [`Store::read`] reads it. The rows of the standard library are
-//! shared. Each copy owns the rows that it adds.
+//! A record holds the definitions of another crate, and [`Store::read`] reads it. Copies share the standard library and the
+//! linked records. Each solver adds its own rows.
 
 mod record;
 
@@ -13,10 +13,10 @@ use std::{
     collections::HashMap,
     hash::{BuildHasherDefault, Hasher},
     ops::{Index, IndexMut},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
-pub use record::{BadRecord, Record, place};
+pub use record::{BadRecord, Places, Record};
 
 /// A term: the place of its head in the words.
 pub type T = u32;
@@ -79,35 +79,56 @@ pub(crate) fn pair(a: u32, b: u32) -> u64 {
     u64::from(a) << 32 | u64::from(b)
 }
 
-/// Rows that several stores share, then the rows of this store.
+/// Link records once. Each solver then writes only to its own part.
+#[derive(Clone, Debug, Default)]
+struct Added<T> {
+    linked: Arc<T>,
+    local: Option<T>,
+}
+
+impl<T: Clone> Added<T> {
+    fn edit(&mut self) -> &mut T {
+        self.local.as_mut().unwrap_or_else(|| Arc::make_mut(&mut self.linked))
+    }
+}
+
+/// Each list or term belongs to one part of the table.
 #[derive(Clone, Debug)]
 struct Rows<R> {
     shared: Arc<Vec<R>>,
-    own: Vec<R>,
+    added: Added<Vec<R>>,
 }
 
 impl<R: Copy> Rows<R> {
     fn new(shared: Vec<R>) -> Self {
         Self {
             shared: shared.into(),
-            own: Vec::new(),
+            added: Added::default(),
         }
     }
 
     fn len(&self) -> usize {
-        self.shared.len() + self.own.len()
+        self.shared.len() + self.added.linked.len() + self.added.local.as_ref().map_or(0, Vec::len)
+    }
+
+    fn part(&self, i: usize) -> (&[R], usize) {
+        let Some(i) = i.checked_sub(self.shared.len()) else {
+            return (&self.shared, i);
+        };
+        match i.checked_sub(self.added.linked.len()) {
+            Some(i) => (self.added.local.as_deref().unwrap_or_default(), i),
+            None => (&self.added.linked, i),
+        }
     }
 
     fn get(&self, i: usize) -> Option<&R> {
-        (i < self.len()).then(|| &self[i])
+        let (rows, i) = self.part(i);
+        rows.get(i)
     }
 
-    /// Each list or term belongs to one part of the table.
     fn range(&self, at: usize, len: usize) -> Option<&[R]> {
-        match at.checked_sub(self.shared.len()) {
-            Some(at) => self.own.get(at..)?.get(..len),
-            None => self.shared.get(at..)?.get(..len),
-        }
+        let (rows, at) = self.part(at);
+        rows.get(at..)?.get(..len)
     }
 
     fn slice(&self, at: usize, len: usize) -> &[R] {
@@ -116,30 +137,35 @@ impl<R: Copy> Rows<R> {
 
     fn extend(&mut self, rows: &[R]) -> u32 {
         let at = row(self.len());
-        self.own.extend_from_slice(rows);
+        if !rows.is_empty() {
+            self.added.edit().extend_from_slice(rows);
+        }
         at
     }
 
     fn all(&self) -> impl Iterator<Item = &R> {
-        self.shared.iter().chain(&self.own)
+        self.shared
+            .iter()
+            .chain(self.added.linked.iter())
+            .chain(self.added.local.iter().flatten())
     }
 }
 
-impl<R> Index<usize> for Rows<R> {
+impl<R: Copy> Index<usize> for Rows<R> {
     type Output = R;
 
     fn index(&self, i: usize) -> &R {
-        match i.checked_sub(self.shared.len()) {
-            Some(i) => &self.own[i],
-            None => &self.shared[i],
-        }
+        let (rows, i) = self.part(i);
+        &rows[i]
     }
 }
 
-/// A store changes only its own rows.
-impl<R> IndexMut<usize> for Rows<R> {
+impl<R: Copy> IndexMut<usize> for Rows<R> {
     fn index_mut(&mut self, i: usize) -> &mut R {
-        &mut self.own[i - self.shared.len()]
+        let end = self.len();
+        let rows = self.added.edit();
+        let first = end - rows.len();
+        &mut rows[i - first]
     }
 }
 
@@ -147,7 +173,7 @@ impl<R> IndexMut<usize> for Rows<R> {
 #[derive(Clone, Debug, Default)]
 struct Table {
     shared: Arc<[u32]>,
-    own: Vec<u32>,
+    added: Added<Vec<u32>>,
     count: usize,
 }
 
@@ -182,30 +208,35 @@ impl Table {
     }
 
     fn find(&self, hash: u64, same: impl Fn(u32) -> bool) -> Option<u32> {
-        // Most finds give a row of this store.
-        let shared = || Self::probe(&self.shared, hash, &same);
-        Self::probe(&self.own, hash, &same).or_else(|_| shared()).ok()
+        self.added
+            .local
+            .as_ref()
+            .and_then(|slots| Self::probe(slots, hash, &same).ok())
+            .or_else(|| Self::probe(&self.added.linked, hash, &same).ok())
+            .or_else(|| Self::probe(&self.shared, hash, same).ok())
     }
 
     /// Add a place that is not in the table. `hash` gives the hash of each place.
     fn add(&mut self, at: u32, hash: impl Fn(u32) -> u64) {
-        if self.count * 2 >= self.own.len() {
-            let old = std::mem::take(&mut self.own);
-            let slots = if old.is_empty() { 1 << 10 } else { old.len() * 2 };
-            self.own = vec![NO; slots];
-            self.count = 0;
-            old.into_iter()
-                .filter(|at| *at != NO)
-                .for_each(|at| self.set(at, hash(at)));
+        let slots = self.added.edit();
+        let set = |slots: &mut [u32], at| {
+            if let Err(free) = Self::probe(slots, hash(at), |_| false) {
+                slots[free] = at;
+            }
+        };
+        if self.count * 2 >= slots.len() {
+            // A small crate or a single draft often needs at most 32 entries.
+            let size = (slots.len() * 2).max(64);
+            let old = std::mem::replace(slots, vec![NO; size]);
+            old.into_iter().filter(|at| *at != NO).for_each(|at| set(slots, at));
         }
-        self.set(at, hash(at));
+        set(slots, at);
+        self.count += 1;
     }
 
-    fn set(&mut self, at: u32, hash: u64) {
-        if let Err(free) = Self::probe(&self.own, hash, |_| false) {
-            self.own[free] = at;
-            self.count += 1;
-        }
+    fn start(&mut self) {
+        self.added.local = Some(Vec::new());
+        self.count = 0;
     }
 }
 
@@ -379,18 +410,19 @@ impl Terms {
 
     /// Keep the slots of the definitions separate. A draft can then drop its slots without indexing the definitions again.
     pub(crate) fn keep(&mut self) -> (usize, usize) {
-        self.definitions = std::mem::take(&mut self.table.own);
+        self.definitions = std::mem::take(self.table.added.edit());
         self.table.count = 0;
         self.stack = Vec::new();
-        (self.words.own.len(), self.words.own.capacity())
+        let words = self.words.added.edit();
+        (words.len(), words.capacity())
     }
 
     /// Drop the terms of the draft and return any extra space that its words needed.
     pub(crate) fn release(&mut self, (len, capacity): (usize, usize)) {
-        self.words.own.truncate(len);
-        self.words.own.shrink_to(capacity);
-        self.table.own = Vec::new();
-        self.table.count = 0;
+        let words = self.words.added.edit();
+        words.truncate(len);
+        words.shrink_to(capacity);
+        self.table.start();
         self.stack = Vec::new();
     }
 
@@ -519,14 +551,13 @@ impl Terms {
             .find(hash, same)
             .or_else(|| Table::probe(&self.definitions, hash, same).ok());
         let at = found.unwrap_or_else(|| {
-            let at = self.words.extend(&[head]);
-            self.words.extend(parts);
+            let at = row(self.words.len());
+            let words = self.words.added.edit();
+            words.reserve(1 + parts.len());
+            words.push(head);
+            words.extend_from_slice(parts);
             let words = &self.words;
             let hash = |at: u32| Fx::of(words.slice(at as usize, 1 + (words[at as usize] >> SIZE) as usize));
-            // A draft indexes only one item. Start with room for 32 terms.
-            if !self.definitions.is_empty() && self.table.own.is_empty() {
-                self.table.own = vec![NO; 64];
-            }
             self.table.add(at, hash);
             at
         });
@@ -831,6 +862,28 @@ impl Def {
     }
 }
 
+/// Public names in definition order. The shortest path to each definition comes first.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Paths(pub(crate) Arc<Vec<(D, D, S)>>);
+
+/// Only a completion on a type or a value needs this index.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Holders {
+    inherent: Vec<(u32, D)>,
+    /// The trait and name of each stable method in declaration order.
+    pub(crate) methods: Vec<(D, S)>,
+}
+
+impl Holders {
+    pub(crate) fn inherent(&self, key: u32) -> impl Iterator<Item = D> {
+        let start = self.inherent.partition_point(|item| item.0 < key);
+        self.inherent[start..]
+            .iter()
+            .take_while(move |item| item.0 == key)
+            .map(|item| item.1)
+    }
+}
+
 /// The derived tables. A record does not hold them.
 #[derive(Clone, Debug, Default)]
 struct Tables {
@@ -842,6 +895,21 @@ struct Tables {
     of_traits: Map<S, D>,
     /// The type and the value that a name of a module, an enum or a trait gives.
     children: Map<u64, [D; 2]>,
+    holders: OnceLock<Holders>,
+    paths: OnceLock<(Vec<D>, Paths)>,
+}
+
+impl Tables {
+    fn name_items(&mut self, d: D, defs: &Rows<Def>, lists: &Rows<u32>) {
+        for &item in defs[d as usize].items.in_rows(lists) {
+            self.children.insert(pair(d, defs[item as usize].name), [item; 2]);
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.holders.take();
+        self.paths.take();
+    }
 }
 
 /// The definitions, their types and their names.
@@ -854,12 +922,11 @@ pub struct Store {
     defs: Rows<Def>,
     lists: Rows<u32>,
     /// The definitions that the compiler knows by name, then the root of each crate.
-    known: Map<S, D>,
-    /// The name of each record and its first definition. [`NO`] stands for a record that failed. The crate itself has no
-    /// name.
-    records: Vec<(S, D)>,
+    known: Arc<Map<S, D>>,
+    /// Each record and its first definition. [`NO`] marks a failed record or a crate without a name.
+    records: Arc<Vec<(S, D)>>,
     shared: Arc<Tables>,
-    own: Tables,
+    added: Added<Tables>,
     /// The next definition with the same key in `impls`, `inherent` or `of_traits`. Each one has at most one key.
     next: Rows<D>,
 }
@@ -883,10 +950,10 @@ impl Store {
             names,
             defs: Rows::new(defs),
             lists: Rows::new(lists),
-            known: Map::default(),
-            records: Vec::new(),
+            known: Arc::default(),
+            records: Arc::default(),
             shared: Arc::default(),
-            own: Tables::default(),
+            added: Added::default(),
             next: Rows::new(Vec::new()),
         }
     }
@@ -896,8 +963,8 @@ impl Store {
         self.t.index(count);
         self.names.index();
         self.index();
-        self.shared = std::mem::take(&mut self.own).into();
-        self.next = Rows::new(std::mem::take(&mut self.next.own));
+        self.shared = std::mem::take(&mut self.added.linked);
+        self.next.shared = std::mem::take(&mut self.next.added.linked);
         self
     }
 
@@ -936,6 +1003,9 @@ impl Store {
 
     /// A definition of this store, to change its facts.
     pub fn change(&mut self, d: D) -> &mut Def {
+        if self.added.local.is_none() && !self.records.is_empty() {
+            self.added.edit().invalidate();
+        }
         &mut self.defs[d as usize]
     }
 
@@ -974,7 +1044,7 @@ impl Store {
     /// crate for its root.
     pub fn know(&mut self, name: &str, d: D) {
         let name = self.names.add(name);
-        self.known.entry(name).or_insert(d);
+        Arc::make_mut(&mut self.known).entry(name).or_insert(d);
     }
 
     /// Whether a path leads into a crate that [`Self::know`] has without a definition: a crate of procedural macros.
@@ -995,30 +1065,50 @@ impl Store {
     /// The definitions of the crate itself start here.
     pub(crate) fn start(&mut self) -> D {
         let first = self.count();
-        self.records.push((NO, first));
+        if self.added.local.is_some() {
+            Arc::make_mut(&mut self.records).push((NO, first));
+            return first;
+        }
+        self.t.words.added.local = Some(Vec::new());
+        self.t.table.start();
+        self.names.spans.added.local = Some(Vec::new());
+        self.names.text.added.local = Some(Vec::new());
+        self.names.table.start();
+        self.defs.added.local = Some(Vec::new());
+        self.lists.added.local = Some(Vec::new());
+        self.next.added.local = Some(Vec::new());
+        self.added.local = Some(Tables::default());
         first
+    }
+
+    fn records(&self) -> impl Iterator<Item = (S, D)> {
+        let local = self
+            .defs
+            .added
+            .local
+            .as_ref()
+            .map(|defs| (NO, self.count() - row(defs.len())));
+        self.records.iter().copied().chain(local)
     }
 
     /// The first definition of the crate of a definition, and the first one that this crate cannot name, because it does
     /// not know the crates that use it.
     pub(crate) fn krate(&self, d: D) -> (D, D) {
-        let (own, later) = self
-            .records
-            .iter()
-            .map(|r| r.1)
-            .partition::<Vec<D>, _>(|first| *first <= d);
-        (
-            own.into_iter().max().unwrap_or(0),
-            later.into_iter().min().unwrap_or(NO),
-        )
+        self.records().fold((0, NO), |(start, end), (_, first)| {
+            if first <= d {
+                (start.max(first), end)
+            } else {
+                (start, end.min(first))
+            }
+        })
     }
 
     /// The name of the record that holds a definition, and the number of the definition there. The last record that starts
     /// before the definition holds it. The standard library and the crate itself have no name.
     #[must_use]
     pub fn recorded(&self, d: D) -> (S, u32) {
-        let records = self.records.iter().filter(|r| r.1 <= d);
-        let (name, first) = *records.max_by_key(|r| r.1).unwrap_or(&(NO, 0));
+        let records = self.records().filter(|r| r.1 <= d);
+        let (name, first) = records.max_by_key(|r| r.1).unwrap_or((NO, 0));
         (name, d - first)
     }
 
@@ -1047,7 +1137,7 @@ impl Store {
         let mut parts = path.split("::");
         let first = parts.next().unwrap_or_default();
         let root = match first.strip_prefix('$').map(str::parse) {
-            Some(Ok(root)) if self.records.iter().any(|(_, first)| *first == root) => root,
+            Some(Ok(root)) if self.records().any(|(_, first)| first == root) => root,
             _ => self.known(&format!("crate {first}")),
         };
         parts.fold(root, |at, part| {
@@ -1101,37 +1191,74 @@ impl Store {
 
     // The derived tables.
 
-    /// The type and the value that a name of a module, an enum or a trait gives.
-    pub(crate) fn children(&self, at: D, name: S) -> Option<[D; 2]> {
-        let key = pair(at, name);
-        self.own
-            .children
-            .get(&key)
-            .or_else(|| self.shared.children.get(&key))
+    /// Reuse paths only for the same ordered roots. A different prelude or extern list gets its own paths.
+    pub(crate) fn public_paths(&self, roots: &[D], build: impl Fn() -> Paths) -> Paths {
+        let (held, paths) = self.added.linked.paths.get_or_init(|| (roots.to_vec(), build()));
+        if held == roots { paths.clone() } else { build() }
+    }
+
+    /// Discover methods once per part, in definition order.
+    pub(crate) fn holders(&self) -> impl Iterator<Item = &Holders> {
+        let std = row(self.defs.shared.len());
+        let linked = std + row(self.defs.added.linked.len());
+        let parts = [(0..std, &*self.shared), (std..linked, &*self.added.linked)];
+        let local = self.added.local.as_ref().map(|tables| (linked..self.count(), tables));
+        parts.into_iter().chain(local).map(|(range, tables)| {
+            tables.holders.get_or_init(|| {
+                let mut out = Holders::default();
+                for d in range {
+                    let def = self.def(d);
+                    match def.kind {
+                        Kind::Impl if def.of == NO && def.ty != NO => out.inherent.push((self.key(def.ty), d)),
+                        Kind::Trait => {
+                            let items = self.items(d).iter().map(|item| self.def(*item));
+                            let methods =
+                                items.filter(|item| item.flags & (METHOD | UNSTABLE) == METHOD && item.name != NO);
+                            out.methods.extend(methods.map(|item| (d, item.name)));
+                        }
+                        _ => {}
+                    }
+                }
+                out.inherent.sort_unstable();
+                out
+            })
+        })
+    }
+
+    /// The newest entry for a key, including earlier records and the standard library.
+    fn entry<T: Copy>(&self, find: impl Fn(&Tables) -> Option<&T>) -> Option<T> {
+        self.added
+            .local
+            .as_ref()
+            .and_then(&find)
+            .or_else(|| find(&self.added.linked))
+            .or_else(|| find(&self.shared))
             .copied()
     }
 
+    /// The type and the value that a name of a module, an enum or a trait gives.
+    pub(crate) fn children(&self, at: D, name: S) -> Option<[D; 2]> {
+        self.entry(|tables| tables.children.get(&pair(at, name)))
+    }
+
     /// The definitions behind the first one with a key.
-    fn chain(&self, own: Option<&D>, shared: Option<&D>) -> impl Iterator<Item = D> {
-        let known = |d: D| Some(d).filter(|d| *d != NO);
-        std::iter::successors(own.or(shared).copied(), move |d| known(self.next[*d as usize]))
+    fn chain(&self, first: Option<D>) -> impl Iterator<Item = D> {
+        std::iter::successors(first, |d| Some(self.next[*d as usize]).filter(|d| *d != NO))
     }
 
     /// The impls of a trait for a key of the self type.
     pub(crate) fn impls(&self, of: D, key: u32) -> impl Iterator<Item = D> {
-        let key = pair(of, key);
-        self.chain(self.own.impls.get(&key), self.shared.impls.get(&key))
+        self.chain(self.entry(|tables| tables.impls.get(&pair(of, key))))
     }
 
     /// The items with this name of the inherent impls for a key of the self type.
     pub(crate) fn inherent(&self, key: u32, name: S) -> impl Iterator<Item = D> {
-        let key = pair(key, name);
-        self.chain(self.own.inherent.get(&key), self.shared.inherent.get(&key))
+        self.chain(self.entry(|tables| tables.inherent.get(&pair(key, name))))
     }
 
     /// The items with this name of the traits.
     pub(crate) fn of_traits(&self, name: S) -> impl Iterator<Item = D> {
-        self.chain(self.own.of_traits.get(&name), self.shared.of_traits.get(&name))
+        self.chain(self.entry(|tables| tables.of_traits.get(&name)))
     }
 
     /// The key of the head of a type: equal keys can match. `NO` can match each type.
@@ -1156,50 +1283,55 @@ impl Store {
 
     /// The names that a trait or an enum gives.
     pub(crate) fn name_items(&mut self, d: D) {
-        for &item in self.def(d).items.in_rows(&self.lists) {
-            let key = pair(d, self.def(item).name);
-            self.own.children.insert(key, [item; 2]);
-        }
+        self.added.edit().name_items(d, &self.defs, &self.lists);
     }
 
     /// Add the definitions since the last call to the derived tables.
     pub(crate) fn index(&mut self) {
         let first = self.next.len();
-        self.next.own.resize(self.defs.len() - self.next.shared.len(), NO);
+        if first == self.defs.len() {
+            return;
+        }
+        // Take the writable tables once. Earlier tables still supply the tails of the chains.
+        let mut tables = std::mem::take(self.added.edit());
+        tables.invalidate();
+        let mut next = std::mem::take(self.next.added.edit());
+        let offset = first - next.len();
+        next.resize(self.defs.len() - offset, NO);
         for i in first..self.defs.len() {
             let (d, def) = (row(i), self.defs[i]);
             match def.kind {
                 Kind::Impl if def.of != NO => {
                     let key = pair(self.t.def(def.of), self.key(def.ty));
-                    let old = self.own.impls.insert(key, d);
-                    self.next[i] = old.or_else(|| self.shared.impls.get(&key).copied()).unwrap_or(NO);
+                    let old = tables.impls.insert(key, d);
+                    next[i - offset] = old.or_else(|| self.entry(|t| t.impls.get(&key))).unwrap_or(NO);
                 }
                 Kind::Impl if def.ty != NO && def.flags & DARK == 0 => {
                     let of = self.key(def.ty);
                     for &item in def.items.in_rows(&self.lists) {
                         let key = pair(of, self.def(item).name);
-                        let old = self.own.inherent.insert(key, item);
-                        self.next[item as usize] =
-                            old.or_else(|| self.shared.inherent.get(&key).copied()).unwrap_or(NO);
+                        let old = tables.inherent.insert(key, item);
+                        next[item as usize - offset] =
+                            old.or_else(|| self.entry(|t| t.inherent.get(&key))).unwrap_or(NO);
                     }
                 }
                 Kind::Trait => {
-                    self.name_items(d);
+                    tables.name_items(d, &self.defs, &self.lists);
                     for &item in def.items.in_rows(&self.lists) {
                         let name = self.def(item).name;
-                        let old = self.own.of_traits.insert(name, item);
-                        self.next[item as usize] =
-                            old.or_else(|| self.shared.of_traits.get(&name).copied()).unwrap_or(NO);
+                        let old = tables.of_traits.insert(name, item);
+                        next[item as usize - offset] =
+                            old.or_else(|| self.entry(|t| t.of_traits.get(&name))).unwrap_or(NO);
                     }
                 }
-                Kind::Enum => self.name_items(d),
+                Kind::Enum => tables.name_items(d, &self.defs, &self.lists),
                 Kind::Mod => {
                     for &[name, item] in def.items.in_rows(&self.lists).as_chunks().0 {
                         let (of, space) = (*self.def(item), self.space(item));
                         if space == 2 {
                             continue;
                         }
-                        let slot = self.own.children.entry(pair(d, name)).or_insert([NO; 2]);
+                        let slot = tables.children.entry(pair(d, name)).or_insert([NO; 2]);
                         match of.kind {
                             // Another item with the name leaves only the type or the value.
                             Kind::Struct | Kind::Variant if of.flags & (TUPLE | UNIT) != 0 => {
@@ -1212,5 +1344,7 @@ impl Store {
                 _ => {}
             }
         }
+        *self.next.added.edit() = next;
+        *self.added.edit() = tables;
     }
 }

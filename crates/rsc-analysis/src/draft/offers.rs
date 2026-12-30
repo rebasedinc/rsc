@@ -11,7 +11,6 @@ use crate::{
     lower::*,
     solve::*,
     store::*,
-    text::Paths,
     typed::ty::{Print, text},
 };
 
@@ -75,16 +74,7 @@ pub(super) struct Listing<'l> {
     /// The name after that of the list in its path.
     pub(super) next: Option<&'l str>,
     pub(super) place: Place,
-    pub(super) names: &'l Holders,
-}
-
-/// The definitions of a store that hold items by name.
-#[derive(Debug, Default)]
-pub(super) struct Holders {
-    /// The inherent impls by the key of the self type.
-    inherent: Map<u32, Vec<D>>,
-    traits: Vec<D>,
-    paths: OnceCell<Paths>,
+    pub(super) paths: &'l OnceCell<Paths>,
 }
 
 /// A name that a scope gives, and its definition or [`NO`].
@@ -100,23 +90,9 @@ const fn space(what: What) -> u8 {
 }
 
 impl World<'_> {
-    /// The definitions that hold methods and other items.
-    pub(super) fn holders(&self) -> Holders {
-        let (s, mut out) = (&self.cx.s, Holders::default());
-        for d in 0..s.count() {
-            let def = s.def(d);
-            match def.kind {
-                Kind::Impl if def.of == NO && def.ty != NO => out.inherent.entry(s.key(def.ty)).or_default().push(d),
-                Kind::Trait => out.traits.push(d),
-                _ => {}
-            }
-        }
-        out
-    }
-
     /// The paths of the public items of the crates that the code can name.
     pub(crate) fn paths(&self) -> Paths {
-        let (s, mut out) = (&self.cx.s, Vec::new());
+        let s = &self.cx.s;
         // The shorter path comes first, and `std` before the other crates. It has each item of `core`. A prelude gives only
         // what no other path does.
         let mut crates: Vec<&str> = self.crates().collect();
@@ -126,30 +102,33 @@ impl World<'_> {
         }
         let roots = crates.iter().map(|name| s.path(name, false)).filter(|d| *d != NO);
         let roots: Vec<D> = roots.collect();
-        let unnamed = s.names.find("_");
-        let (mut queues, mut last_name) = ([roots.clone(), Vec::new()], vec![NO; s.count() as usize]);
-        for last in 0..queues.len() {
-            let mut next = 0;
-            while let Some(&module) = queues[last].get(next) {
-                next += 1;
-                for [name, d] in s.items(module).as_chunks().0 {
-                    // The code can name each of these crates, so it needs no path through another one.
-                    let root = s.def(*d).parent == NO && roots.contains(d);
-                    let named = Some(*name) != unnamed && last_name[*d as usize] != *name;
-                    if root || s.flag(*d, HIDDEN | UNSTABLE) || !named {
-                        continue;
-                    }
-                    let new = std::mem::replace(&mut last_name[*d as usize], *name) == NO;
-                    let prelude = last > 0 || s.names.text(*name) == "prelude";
-                    out.push((*d, module, *name));
-                    if new && s.kind(*d) == Kind::Mod {
-                        queues[usize::from(prelude)].push(*d);
+        s.public_paths(&roots, || {
+            let mut out = Vec::new();
+            let unnamed = s.names.find("_");
+            let (mut queues, mut last_name) = ([roots.clone(), Vec::new()], vec![NO; s.count() as usize]);
+            for last in 0..queues.len() {
+                let mut next = 0;
+                while let Some(&module) = queues[last].get(next) {
+                    next += 1;
+                    for [name, d] in s.items(module).as_chunks().0 {
+                        // The code can name each of these crates, so it needs no path through another one.
+                        let root = s.def(*d).parent == NO && roots.contains(d);
+                        let named = Some(*name) != unnamed && last_name[*d as usize] != *name;
+                        if root || s.flag(*d, HIDDEN | UNSTABLE) || !named {
+                            continue;
+                        }
+                        let new = std::mem::replace(&mut last_name[*d as usize], *name) == NO;
+                        let prelude = last > 0 || s.names.text(*name) == "prelude";
+                        out.push((*d, module, *name));
+                        if new && s.kind(*d) == Kind::Mod {
+                            queues[usize::from(prelude)].push(*d);
+                        }
                     }
                 }
             }
-        }
-        out.sort_by_key(|path| path.0);
-        Paths(out)
+            out.sort_by_key(|path| path.0);
+            Paths(out.into())
+        })
     }
 
     /// The names of the crates that the code can name.
@@ -292,8 +271,8 @@ impl World<'_> {
                 found.extend(all.map(|d| (order, length, name, d, Err(module))));
             }
         }
-        let paths = list.names.paths.get_or_init(|| self.paths());
-        for (d, module, name) in &paths.0 {
+        let paths = list.paths.get_or_init(|| self.paths());
+        for (d, module, name) in paths.0.iter() {
             let name = s.names.text(*name);
             if let Some(order) = (list.far)(name).filter(|_| helps(d)) {
                 found.push((order, paths.to(s, *module).len(), name, *d, Ok(*module)));
@@ -346,7 +325,7 @@ impl World<'_> {
 
     /// The path that imports an item for the code of a scope.
     fn import(&self, scope: Option<usize>, d: D, list: &Listing<'_>) -> Option<String> {
-        let path = list.names.paths.get_or_init(|| self.paths()).to(&self.cx.s, d);
+        let path = list.paths.get_or_init(|| self.paths()).to(&self.cx.s, d);
         if path.len() > 1 {
             return Some(path.join("::"));
         }
@@ -447,7 +426,8 @@ impl World<'_> {
     fn names_of(&mut self, types: &[T], traits: &[D], list: &Listing<'_>, method: bool) -> Vec<S> {
         let mut holders: Vec<D> = Vec::new();
         for &t in types {
-            holders.extend(list.names.inherent.get(&self.cx.s.key(t)).into_iter().flatten());
+            let key = self.cx.s.key(t);
+            holders.extend(self.cx.s.holders().flat_map(|part| part.inherent(key)));
             match self.cx.s.t.kind(t) {
                 K::Param | K::Dyn => {
                     let bounds = self.cx.bounds_of(t);
@@ -461,23 +441,18 @@ impl World<'_> {
             }
         }
         holders.extend(traits.iter().copied().filter(|of| self.applies(*of, types)));
-        let mut out: Vec<S> = holders
-            .iter()
-            .flat_map(|d| self.items_of(*d, list.wanted, method))
-            .collect();
+        // No code can call `Drop::drop`.
+        let s = &self.cx.s;
+        let drop_trait = s.known("drop");
+        let items = holders
+            .into_iter()
+            .filter(|d| *d != drop_trait)
+            .flat_map(|d| s.items(d));
+        let offered = items.filter(|d| self.offered(**d, list.wanted, method));
+        let mut out: Vec<S> = offered.map(|d| s.def(*d).name).collect();
         out.sort_unstable();
         out.dedup();
         out
-    }
-
-    /// The names of the items of a definition that the list takes. No code can call `Drop::drop`.
-    fn items_of(&self, holder: D, wanted: &dyn Fn(&str) -> bool, method: bool) -> Vec<S> {
-        let s = &self.cx.s;
-        if holder == s.known("drop") {
-            return Vec::new();
-        }
-        let offered = s.items(holder).iter().filter(|d| self.offered(**d, wanted, method));
-        offered.map(|d| s.def(*d).name).collect()
     }
 
     fn offered(&self, d: D, wanted: &dyn Fn(&str) -> bool, method: bool) -> bool {
@@ -521,14 +496,22 @@ impl World<'_> {
         for &name in &near {
             out.extend(self.offer_method(at, &steps, name, &traits, list));
         }
-        let mut far: Vec<(usize, S, D)> = Vec::new();
-        for &of in list.names.traits.iter().filter(|of| traits.binary_search(of).is_err()) {
-            let names = self.items_of(of, &|name| (list.far)(name).is_some(), true);
-            let names = names.into_iter().filter(|name| near.binary_search(name).is_err());
-            far.extend(names.filter_map(|name| Some(((list.far)(self.cx.s.names.text(name))?, name, of))));
+        let s = &self.cx.s;
+        let drop_trait = s.known("drop");
+        let distant = s.holders().flat_map(|part| &part.methods);
+        let mut far = Vec::new();
+        for &(of, name) in distant {
+            if of != drop_trait
+                && traits.binary_search(&of).is_err()
+                && near.binary_search(&name).is_err()
+                && let Some(order) = (list.far)(s.names.text(name))
+            {
+                far.push((order, name, of));
+            }
         }
         far.sort_unstable();
         let (scope, mut imports) = (self.src.names(at), Map::default());
+        let first = out.len();
         for (_, name, of) in far {
             // A trait without a path or without an impl gives no method.
             let import = imports.entry(of).or_insert_with(|| {
@@ -537,13 +520,14 @@ impl World<'_> {
                     .and_then(|of| self.import(scope, of, list));
                 import.filter(|_| self.applies(of, &types))
             });
-            if let Some(import) = import
-                .clone()
-                .filter(|_| out.iter().filter(|o| o.import.is_some()).count() < IMPORTS)
+            if let Some(path) = import
+                && let Some(mut offer) = self.offer_method(at, &steps, name, &[of], list)
             {
-                let offer = self.offer_method(at, &steps, name, &[of], list);
-                let import = Some(import);
-                out.extend(offer.map(|offer| Offer { import, ..offer }));
+                offer.import = Some(path.clone());
+                out.push(offer);
+                if out.len() - first == IMPORTS {
+                    break;
+                }
             }
         }
         Some(out)

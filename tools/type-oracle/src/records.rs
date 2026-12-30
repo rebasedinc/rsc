@@ -8,8 +8,8 @@ use std::{
 };
 
 use rsc_analysis::store::{
-    AUTO, D, DEFAULT, HIDDEN, K, Kind, LIFETIME, METHOD, NEGATIVE, NO, PACKING, PUBLIC, RESTRICTED, Store, T, TUPLE,
-    Terms, UNIT, UNSTABLE, place,
+    AUTO, D, DEFAULT, HIDDEN, K, Kind, LIFETIME, METHOD, NEGATIVE, NO, PACKING, PUBLIC, Places, RESTRICTED, Store, T,
+    TUPLE, Terms, UNIT, UNSTABLE,
 };
 use rsc_resolve::expand::OUT_DIR;
 use rustc_middle::ty::TyCtxt;
@@ -54,14 +54,14 @@ pub(crate) fn compare(tcx: TyCtxt<'_>, library: &[u8]) -> Result<Report, String>
         }
     }
     roots.sort_unstable();
-    let places: HashMap<String, Vec<u8>> = roots
-        .iter()
-        .map(|(root, _)| {
-            let record = own.names.text(own.recorded(*root).0).to_owned();
-            let places = fs::read(Path::new(&record).with_extension("places")).unwrap_or_default();
-            (record, places)
-        })
-        .collect();
+    let mut places = HashMap::new();
+    for (root, _) in &roots {
+        let name = own.recorded(*root).0;
+        let path = Path::new(own.names.text(name)).with_extension("places");
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let note = Places::read(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        places.insert(name, note);
+    }
     let spans: Vec<Option<Span>> = (0..writer.store.count()).map(|d| writer.span(d)).collect();
     let (rustc, mut report) = (&mut writer.store, Report::default());
     let known: HashMap<D, String> = roots.iter().map(|(_, b)| (*b, rustc.path_of(*b))).collect();
@@ -90,7 +90,7 @@ pub(crate) fn compare(tcx: TyCtxt<'_>, library: &[u8]) -> Result<Report, String>
             continue;
         }
         let (record, row) = own.recorded(a);
-        let ours = place(&places[own.names.text(record)], row);
+        let ours = places[&record].find(row);
         let theirs = |b: D| spot(tcx, (*spans.get(b as usize)?)?);
         let moved = |b| match (ours, theirs(b)) {
             (Some((path, at)), Some((file, byte))) => {
