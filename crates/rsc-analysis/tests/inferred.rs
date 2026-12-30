@@ -939,6 +939,12 @@ fn parameter_scope() {
         ("fn f<process: Exit>() { use std::process; «process::exit»(0) }", true),
         ("fn f<process: Exit>() { fn process() {} «process::exit»(0) }", false),
         ("fn f<other: Exit>() { «process::exit»(0) }", true),
+        // An outer block import used to hide the parameter of a nested function.
+        ("fn g() { use std::process; fn f<process: Exit>() { «process::exit»(0) } }", false),
+        (
+            "fn g() { use std::process; fn f<process: Exit>() { use std::process; «process::exit»(0) } }",
+            true,
+        ),
     ] {
         let answer = ask(&format!("{outer} {body}"), |_, typed, path| {
             let named = typed.named(path.range().start, &["process", "exit"], true);
@@ -955,6 +961,7 @@ fn parameter_namespace() {
     let import = "use std::process::id;";
     for (body, constant) in [
         ("fn f<id>() -> u32 { «id»() }", false),
+        ("fn g() { use std::process::id; fn f<const id: u32>() -> u32 { «id» } }", true),
         ("trait Run<const /* unit */ id: u32> { fn f() -> u32 { «id» } }", true),
     ] {
         let answer = ask(&format!("{import} {body}"), |_, typed, path| {
