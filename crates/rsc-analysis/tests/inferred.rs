@@ -915,6 +915,21 @@ fn recorded_alignment() {
     }
 }
 
+/// A local item in the block that becomes a function body used to hide every call in that block.
+#[test]
+fn expanded_body() {
+    let make = "macro_rules! make { ($body:block) => { fn f() -> u8 $body }; }";
+    let code = "make!({ const X: i8 = -1; use core::mem::transmute as cast; unsafe { «cast(X)» } });";
+    ask(&format!("{make} {code}"), |_, typed, call| {
+        let mut parts = call.child_nodes();
+        let path = parts.next().expect("a path");
+        let arg = parts.next().expect("an argument");
+        assert!(typed.selects(path, "mem::transmute"));
+        assert_eq!(typed.placed(arg), Some(std("i8", &[])));
+        assert_eq!(typed.ty(call), Some(std("u8", &[])));
+    });
+}
+
 /// A type parameter hides an outer module, but a nearer import wins. Lookup and call selection used to disagree.
 #[test]
 fn parameter_scope() {
