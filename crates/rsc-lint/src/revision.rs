@@ -254,7 +254,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             }
             let total = children.len();
             for (i, (child, step)) in children.iter_mut().enumerate() {
-                if !changed || Imports::independent(*child) {
+                if !changed || Imports::independent(*child, owner, parent) {
                     *step = align(*child, &old, i, total, &mut self.remaining)?;
                 }
             }

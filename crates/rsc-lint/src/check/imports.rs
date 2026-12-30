@@ -101,21 +101,25 @@ pub(crate) fn leaves<'t>(item: SyntaxNode<'_>, source: &'t [u8]) -> Vec<Leaf<'t>
     out
 }
 
-// A module starts a new scope, including a module declared inside a block.
-fn module(node: SyntaxNode<'_>) -> bool {
-    match node.kind() {
-        NodeKind::File => true,
-        NodeKind::Item => {
-            let mut words = tokens(node).map(|(_, r)| &node.source()[r]);
-            words.next() == Some(&b"mod"[..]) && words.nth(1) == Some(&b"{"[..])
-        }
-        _ => false,
+// The name of an inline module, including one declared inside a block.
+fn module<'t>(node: SyntaxNode<'_>, source: &'t [u8]) -> Option<&'t [u8]> {
+    if node.kind() != NodeKind::Item {
+        return None;
     }
+    let mut words = tokens(node).map(|(_, r)| &source[r]);
+    if words.next()? != b"mod" {
+        return None;
+    }
+    let name = words.next()?;
+    if words.next()? != b"{" {
+        return None;
+    }
+    Some(name.strip_prefix(b"r#").unwrap_or(name))
 }
 
 // A parameter binds its name throughout the item, including its associated items.
 fn bindings(owner: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
-    if owner.kind() == NodeKind::Block || module(owner) {
+    if matches!(owner.kind(), NodeKind::Block | NodeKind::File) || module(owner, owner.source()).is_some() {
         Some(owner)
     } else if owner.kind() == NodeKind::Item {
         owner.child_nodes().find(|n| n.kind() == NodeKind::Generics)
@@ -129,6 +133,7 @@ fn bindings(owner: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
 struct Scope<'t> {
     block: bool,
     inherits: bool,
+    module: Option<&'t [u8]>,
     names: BTreeMap<&'t [u8], Vec<&'t [u8]>>,
     declared: BTreeSet<(Space, &'t [u8])>,
 }
@@ -136,6 +141,7 @@ struct Scope<'t> {
 impl<'t> Scope<'t> {
     fn read(body: SyntaxNode<'_>, source: &'t [u8]) -> Self {
         let block = matches!(body.kind(), NodeKind::Block | NodeKind::Generics);
+        let module = module(body, source);
         let mut inherits = block;
         let mut names = BTreeMap::new();
         let items = || body.child_nodes().filter(|n| n.kind() == NodeKind::Item);
@@ -162,7 +168,7 @@ impl<'t> Scope<'t> {
                 let name = &source[range];
                 local.insert((space, name.strip_prefix(b"r#").unwrap_or(name)));
             }
-        } else if inherits {
+        } else if inherits || module.is_some() {
             for item in items() {
                 declared(item, source, &mut local);
             }
@@ -170,6 +176,7 @@ impl<'t> Scope<'t> {
         Self {
             block,
             inherits,
+            module,
             names,
             declared: local,
         }
@@ -225,7 +232,7 @@ impl<'t> Imports<'t> {
             self.items
                 .truncate(self.items.partition_point(|(n, _)| n.range().end > at));
             if let Some(&(outer, _)) = self.items.last()
-                && !module(item)
+                && module(item, item.source()).is_none()
                 && tokens(outer).any(|(_, r)| &outer.source()[r] == b"fn")
             {
                 let locals = Locals::scope(outer, at);
@@ -242,6 +249,7 @@ impl<'t> Imports<'t> {
                     let scope = Scope {
                         block: true,
                         inherits: true,
+                        module: None,
                         names: BTreeMap::new(),
                         declared,
                     };
@@ -263,7 +271,7 @@ impl<'t> Imports<'t> {
             (form != Form::Macro).then_some(Space::Value)
         };
         let mut parent = false;
-        for (end, scope) in self.scopes.iter().rev() {
+        for (index, (end, scope)) in self.scopes.iter().enumerate().rev() {
             // `use super::*` reads the parent module, skipping any intervening block.
             if at >= *end || parent && scope.block {
                 continue;
@@ -282,7 +290,14 @@ impl<'t> Imports<'t> {
                 words.splice(..1, path.iter().copied());
                 return;
             }
-            if !scope.inherits || space.is_some_and(|s| scope.declared.contains(&(s, first))) {
+            if space.is_some_and(|s| scope.declared.contains(&(s, first))) {
+                if form == Form::Path && space == Some(Space::Type) && scope.module.is_some() {
+                    let modules = self.scopes[..=index].iter().filter_map(|(_, scope)| scope.module);
+                    words.splice(..0, modules);
+                }
+                return;
+            }
+            if !scope.inherits {
                 return;
             }
             parent |= !scope.block;
@@ -304,7 +319,9 @@ impl<'t> Imports<'t> {
         }
     }
 
-    pub(crate) fn independent(child: SyntaxNode<'_>) -> bool {
-        module(child) && !Scope::read(child, child.source()).inherits
+    pub(crate) fn independent(child: SyntaxNode<'_>, owner: SyntaxNode<'_>, prior: SyntaxNode<'_>) -> bool {
+        module(child, child.source()).is_some()
+            && module(owner, owner.source()) == module(prior, prior.source())
+            && !Scope::read(child, child.source()).inherits
     }
 }

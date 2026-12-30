@@ -68,6 +68,8 @@ A trait or implementation parameter also applies inside its methods.
 A function or const parameter named `process` leaves the module visible.
 A record struct declares a type. A tuple struct or unit struct also declares a value constructor.
 An inline module has its own imports, even inside a block. Its declarations take precedence over `use super::*`.
+Within `mod left`, the rule `path left::Bag` matches `impl Bag` when the module declares `Bag`.
+A generic parameter named `Bag` hides the type in that item.
 
 A rule can inspect a [macro group](parser.md#inspect-a-macro-argument) that parses as one expression.
 For example, `method unwrap` finds `x.unwrap()` in `println!("{}", x.unwrap())`.

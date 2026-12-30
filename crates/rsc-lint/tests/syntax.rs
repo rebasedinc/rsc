@@ -285,6 +285,28 @@ fn rules_follow_the_imports_of_their_module() {
     );
 }
 
+/// A path rule follows a type in its own module. The impl used to escape the rule after an import changed.
+/// Renaming the outer module must invalidate the path even when the inner module has the same bytes.
+#[test]
+fn local_type_paths() {
+    let rules = compile(b"v1 workspace::bag path outer::left::Bag => Use another bag.\n");
+    let source = "mod outer { mod left { struct Bag; impl Bag {} fn f<Bag>(_: Bag) {} fn g(_: Bag) {} } }";
+    let renamed = source.replace("outer", "other");
+    let before = parse(source.as_bytes(), Edition::E2024);
+    let after = parse(renamed.as_bytes(), Edition::E2024);
+    let limits = Limits::default();
+    let saved = rules.check_file(&before, limits).unwrap();
+    let start = source.find("Bag {}").unwrap();
+    let last = source.rfind("Bag").unwrap();
+    saved
+        .verify_example("workspace::bag", &[start..start + 3, last..last + 3])
+        .unwrap();
+    let updated = saved.update(&after, limits).unwrap();
+    assert!(updated.findings().is_empty());
+    assert_eq!(updated.findings(), rules.check(&after, limits).unwrap());
+    assert_eq!(updated.update(&before, limits).unwrap().findings(), saved.findings());
+}
+
 /// An unchanged item can depend on a `use` outside it. A changed import gives the clean findings.
 /// An edit that keeps the imports still reuses equal items.
 #[test]
