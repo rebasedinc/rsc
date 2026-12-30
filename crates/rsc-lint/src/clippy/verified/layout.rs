@@ -123,22 +123,7 @@ fn standard_box(cx: &Cx<'_>, item: Node<'_>) -> bool {
         Some(Named::Free | Named::Glob(true)) => {}
         _ => return false,
     }
-    // Each declaring module is in an earlier file.
-    std::iter::successors(Some((cx.file, start)), |(file, _)| facts.declaration(*file))
-        .take(cx.file + 1)
-        .all(|(file, offset)| {
-            let Some(n) = cx.definition(file, offset) else {
-                return false;
-            };
-            let parents = &cx.krate.files[file].parents;
-            !std::iter::successors(Some(n), |i| i.parent(parents)).any(|i| {
-                i.child_nodes().any(|a| {
-                    a.kind() == N::Attribute
-                        && token(a, "no_implicit_prelude").is_some()
-                        && facts.active(file, &a.range()) != Some(false)
-                })
-            })
-        })
+    cx.implicit_prelude(item)
 }
 
 fn variants<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {

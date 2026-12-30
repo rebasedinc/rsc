@@ -456,6 +456,28 @@ impl<'a> Cx<'a> {
         self.krate.files.get(file)?.items.get(&start).map(|(item, _)| *item)
     }
 
+    // An item can disable the prelude of its module, also across file boundaries.
+    fn implicit_prelude(&self, item: Node<'_>) -> bool {
+        let facts = self.krate.facts;
+        let start = item.range().start;
+        // Each declaring module is in an earlier file.
+        std::iter::successors(Some((self.file, start)), |(file, _)| facts.declaration(*file))
+            .take(self.file + 1)
+            .all(|(file, offset)| {
+                let Some(n) = self.definition(file, offset) else {
+                    return false;
+                };
+                let parents = &self.krate.files[file].parents;
+                !std::iter::successors(Some(n), |i| i.parent(parents)).any(|i| {
+                    i.child_nodes().any(|a| {
+                        a.kind() == N::Attribute
+                            && token(a, "no_implicit_prelude").is_some()
+                            && facts.active(file, &a.range()) != Some(false)
+                    })
+                })
+            })
+    }
+
     // The item that adds the file to the crate, in the tree of another file. The crate root has none.
     fn declaring(&self) -> Option<Node<'a>> {
         let (file, start) = self.krate.facts.declaration(self.file)?;
