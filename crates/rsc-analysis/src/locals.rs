@@ -88,8 +88,9 @@ impl Locals {
         Self::walked(function, walk)
     }
 
-    fn walked(function: SyntaxNode<'_>, mut walk: Walk<'_>) -> Self {
-        let elements = significant(function);
+    fn walked<'a>(function: SyntaxNode<'a>, mut walk: Walk<'a>) -> Self {
+        walk.source = function.source();
+        let elements: Vec<_> = significant(function).collect();
         let word = |word: &[u8]| elements.iter().any(|element| keyword(function, Some(element), word));
         if function.kind() == N::Argument {
             walk.expr(function);
@@ -170,21 +171,23 @@ enum Space {
     Label,
 }
 
-/// The names that a pattern binds, with their bytes in the file, in source order.
-type Bound = Vec<(Box<[u8]>, Range<usize>)>;
+/// The ranges of the names that a pattern binds, in source order.
+type Bound = Vec<Range<usize>>;
 
 /// The names in scope in one namespace, innermost last. `None` is an item of a block, which hides outer locals.
-type Scope = Vec<(Box<[u8]>, Option<usize>)>;
+type Scope<'a> = Vec<(&'a [u8], Option<usize>)>;
 
 #[derive(Default)]
 struct Walk<'a> {
+    /// Macro expressions keep their byte ranges in this file.
+    source: &'a [u8],
     hygiene: Option<&'a dyn Fn(usize, usize) -> bool>,
     /// The parts of the function that have no effect, or that the host cannot decide ([`rsc_resolve::Crate::active`]).
     conditional: Vec<(Range<usize>, Option<bool>)>,
     locals: Vec<Local>,
     names: Vec<(Range<usize>, usize)>,
     /// The names in scope in each namespace.
-    scopes: [Scope; 4],
+    scopes: [Scope<'a>; 4],
     /// The byte whose locals in scope the walk keeps, and those locals once the walk reaches it.
     probe: Option<usize>,
     visible: Option<Vec<usize>>,
@@ -193,49 +196,42 @@ struct Walk<'a> {
 }
 
 /// The tokens and nodes of `node`, without white space and comments.
-fn significant(node: SyntaxNode<'_>) -> Vec<Element<'_>> {
-    (node.children())
-        .filter(|element| {
-            !matches!(
-                element,
-                Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _)
-            )
-        })
-        .collect()
+fn significant(node: SyntaxNode<'_>) -> impl Iterator<Item = Element<'_>> {
+    node.children().filter(|element| {
+        !matches!(
+            element,
+            Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _)
+        )
+    })
 }
 
 fn punct(element: Option<&Element<'_>>, byte: u8) -> bool {
     matches!(element, Some(Element::Token(Kind::Punct(found), _)) if *found == byte)
 }
 
-/// The name of a token, without the `r#` of a raw identifier.
-fn name(source: &[u8], range: &Range<usize>) -> Box<[u8]> {
-    let text = source.get(range.clone()).unwrap_or_default();
-    text.strip_prefix(b"r#").unwrap_or(text).into()
-}
-
 /// The single identifier of a path with one segment and no arguments.
 fn single(path: SyntaxNode<'_>) -> Option<Range<usize>> {
-    match significant(path).as_slice() {
-        [Element::Token(Kind::Ident | Kind::RawIdent, range)] => Some(range.clone()),
+    let mut parts = significant(path);
+    match (parts.next(), parts.next()) {
+        (Some(Element::Token(Kind::Ident | Kind::RawIdent, range)), None) => Some(range),
         _ => None,
     }
 }
 
 /// The name that an item of a block declares in the value or type namespace.
-fn item_name(item: SyntaxNode<'_>) -> Option<Box<[u8]>> {
+fn item_name(item: SyntaxNode<'_>) -> Option<Range<usize>> {
     const NAMED: [&[u8]; 9] = [
         b"fn", b"const", b"static", b"struct", b"enum", b"union", b"type", b"trait", b"mod",
     ];
     if item.kind() != N::Item {
         return None;
     }
-    let elements = significant(item);
-    let start = elements.iter().position(|element| {
+    let mut elements = significant(item);
+    elements.find(|element| {
         matches!(element, Element::Token(Kind::Keyword, range) if item.source().get(range.clone()).is_some_and(|word| NAMED.contains(&word)))
     })?;
-    elements.iter().skip(start + 1).find_map(|element| match element {
-        Element::Token(Kind::Ident | Kind::RawIdent, range) => Some(name(item.source(), range)),
+    elements.find_map(|element| match element {
+        Element::Token(Kind::Ident | Kind::RawIdent, range) => Some(range),
         _ => None,
     })
 }
@@ -247,38 +243,37 @@ fn sole(node: SyntaxNode<'_>, bound: &Bound) -> bool {
     } else {
         node.child_nodes().find(|n| n.kind() == N::Pattern)
     };
-    let words: Vec<_> = pattern
-        .map(|p| {
-            p.tokens()
-                .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
-                .collect()
-        })
-        .unwrap_or_default();
-    bound.len() == 1
-        && match words.as_slice() {
-            [(Kind::Ident | Kind::RawIdent, _)] => true,
-            [(Kind::Keyword, range), (Kind::Ident | Kind::RawIdent, _)] => {
-                node.source().get(range.clone()) == Some(b"mut".as_slice())
-            }
-            _ => false,
+    let Some(pattern) = pattern.filter(|_| bound.len() == 1) else {
+        return false;
+    };
+    let mut words = pattern
+        .tokens()
+        .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)));
+    match (words.next(), words.next()) {
+        (Some((Kind::Ident | Kind::RawIdent, _)), None) => true,
+        (Some((Kind::Keyword, range)), Some((Kind::Ident | Kind::RawIdent, _))) => {
+            words.next().is_none() && node.source().get(range) == Some(b"mut".as_slice())
         }
+        _ => false,
+    }
 }
 
-/// The elements of `node` after its attributes.
-fn unattributed(node: SyntaxNode<'_>) -> Vec<Element<'_>> {
-    let mut elements = significant(node);
-    let attributes = (elements.iter())
-        .take_while(|element| matches!(element, Element::Node(child) if child.kind() == N::Attribute))
-        .count();
-    elements.drain(..attributes);
-    elements
+/// The first element after any attributes.
+fn unattributed(node: SyntaxNode<'_>) -> Option<Element<'_>> {
+    significant(node).find(|element| !matches!(element, Element::Node(child) if child.kind() == N::Attribute))
 }
 
 fn keyword(node: SyntaxNode<'_>, element: Option<&Element<'_>>, word: &[u8]) -> bool {
     matches!(element, Some(Element::Token(Kind::Keyword, range)) if node.source().get(range.clone()) == Some(word))
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
+    /// The spelling without the `r#` of a raw identifier.
+    fn name(&self, range: &Range<usize>) -> &'a [u8] {
+        let text = self.source.get(range.clone()).unwrap_or_default();
+        text.strip_prefix(b"r#").unwrap_or(text)
+    }
+
     fn mark(&self) -> [usize; 4] {
         self.scopes.each_ref().map(Vec::len)
     }
@@ -302,7 +297,7 @@ impl Walk<'_> {
         for space in [Space::Value, Space::Type] {
             let mut seen: Vec<&[u8]> = Vec::new();
             for (name, local) in self.scopes[space as usize].iter().rev() {
-                if !seen.contains(&&**name) {
+                if !seen.contains(name) {
                     seen.push(name);
                     visible.extend(*local);
                 }
@@ -317,7 +312,7 @@ impl Walk<'_> {
             .is_some_and(|probe| range.start <= probe && probe <= range.end)
     }
 
-    fn declare(&mut self, space: Space, kind: LocalKind, name: Box<[u8]>, range: Range<usize>) -> usize {
+    fn record(&mut self, kind: LocalKind, range: Range<usize>) -> usize {
         let index = self.locals.len();
         self.locals.push(Local {
             kind,
@@ -327,6 +322,12 @@ impl Walk<'_> {
             iterator: None,
         });
         self.names.push((range, index));
+        index
+    }
+
+    fn declare(&mut self, space: Space, kind: LocalKind, range: Range<usize>) -> usize {
+        let name = self.name(&range);
+        let index = self.record(kind, range);
         self.scopes[space as usize].push((name, Some(index)));
         index
     }
@@ -334,46 +335,40 @@ impl Walk<'_> {
     /// Declares each name of `bound`. A name that `bound` holds again, in another alternative of an or-pattern, is a
     /// local of its own that no use names, as in rustc.
     fn bind(&mut self, bound: Bound, kind: LocalKind) {
-        let mut seen: Vec<Box<[u8]>> = Vec::new();
-        for (name, range) in bound {
-            if seen.contains(&name) {
-                self.locals.push(Local {
-                    kind,
-                    name: range.clone(),
-                    ty: None,
-                    value: None,
-                    iterator: None,
-                });
-                self.names.push((range, self.locals.len() - 1));
-            } else {
-                seen.push(name.clone());
-                self.declare(Space::Value, kind, name, range);
+        let start = self.scopes[Space::Value as usize].len();
+        for range in bound {
+            let name = self.name(&range);
+            let index = self.record(kind, range);
+            let values = &mut self.scopes[Space::Value as usize];
+            if !values[start..].iter().any(|(found, _)| *found == name) {
+                values.push((name, Some(index)));
             }
         }
     }
 
-    /// The local in scope for `name` in `space`. `None` also for a name that an item of a block hides.
-    fn lookup(&self, space: Space, name: &[u8], at: usize) -> Option<usize> {
+    /// An item in the block can hide the local at this use.
+    fn lookup(&self, space: Space, range: &Range<usize>) -> Option<usize> {
+        let name = self.name(range);
         let scope = &self.scopes[space as usize];
         scope
             .iter()
             .rev()
             .find(|(found, local)| {
-                **found == *name
+                *found == name
                     && local.is_none_or(|i| {
                         self.hygiene
-                            .is_none_or(|visible| visible(self.locals[i].name.start, at))
+                            .is_none_or(|visible| visible(self.locals[i].name.start, range.start))
                     })
             })?
             .1
     }
 
-    /// Records the name at `range` of `source` as a use of its local in `space`, when one is in scope.
-    fn used(&mut self, space: Space, source: &[u8], range: &Range<usize>) -> bool {
+    /// Records the name at `range` as a use of its local in `space`, when one is in scope.
+    fn used(&mut self, space: Space, range: &Range<usize>) -> bool {
         if self.holds(range) {
             self.reached();
         }
-        let Some(local) = self.lookup(space, &name(source, range), range.start) else {
+        let Some(local) = self.lookup(space, range) else {
             return false;
         };
         self.names.push((range.clone(), local));
@@ -419,25 +414,23 @@ impl Walk<'_> {
 
     /// Declares each parameter of a generic list, then walks the bounds.
     fn generics(&mut self, generics: SyntaxNode<'_>) {
-        let source = generics.source();
-        let elements = significant(generics);
+        let elements: Vec<_> = significant(generics).collect();
         for (index, element) in elements.iter().enumerate() {
             match element {
                 Element::Node(node) if node.kind() == N::TypeParameter => {
                     if let Some(range) = single(*node) {
-                        self.declare(Space::Type, LocalKind::Generic, name(source, &range), range);
+                        self.declare(Space::Type, LocalKind::Generic, range);
                     }
                 }
                 Element::Node(node) if node.kind() == N::LifetimeParameter => {
-                    if let Some(Element::Token(Kind::Lifetime | Kind::RawLifetime, range)) = significant(*node).first()
-                    {
-                        self.declare(Space::Lifetime, LocalKind::Generic, name(source, range), range.clone());
+                    if let Some(Element::Token(Kind::Lifetime | Kind::RawLifetime, range)) = significant(*node).next() {
+                        self.declare(Space::Lifetime, LocalKind::Generic, range);
                     }
                 }
                 Element::Token(Kind::Ident | Kind::RawIdent, range)
                     if keyword(generics, index.checked_sub(1).and_then(|i| elements.get(i)), b"const") =>
                 {
-                    let local = self.declare(Space::Value, LocalKind::Generic, name(source, range), range.clone());
+                    let local = self.declare(Space::Value, LocalKind::Generic, range.clone());
                     // The type follows the name and the `:`.
                     if let Some(Element::Node(ty)) = elements.get(index + 2) {
                         self.locals[local].ty = Some(ty.range());
@@ -451,7 +444,7 @@ impl Walk<'_> {
                 Element::Node(node) if node.kind() == N::LifetimeParameter => {
                     for (kind, range) in node.tokens().skip(1) {
                         if matches!(kind, Kind::Lifetime | Kind::RawLifetime) {
-                            self.used(Space::Lifetime, source, &range);
+                            self.used(Space::Lifetime, &range);
                         }
                     }
                 }
@@ -484,7 +477,7 @@ impl Walk<'_> {
                 Element::Token(Kind::Keyword, range)
                     if parameter.source().get(range.clone()) == Some(b"self".as_slice()) =>
                 {
-                    bound.push((name(parameter.source(), &range), range));
+                    bound.push(range);
                 }
                 _ => {}
             }
@@ -496,8 +489,7 @@ impl Walk<'_> {
         if self.removed(&pattern.range()) || !self.enter() {
             return;
         }
-        let source = pattern.source();
-        let elements = significant(pattern);
+        let elements: Vec<_> = significant(pattern).collect();
         // A range pattern holds `..` and its bounds. A bare `..` is a rest pattern.
         let ranged = elements.iter().any(|element| punct(Some(element), b'.'))
             && elements.iter().any(|element| matches!(element, Element::Node(_)));
@@ -508,23 +500,21 @@ impl Walk<'_> {
                     let constructor = punct(next, b'(') || punct(next, b'{') || punct(next, b'!');
                     let named = punct(next, b'@');
                     let binding = single(*node).filter(|range| {
-                        let first = source
-                            .get(range.clone())
-                            .and_then(|text| text.strip_prefix(b"r#").unwrap_or(text).first());
+                        let first = self.name(range).first();
                         named
                             || first.is_some_and(|byte| byte.is_ascii_lowercase() || *byte == b'_' || !byte.is_ascii())
                     });
                     match binding {
-                        Some(range) if !constructor && !ranged => bound.push((name(source, &range), range)),
+                        Some(range) if !constructor && !ranged => bound.push(range),
                         _ => self.type_path(*node),
                     }
                 }
                 Element::Token(Kind::Ident | Kind::RawIdent, range) => {
-                    bound.push((name(source, range), range.clone()));
+                    bound.push(range.clone());
                 }
                 Element::Node(node) if node.kind() == N::Pattern => self.pattern(*node, bound),
                 Element::Node(node) if node.kind() == N::PatternField && !self.removed(&node.range()) => {
-                    let parts = significant(*node);
+                    let parts: Vec<_> = significant(*node).collect();
                     match parts.iter().find_map(|part| match part {
                         Element::Node(inner) if inner.kind() == N::Pattern => Some(*inner),
                         _ => None,
@@ -532,7 +522,7 @@ impl Walk<'_> {
                         Some(inner) => self.pattern(inner, bound),
                         None => {
                             if let Some(Element::Token(Kind::Ident | Kind::RawIdent, range)) = parts.last() {
-                                bound.push((name(source, range), range.clone()));
+                                bound.push(range.clone());
                             }
                         }
                     }
@@ -562,7 +552,7 @@ impl Walk<'_> {
                     _ => self.expr(child),
                 },
                 Element::Token(Kind::Lifetime | Kind::RawLifetime, range) => {
-                    self.used(Space::Lifetime, node.source(), &range);
+                    self.used(Space::Lifetime, &range);
                 }
                 Element::Token(..) => {}
             }
@@ -572,17 +562,17 @@ impl Walk<'_> {
 
     /// A path in a type: its first segment can name a type parameter, or a const parameter when it is alone.
     fn type_path(&mut self, path: SyntaxNode<'_>) {
-        let elements = significant(path);
-        if let Some(Element::Token(Kind::Ident | Kind::RawIdent, range)) = elements.first()
-            && !self.used(Space::Type, path.source(), range)
-            && elements.len() == 1
-            && let Some(local) = self.lookup(Space::Value, &name(path.source(), range), range.start)
+        let mut elements = significant(path);
+        if let Some(Element::Token(Kind::Ident | Kind::RawIdent, range)) = elements.next()
+            && !self.used(Space::Type, &range)
+            && elements.next().is_none()
+            && let Some(local) = self.lookup(Space::Value, &range)
             && self
                 .locals
                 .get(local)
                 .is_some_and(|local| local.kind == LocalKind::Generic)
         {
-            self.names.push((range.clone(), local));
+            self.names.push((range, local));
         }
         for child in path.child_nodes() {
             self.ty(child);
@@ -591,16 +581,20 @@ impl Walk<'_> {
 
     /// A path in an expression: a value when it has one segment, else its first segment can name a type parameter.
     fn value_path(&mut self, path: SyntaxNode<'_>) {
-        let elements = significant(path);
-        match elements.as_slice() {
-            [Element::Token(Kind::Ident | Kind::RawIdent, range)] => {
-                self.used(Space::Value, path.source(), range);
+        let mut parts = significant(path);
+        match parts.next() {
+            Some(Element::Token(Kind::Ident | Kind::RawIdent, range)) => {
+                let space = if parts.next().is_none() {
+                    Space::Value
+                } else {
+                    Space::Type
+                };
+                self.used(space, &range);
             }
-            [Element::Token(Kind::Keyword, range)] if path.source().get(range.clone()) == Some(b"self".as_slice()) => {
-                self.used(Space::Value, path.source(), range);
-            }
-            [Element::Token(Kind::Ident | Kind::RawIdent, range), ..] => {
-                self.used(Space::Type, path.source(), range);
+            Some(Element::Token(Kind::Keyword, range))
+                if parts.next().is_none() && self.source.get(range.clone()) == Some(b"self".as_slice()) =>
+            {
+                self.used(Space::Value, &range);
             }
             _ => {}
         }
@@ -619,15 +613,16 @@ impl Walk<'_> {
                 let mark = self.mark();
                 // Each item of the block hides an outer local of its name in the whole block.
                 for item in node.child_nodes() {
-                    if let Some(named) = item_name(item).filter(|_| !self.removed(&item.range())) {
-                        self.scopes[Space::Value as usize].push((named.clone(), None));
+                    if let Some(range) = item_name(item).filter(|_| !self.removed(&item.range())) {
+                        let named = self.name(&range);
+                        self.scopes[Space::Value as usize].push((named, None));
                         self.scopes[Space::Type as usize].push((named, None));
                     }
                 }
-                self.sequence(node, &significant(node));
+                self.sequence(&significant(node).collect::<Vec<_>>());
                 self.reset(mark, node.range().end);
             }
-            N::Statement if keyword(node, unattributed(node).first(), b"let") => self.local(node),
+            N::Statement if keyword(node, unattributed(node).as_ref(), b"let") => self.local(node),
             N::Path => self.value_path(node),
             N::Expression => self.expression(node),
             N::Aggregate => self.aggregate(node),
@@ -639,14 +634,13 @@ impl Walk<'_> {
             }
             N::Type | N::Generics | N::Where => self.ty(node),
             N::Item | N::Visibility | N::TokenTree | N::Literal | N::Operator | N::Error => {}
-            _ => self.sequence(node, &significant(node)),
+            _ => self.sequence(&significant(node).collect::<Vec<_>>()),
         }
         self.depth -= 1;
     }
 
-    /// Walks the nodes of `elements`, which belong to `node`. A lifetime and a colon before a node label it, and a path,
-    /// `!` and a group are a macro call.
-    fn sequence(&mut self, node: SyntaxNode<'_>, elements: &[Element<'_>]) {
+    /// A lifetime and a colon label the next node. A path, `!` and a group form a macro call.
+    fn sequence(&mut self, elements: &[Element<'_>]) {
         let mut index = 0;
         while let Some(element) = elements.get(index) {
             let start = match element {
@@ -660,12 +654,7 @@ impl Walk<'_> {
                 Element::Token(Kind::Lifetime | Kind::RawLifetime, range) if punct(elements.get(index + 1), b':') => {
                     if let Some(Element::Node(target)) = elements.get(index + 2) {
                         let mark = self.mark();
-                        self.declare(
-                            Space::Label,
-                            LocalKind::Label,
-                            name(node.source(), range),
-                            range.clone(),
-                        );
+                        self.declare(Space::Label, LocalKind::Label, range.clone());
                         self.expr(*target);
                         self.reset(mark, target.range().end);
                         index += 2;
@@ -707,7 +696,7 @@ impl Walk<'_> {
                 _ => {}
             }
         }
-        self.sequence(statement, &rest);
+        self.sequence(&rest);
         // The names of a `let` follow it, so a probe inside it does not see them.
         let range = statement.range();
         if self.probe.is_some_and(|probe| range.start < probe && probe < range.end) {
@@ -746,7 +735,7 @@ impl Walk<'_> {
     }
 
     fn expression(&mut self, node: SyntaxNode<'_>) {
-        let elements = significant(node);
+        let elements: Vec<_> = significant(node).collect();
         let first = elements.first();
         let word = |word: &[u8]| keyword(node, first, word);
         if word(b"if") || word(b"while") {
@@ -794,7 +783,7 @@ impl Walk<'_> {
             for element in &elements {
                 match element {
                     Element::Token(Kind::Lifetime | Kind::RawLifetime, range) => {
-                        self.used(Space::Label, node.source(), range);
+                        self.used(Space::Label, range);
                     }
                     Element::Node(child) => self.expr(*child),
                     Element::Token(..) => {}
@@ -803,7 +792,7 @@ impl Walk<'_> {
         } else if elements.iter().any(|element| punct(Some(element), b'|')) {
             self.closure(node);
         } else {
-            self.sequence(node, &elements);
+            self.sequence(&elements);
         }
     }
 
@@ -856,11 +845,11 @@ impl Walk<'_> {
 
     /// A struct expression: a field with no value names a local of its name.
     fn aggregate(&mut self, node: SyntaxNode<'_>) {
-        let elements = significant(node);
+        let elements: Vec<_> = significant(node).collect();
         let fields = matches!(elements.first(), Some(Element::Node(path)) if path.kind() == N::Path)
             && punct(elements.get(1), b'{');
         if !fields {
-            self.sequence(node, &elements);
+            self.sequence(&elements);
             return;
         }
         for (index, element) in elements.iter().enumerate().skip(1) {
@@ -868,7 +857,7 @@ impl Walk<'_> {
                 Element::Token(Kind::Ident | Kind::RawIdent, range)
                     if !punct(elements.get(index + 1), b':') && !self.removed(range) =>
                 {
-                    self.used(Space::Value, node.source(), range);
+                    self.used(Space::Value, range);
                 }
                 Element::Node(child) => self.expr(*child),
                 Element::Token(..) => {}
@@ -879,10 +868,9 @@ impl Walk<'_> {
     /// A macro call: the inline arguments of its strings, then its group as an expression, or each known argument and
     /// each other identifier of the group that names a local value in scope.
     fn macro_call(&mut self, group: SyntaxNode<'_>) {
-        let source = group.source();
         for element in group.children() {
             if let Element::Token(Kind::Literal(form), range) = element {
-                self.format(form, source, &range);
+                self.format(form, &range);
             }
         }
         // The arguments of an opened group. `matches!` has a pattern, and its names end with the group.
@@ -912,7 +900,7 @@ impl Walk<'_> {
             while arguments.next_if(|n| n.range().start < range.start).is_some() {}
             if let Some(argument) = arguments.next_if(|n| n.range().start == range.start) {
                 end = argument.range().end;
-                self.sequence(argument, &significant(argument));
+                self.sequence(&significant(argument).collect::<Vec<_>>());
                 continue;
             }
             let member = index
@@ -920,16 +908,17 @@ impl Walk<'_> {
                 .and_then(|before| tokens.get(before))
                 .is_some_and(|(kind, _)| *kind == Kind::Punct(b'.'));
             let named = matches!(kind, Kind::Ident | Kind::RawIdent)
-                || *kind == Kind::Keyword && source.get(range.clone()) == Some(b"self".as_slice());
+                || *kind == Kind::Keyword && self.source.get(range.clone()) == Some(b"self".as_slice());
             if named && !member {
-                self.used(Space::Value, source, range);
+                self.used(Space::Value, range);
             }
         }
     }
 
     /// The inline arguments of a format string. An invalid placeholder hides no other one.
-    fn format(&mut self, form: Literal, source: &[u8], range: &Range<usize>) {
-        let text = source
+    fn format(&mut self, form: Literal, range: &Range<usize>) {
+        let text = self
+            .source
             .get(range.clone())
             .and_then(|text| core::str::from_utf8(text).ok());
         let Some(placeholders) = text.and_then(|text| form.placeholders(text)) else {
@@ -943,7 +932,6 @@ impl Walk<'_> {
             if matches!(argument.position, Position::Name(_)) {
                 self.used(
                     Space::Value,
-                    source,
                     &(range.start + argument.range.start..range.start + argument.range.end),
                 );
             }

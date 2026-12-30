@@ -13,6 +13,7 @@ use std::{
     collections::HashMap,
     hash::{BuildHasherDefault, Hasher},
     ops::{Index, IndexMut},
+    slice::SliceIndex,
     sync::{Arc, OnceLock},
 };
 
@@ -573,6 +574,20 @@ impl Terms {
         self.finish(base, kind)
     }
 
+    /// Copy a range of immutable arguments directly to the term under construction.
+    pub(crate) fn push_args(&mut self, t: T, range: impl SliceIndex<[T], Output = [T]>) {
+        let parts = self.words.slice(t as usize + 1, self.len(t));
+        self.stack.extend_from_slice(&parts[self.raw(t)..][range]);
+    }
+
+    /// Start with the given words and take the remaining arguments from an existing term.
+    pub(crate) fn with_args(&mut self, kind: K, prefix: &[u32], t: T, range: impl SliceIndex<[T], Output = [T]>) -> T {
+        let base = self.begin();
+        self.stack.extend_from_slice(prefix);
+        self.push_args(t, range);
+        self.finish(base, kind)
+    }
+
     /// A constant.
     pub fn value(&mut self, n: u128) -> T {
         let words = n.to_le_bytes();
@@ -864,14 +879,14 @@ impl Def {
 
 /// Public names in definition order. The shortest path to each definition comes first.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Paths(pub(crate) Arc<Vec<(D, D, S)>>);
+pub(crate) struct Paths(pub(crate) Arc<[(D, D, S)]>);
 
 /// Only a completion on a type or a value needs this index.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct Holders {
-    inherent: Vec<(u32, D)>,
+    inherent: Box<[(u32, D)]>,
     /// The trait and name of each stable method in declaration order.
-    pub(crate) methods: Vec<(D, S)>,
+    pub(crate) methods: Box<[(D, S)]>,
 }
 
 impl Holders {
@@ -1205,22 +1220,25 @@ impl Store {
         let local = self.added.local.as_ref().map(|tables| (linked..self.count(), tables));
         parts.into_iter().chain(local).map(|(range, tables)| {
             tables.holders.get_or_init(|| {
-                let mut out = Holders::default();
-                for d in range {
-                    let def = self.def(d);
+                let (mut inherent, mut methods) = (Vec::new(), Vec::new());
+                let defs = self.defs.slice(range.start as usize, range.len());
+                for (d, def) in range.zip(defs) {
                     match def.kind {
-                        Kind::Impl if def.of == NO && def.ty != NO => out.inherent.push((self.key(def.ty), d)),
+                        Kind::Impl if def.of == NO && def.ty != NO => inherent.push((self.key(def.ty), d)),
                         Kind::Trait => {
-                            let items = self.items(d).iter().map(|item| self.def(*item));
-                            let methods =
+                            let items = self.list(def.items).iter().map(|item| self.def(*item));
+                            let stable =
                                 items.filter(|item| item.flags & (METHOD | UNSTABLE) == METHOD && item.name != NO);
-                            out.methods.extend(methods.map(|item| (d, item.name)));
+                            methods.extend(stable.map(|item| (d, item.name)));
                         }
                         _ => {}
                     }
                 }
-                out.inherent.sort_unstable();
-                out
+                inherent.sort_unstable();
+                Holders {
+                    inherent: inherent.into(),
+                    methods: methods.into(),
+                }
             })
         })
     }

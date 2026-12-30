@@ -239,6 +239,18 @@ fn a_rename_reuses_unchanged_records() {
     assert_eq!(next.tree(), parse(b"fn f() { let val = 1; } fn g() {}", Edition::E2024));
 }
 
+/// A longer final statement moves no later grammar entry. Copying its restart table duplicates every earlier entry.
+#[test]
+fn the_last_statement_shares_unchanged_restart_points() {
+    let first = OwnedRevision::new(b"fn a() {} fn f() { let x = 1; }".to_vec(), Edition::E2024);
+    let source = b"fn a() {} fn f() { let x = g(2); }";
+    let next = first.update(source.to_vec());
+    assert_eq!(next.tree(), parse(source, Edition::E2024));
+    // Only the restart points can share storage. The source, tokens and nodes changed. Both parses have no errors.
+    let separate = OwnedRevision::buffer_bytes([&first]) + OwnedRevision::buffer_bytes([&next]);
+    assert!(OwnedRevision::buffer_bytes([&first, &next]) < separate);
+}
+
 /// An included expression stays an expression after an edit, a complete reparse and a repair.
 /// Dropping the entry on fallback accepts an item and rejects the repaired literal.
 /// A longer final literal changes no token start. Copying a table charges the same records twice.

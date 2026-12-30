@@ -411,8 +411,9 @@ impl Cx {
         }
         let v = self.var();
         self.open.push((d, v));
-        for c in self.s.list(self.s.def(d).bounds).to_vec() {
-            let c = self.s.t.subst(c, t);
+        let bounds = self.s.def(d).bounds;
+        for i in 0..self.s.list(bounds).len() {
+            let c = self.s.t.subst(self.s.list(bounds)[i], t);
             let c = self.reveal_all(c);
             let c = self.normal(c);
             self.goal(c);
@@ -498,8 +499,16 @@ impl Cx {
 
     /// New variables for the generic parameters of a definition and its parents, as a tuple.
     pub(crate) fn fresh(&mut self, d: D) -> T {
-        let args: Vec<T> = (0..self.s.arity(d)).map(|_| self.var()).collect();
-        self.s.t.make(K::Tuple, &[], &args)
+        self.tuple(self.s.arity(d), |cx, _| cx.var())
+    }
+
+    fn tuple(&mut self, count: usize, mut part: impl FnMut(&mut Self, usize) -> T) -> T {
+        let base = self.s.t.begin();
+        for i in 0..count {
+            let t = part(self, i);
+            self.s.t.push(t);
+        }
+        self.s.t.finish(base, K::Tuple)
     }
 
     /// The parameters of a definition as its own arguments.
@@ -603,11 +612,14 @@ impl Cx {
             return list.clone();
         }
         let list = if self.s.t.kind(t) == K::Dyn {
-            let list = self.s.t.args(t).to_vec();
-            list.into_iter().map(|c| self.s.t.this_is(c, t)).collect()
+            (0..self.s.t.args(t).len())
+                .map(|i| self.s.t.this_is(self.s.t.arg(t, i), t))
+                .collect()
         } else {
-            let list = self.s.list(self.s.def(self.s.t.def(t)).bounds).to_vec();
-            list.into_iter().map(|c| self.s.t.subst(c, t)).collect()
+            let bounds = self.s.def(self.s.t.def(t)).bounds;
+            (0..self.s.list(bounds).len())
+                .map(|i| self.s.t.subst(self.s.list(bounds)[i], t))
+                .collect()
         };
         let list = self.elaborate(list);
         // The bounds of a type can name larger types that have the same bounds.
@@ -736,8 +748,7 @@ impl Cx {
             }
         }
         if gives {
-            let args = self.s.t.args(goal)[1..].to_vec();
-            let alias = self.s.t.make(K::Alias, &[self.s.t.def(goal)], &args);
+            let alias = self.s.t.with_args(K::Alias, &[self.s.t.def(goal)], goal, 1..);
             let value = match self.project(alias) {
                 Proj::Stuck => return Ans::Maybe,
                 Proj::Value(v) => v,
@@ -885,8 +896,8 @@ impl Cx {
     /// Whether an impl that is not known, or one with an unknown part, can decide a goal.
     pub(crate) fn unsure(&mut self, mut goal: T) -> bool {
         if self.s.t.kind(goal) == K::Gives {
-            let args = self.s.t.args(goal)[1..].to_vec();
-            goal = self.is(self.s.def(self.s.t.def(goal)).parent, &args);
+            let parent = self.s.def(self.s.t.def(goal)).parent;
+            goal = self.s.t.with_args(K::Is, &[parent], goal, 1..);
         }
         self.is_more(goal) || self.impls(goal).into_iter().any(|d| self.is_dark(d))
     }
@@ -985,10 +996,6 @@ impl Cx {
         let kind = self.s.t.kind(this);
         let known = Given::One(Cand::Known(Terms::UNIT));
         let call = |sig: Option<T>| sig.map_or(Given::Open, |sig| Given::One(Cand::Call(sig)));
-        let all = |cx: &mut Self, parts: Vec<T>| {
-            let parts: Vec<T> = parts.into_iter().map(|p| cx.is(of, &[p])).collect();
-            Given::One(Cand::Known(cx.s.t.make(K::Tuple, &[], &parts)))
-        };
         if of == k.sized {
             let part = match kind {
                 K::Slice | K::Dyn => return Given::No,
@@ -997,13 +1004,15 @@ impl Cx {
                 K::Tuple => self.s.t.args(this).last().copied(),
                 _ => self.tail(this),
             };
-            return part.map_or(known, |part| all(self, vec![part]));
+            return part.map_or(known, |part| {
+                Given::One(Cand::Known(self.tuple(1, |cx, _| cx.is(of, &[part]))))
+            });
         }
         if of == k.copy || of == k.clone {
             return match kind {
                 K::Tuple => {
-                    let parts = self.s.t.args(this).to_vec();
-                    all(self, parts)
+                    let parts = self.tuple(self.s.t.args(this).len(), |cx, i| cx.is(of, &[cx.s.t.arg(this, i)]));
+                    Given::One(Cand::Known(parts))
                 }
                 K::Closure | K::FnDef | K::FnPtr => known,
                 K::Ref if self.s.t.def(this) == 1 => Given::No,
@@ -1131,8 +1140,7 @@ impl Cx {
                 if of == self.k.future {
                     return Some(sig);
                 }
-                let inputs = self.s.t.args(sig)[1..].to_vec();
-                let inputs = self.s.t.make(K::Tuple, &[], &inputs);
+                let inputs = self.s.t.with_args(K::Tuple, &[], sig, 1..);
                 if self.calls_async(of) {
                     let output = self.s.t.arg(sig, 0);
                     let c = self.is(self.k.future, &[output]);
@@ -1175,9 +1183,7 @@ impl Cx {
             Proj::Rigid => t,
             Proj::Stuck => {
                 let v = self.var();
-                let mut args = vec![v];
-                args.extend(self.s.t.args(t));
-                let c = self.s.t.make(K::Gives, &[self.s.t.def(t)], &args);
+                let c = self.s.t.with_args(K::Gives, &[self.s.t.def(t), v], t, ..);
                 self.goal(c);
                 v
             }
@@ -1270,12 +1276,11 @@ impl Cx {
         let member = if opaque { self.s.def(item).parent } else { item };
         let of = self.s.def(member).parent;
         let n = self.s.arity(of);
-        let args = self.s.t.args(alias).to_vec();
         let this = self.at(self.s.t.arg(alias, 0));
         if self.unknown(this) {
             return Proj::Stuck;
         }
-        let goal = self.is(of, &args[..n]);
+        let goal = self.s.t.with_args(K::Is, &[of], alias, ..n);
         // A clause that gives the value, then a clause without a value.
         let mut lists = vec![self.env.clone()];
         if matches!(self.s.t.kind(this), K::Alias | K::Dyn) {
@@ -1299,7 +1304,7 @@ impl Cx {
             for &c in list.iter() {
                 if self.s.t.def(c) == item && self.s.t.kind(c) == K::Gives && !found.contains(&c) {
                     let m = self.mark();
-                    let same = self.gives(c, &args);
+                    let same = self.gives(c, alias);
                     self.undo(m);
                     found.extend(same.then_some(c));
                 }
@@ -1308,7 +1313,7 @@ impl Cx {
                 if !rest.is_empty() && open {
                     return Proj::Stuck;
                 }
-                self.gives(*c, &args);
+                self.gives(*c, alias);
                 return Proj::Value(self.s.t.arg(*c, 0));
             }
         }
@@ -1358,9 +1363,10 @@ impl Cx {
                     };
                 }
                 // The impl gives its arguments, then the item has its own.
-                let mut all = if own.is_some() { self.s.t.args(by) } else { &args[..n] }.to_vec();
-                all.extend(&args[n..]);
-                let all = self.s.t.make(K::Tuple, &[], &all);
+                let base = self.s.t.begin();
+                self.s.t.push_args(if own.is_some() { by } else { goal }, ..);
+                self.s.t.push_args(alias, n..);
+                let all = self.s.t.finish(base, K::Tuple);
                 let v = self.s.t.subst(ty, all);
                 Proj::Value(self.normal(v))
             }
@@ -1384,8 +1390,8 @@ impl Cx {
     }
 
     /// Whether a clause gives the value of an alias with these arguments.
-    fn gives(&mut self, clause: T, args: &[T]) -> bool {
-        (0..args.len()).all(|i| self.unify(self.s.t.arg(clause, i + 1), args[i]))
+    fn gives(&mut self, clause: T, alias: T) -> bool {
+        (0..self.s.t.args(alias).len()).all(|i| self.unify(self.s.t.arg(clause, i + 1), self.s.t.arg(alias, i)))
     }
 
     /// The item that the impl of a clause has for an item of the trait, or the item itself when that impl has none.

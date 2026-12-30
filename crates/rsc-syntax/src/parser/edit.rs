@@ -6,7 +6,7 @@ use core::ops::Range;
 use super::{E, Grammar, N, Parser, Records, Scope, file, preorder};
 use crate::{
     Edition, Kind, Lexer, ParseDiagnostic, SyntaxTree,
-    tree::{Record, Shared, Table, Tables},
+    tree::{Leaf, Record, Shared, Table, Tables},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -204,17 +204,11 @@ impl<'s> ParseRevision<'s> {
 
     fn changed<'t>(&self, source: &'t [u8]) -> ParseRevision<'t> {
         let old = &self.tree;
-        if source.len() < u32::MAX as usize && old.source.len() < u32::MAX as usize {
-            let prefix = old.source.iter().zip(source).take_while(|(a, b)| a == b).count();
-            let suffix = old.source[prefix..]
-                .iter()
-                .rev()
-                .zip(source[prefix..].iter().rev())
-                .take_while(|(a, b)| a == b)
-                .count();
-            if let Some(next) = self.local(source, prefix..old.source.len() - suffix) {
-                return next;
-            }
+        if source.len() < u32::MAX as usize
+            && old.source.len() < u32::MAX as usize
+            && let Some(next) = self.local(source, changed_bytes(old.source, source))
+        {
+            return next;
         }
         // Recovery can require a complete parse even when only the spelling of a token changed.
         let mut next = ParseRevision::parse(source, old.edition(), old.tables.grammar, Some(self));
@@ -293,14 +287,14 @@ impl<'s> ParseRevision<'s> {
         if old_end == new_end || prior.last().is_none_or(|d| d.range.start < old_end) {
             return prior.clone();
         }
-        let mut errors = prior.to_vec();
-        for error in &mut errors {
+        let errors = prior.iter().cloned().map(|mut error| {
             if error.range.start >= old_end {
                 let moved = |at: usize| new_end + (at - old_end);
                 error.range = moved(error.range.start)..moved(error.range.end);
             }
-        }
-        Table::new(errors, true)
+            error
+        });
+        Table::new(errors.collect(), true)
     }
 
     // A literal expression owns just one complete token. Separators prevent a new prefix or suffix
@@ -328,11 +322,8 @@ impl<'s> ParseRevision<'s> {
         // The last token ends at the source length. No stored offset follows it.
         if source.len() != old.source.len() && index + 1 < tables.leaves.len() {
             let end = old.offset(node.end);
-            let mut leaves = old.tables.leaves.to_vec();
-            for leaf in &mut leaves[index + 1..] {
-                leaf.start = shifted(leaf.start, range.end, end);
-            }
-            tables.leaves = Table::new(leaves, true);
+            let next = index + 1;
+            tables.leaves = tables.leaves.splice(next..next, &[], end, range.end);
             tables.errors = self.retained_errors(end, range.end);
         }
         Some(ParseRevision {
@@ -437,16 +428,10 @@ impl<'s> ParseRevision<'s> {
             return None;
         }
         let old_end = old.offset(node.end);
-        let leaves = old.tables.leaves.replace(
-            node.first as usize..end,
-            fragment.tree.leaves,
-            old_end != range.end,
-            |_, after| {
-                for leaf in after {
-                    leaf.start = shifted(leaf.start, range.end, old_end);
-                }
-            },
-        );
+        let leaves = old
+            .tables
+            .leaves
+            .splice(node.first as usize..end, fragment.tree.leaves, old_end, range.end);
         let base = u32::try_from(id).expect("node index fits");
         for record in &mut fragment.tree.nodes {
             record.first += node.first;
@@ -457,18 +442,25 @@ impl<'s> ParseRevision<'s> {
             id..edge,
             &fragment.tree.nodes,
             new_end != end || new_edge != edge,
-            |before, after| {
-                for record in before {
+            |data, after| {
+                // Only ancestors cross the edit. Skip each earlier sibling and all its descendants.
+                let mut i = 0;
+                while i < id {
+                    let record = &mut data[i];
                     if record.edge > base {
                         record.end = shifted(record.end, new_end, end);
                         record.edge = shifted(record.edge, new_edge, edge);
+                        i += 1;
+                    } else {
+                        i = record.edge as usize;
                     }
                 }
-                for record in after {
-                    record.first = shifted(record.first, new_end, end);
-                    record.end = shifted(record.end, new_end, end);
-                    record.edge = shifted(record.edge, new_edge, edge);
-                }
+                data.extend(after.iter().map(|record| Record {
+                    first: shifted(record.first, new_end, end),
+                    end: shifted(record.end, new_end, end),
+                    edge: shifted(record.edge, new_edge, edge),
+                    kind: record.kind,
+                }));
             },
         );
         let next = self.points.partition_point(|p| p.first < node.end);
@@ -476,13 +468,17 @@ impl<'s> ParseRevision<'s> {
         for point in &mut replaced {
             point.first += node.first;
         }
-        let points = self
-            .points
-            .replace(checkpoint..next, &replaced, new_end != end, |_, after| {
-                for point in after {
-                    point.first = shifted(point.first, new_end, end);
-                }
-            });
+        let points = self.points.replace(
+            checkpoint..next,
+            &replaced,
+            new_end != end && next < self.points.len(),
+            |data, after| {
+                data.extend(after.iter().map(|point| Point {
+                    first: shifted(point.first, new_end, end),
+                    ..*point
+                }));
+            },
+        );
         Some(ParseRevision {
             tree: SyntaxTree::new(
                 source,
@@ -500,6 +496,17 @@ impl<'s> ParseRevision<'s> {
     }
 }
 
+impl Table<Leaf> {
+    fn splice(&self, range: Range<usize>, fragment: &[Leaf], old: usize, new: usize) -> Self {
+        self.replace(range, fragment, new != old, |data, after| {
+            data.extend(after.iter().map(|leaf| Leaf {
+                start: shifted(leaf.start, new, old),
+                kind: leaf.kind,
+            }));
+        })
+    }
+}
+
 impl<T: Clone + PartialEq> Table<T> {
     fn reuse(&mut self, prior: &Self) {
         if self == prior {
@@ -508,23 +515,18 @@ impl<T: Clone + PartialEq> Table<T> {
     }
 
     // The fragment uses file coordinates. Only a change of coordinates can affect records outside it.
-    fn replace(
-        &self,
-        range: Range<usize>,
-        fragment: &[T],
-        moved: bool,
-        shift: impl FnOnce(&mut [T], &mut [T]),
-    ) -> Self {
+    fn replace(&self, range: Range<usize>, fragment: &[T], moved: bool, shift: impl FnOnce(&mut Vec<T>, &[T])) -> Self {
         if !moved && self[range.clone()] == *fragment {
             return self.clone();
         }
         let mut data = Vec::with_capacity(self.len() - range.len() + fragment.len());
         data.extend_from_slice(&self[..range.start]);
         data.extend_from_slice(fragment);
-        data.extend_from_slice(&self[range.end..]);
+        let after = &self[range.end..];
         if moved {
-            let (before, rest) = data.split_at_mut(range.start);
-            shift(before, &mut rest[fragment.len()..]);
+            shift(&mut data, after);
+        } else {
+            data.extend_from_slice(after);
         }
         Self::new(data, true)
     }
@@ -540,6 +542,25 @@ impl Entry {
                 | (Self::Tokens, N::TokenTree)
         )
     }
+}
+
+/// Skip equal blocks before comparing individual bytes. The suffix cannot overlap the prefix.
+fn changed_bytes(old: &[u8], new: &[u8]) -> Range<usize> {
+    fn equal<T: Eq>(a: impl IntoIterator<Item = T>, b: impl IntoIterator<Item = T>) -> usize {
+        a.into_iter().zip(b).take_while(|(x, y)| x == y).count()
+    }
+
+    const BLOCK: usize = 64;
+    let start = BLOCK * equal(old.as_chunks::<BLOCK>().0, new.as_chunks::<BLOCK>().0);
+    let prefix = start + equal(&old[start..], &new[start..]);
+    let (a, b) = (&old[prefix..], &new[prefix..]);
+    let suffix = BLOCK
+        * equal(
+            a.as_rchunks::<BLOCK>().1.iter().rev(),
+            b.as_rchunks::<BLOCK>().1.iter().rev(),
+        );
+    let tail = equal(a[..a.len() - suffix].iter().rev(), b[..b.len() - suffix].iter().rev());
+    prefix..old.len() - suffix - tail
 }
 
 fn shifted(index: u32, new: usize, old: usize) -> u32 {

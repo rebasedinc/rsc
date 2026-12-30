@@ -133,6 +133,7 @@ impl<'a> World<'a> {
                     }
                 }
             }
+            drop((queues, last_name));
             out.sort_by_key(|path| path.0);
             Paths(out.into())
         })
@@ -454,8 +455,7 @@ impl<'a> World<'a> {
                     d
                 };
                 let args = self.cx.fresh(of);
-                let args = self.cx.s.t.args(args).to_vec();
-                self.make(K::Adt, &[of], &args)
+                self.cx.s.t.with_args(K::Adt, &[of], args, ..)
             }
             Kind::Fn | Kind::Const | Kind::Static | Kind::Type => self.gives(d, Vec::new(), None),
             _ => Terms::ERROR,
@@ -468,8 +468,7 @@ impl<'a> World<'a> {
             let ans = self.cx.probe(|cx| {
                 let args = cx.fresh(of);
                 let own = cx.s.t.arg(args, 0);
-                let list = cx.s.t.args(args).to_vec();
-                let goal = cx.is(of, &list);
+                let goal = cx.s.t.with_args(K::Is, &[of], args, ..);
                 cx.goal(goal);
                 cx.unify(own, this)
             });
