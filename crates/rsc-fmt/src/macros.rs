@@ -80,7 +80,7 @@ impl<'a> Engine<'a> {
             return (!rows && !self.flat_mode).then(|| self.source(id));
         }
         // Another macro with this name can read the delimiters of `vec!( .. )`.
-        let is_vec = name == b"vec" && (open == b'[' || !nested && !self.exact && self.rebound.standard_call(name));
+        let is_vec = name.ends_with(b"::vec") && !nested && !self.exact && self.rebound.standard_call(name);
         let style = if is_vec { b'[' } else { open };
         if !commented && self.ast.text(n.a + 1, n.hi - 1).trim_ascii().is_empty() {
             let end = match style {
@@ -117,7 +117,7 @@ impl<'a> Engine<'a> {
             // The spaces between the tokens are a part of the result.
             return self.unparsed(id, shape);
         }
-        let t = self.mac_layout(id, ident, style, is_vec && !nested, shape)?;
+        let t = self.mac_layout(id, ident, style, is_vec, shape)?;
         if self.rebound.standard_call(name) && !self.exact && self.reads_as_rust(id, name.ends_with(b"matches")) {
             return Some(t);
         }

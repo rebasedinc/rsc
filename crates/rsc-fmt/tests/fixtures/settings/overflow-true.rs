@@ -15,7 +15,7 @@ fn f() {
         value_with_longer_name,
         value2_with_longer_name,
         value3_with_longer_name,
-        value4_with_longer,
+        value4_with_longer
     ]);
     do_thing(x, match y {
         1 => a,

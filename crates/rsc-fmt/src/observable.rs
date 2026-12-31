@@ -94,6 +94,8 @@ impl Rebound {
         let krate = [b"std::".as_slice(), b"core::", b"alloc::"];
         match krate.iter().find_map(|k| root.strip_prefix(*k)) {
             Some(name) => STANDARD.binary_search(&name).is_ok(),
+            // A parent file can define a vector macro that distinguishes a trailing comma.
+            None if path == b"vec" => false,
             None => STANDARD.binary_search(&path).is_ok_and(|at| self.calls & 1 << at == 0),
         }
     }

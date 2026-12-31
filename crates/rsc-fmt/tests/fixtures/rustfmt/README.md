@@ -13,6 +13,10 @@ The `style-2021` and `style-2024` directories contain the pinned formatter's byt
 The same pinned executable checked each reference and its second pass before import.
 The test loads the fixtures as data. [Apache-2.0 license](LICENSE-APACHE) · [MIT license](LICENSE-MIT)
 
+A parent module can define `vec!` with different arms for `($x:expr)` and `($x:expr,)`.
+Both styles keep the last element without a comma in `configs/indent_style/block_array`, `expr-block` and `tuple`.
+Issue 5735 keeps the braces of the original call.
+
 Both profiles of issue 2973 use one target that preserves the original macro input.
 The pinned formatter adds seven spaces inside one literal. Rust exposes those spaces through `stringify!`.
 The target restores that literal and keeps every other reference byte. [Pinned target](expected/issue-2973.rs) · [Preserved target](preserved/issue-2973.rs)

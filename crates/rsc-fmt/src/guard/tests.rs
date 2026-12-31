@@ -105,7 +105,6 @@ fn definition_comparison_reads_each_body_as_rust() {
         ("$a:expr", "f($a,);", "f($a);"),
         ("$a:expr", "match 0 { _ => { $a } }", "match 0 { _ => $a, }"),
         ("$a:expr", "use b::$a; use a::c;", "use a::c; use b::$a;"),
-        ("$a:expr", "vec![1, $a]", "vec![1, $a,]"),
         ("$($a:expr),*", "f($($a),*)", "f( $($a),* )"),
     ] {
         assert!(same(&rule(matcher, old), &rule(matcher, new)), "{old}");
@@ -114,6 +113,7 @@ fn definition_comparison_reads_each_body_as_rust() {
         ("$a:stmt", "match 0 { _ => { $a } }", "match 0 { _ => $a, }"),
         ("$a:expr", "f($a, $b);", "f($b, $a);"),
         ("$a:expr", "f(a); ;", "f(a);"),
+        ("$a:expr", "vec![1, $a]", "vec![1, $a,]"),
         ("$a:expr", "other![1, $a]", "other![1, $a,]"),
         ("$a:expr", "other!(1 +-$a)", "other!(1 + -$a)"),
         ("$($a:expr),*", "f($($a),*)", "f($($a),*,)"),

@@ -10624,7 +10624,7 @@ fn the_keys_for_comments_keep_the_meaning_of_a_text() {
 
 /// Each option of stable rustfmt works, and so do the options of nightly rustfmt that a published project sets. Before,
 /// the native engine refused a project with one of these values, or it ignored the value. The targets are the second pass
-/// of pinned rustfmt with the option, and both styles give the same bytes.
+/// of pinned rustfmt with the option, except that an unqualified vector macro keeps its original tokens.
 #[test]
 fn each_option_of_a_stable_toolchain_gives_the_layout_of_rustfmt() {
     macro_rules! case {
@@ -10886,12 +10886,10 @@ fn joined_imports_keep_each_name_and_comment() {
     }
 }
 
-/// `vec!` stays the standard macro when a list imports it from the standard library, so its elements are Rust and the last
-/// one gets a comma. The first name of each path decides that. Before, only the text behind `use` decided it, so a split
-/// import changed the layout of the macro in the next pass, and `format` reported a changed program. The targets come
-/// from pinned rustfmt, except the missing comma of a macro that can read it.
+/// A file can import `vec!` in a different scope from a call. Splitting the import must never change the tokens
+/// that a parent macro receives. The original call has no final comma.
 #[test]
-fn a_list_can_import_a_standard_macro() {
+fn regrouping_imports_keeps_the_tokens_of_a_vector_macro() {
     let call = "fn f() {
     let x = vec![aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa(1), bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb(2), ccccccccccccccccc(3)];
 }
@@ -10901,25 +10899,24 @@ fn a_list_can_import_a_standard_macro() {
         aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa(1),
         bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb(2),
         ccccccccccccccccc(3)";
-    for (imports_granularity, source, target, comma) in [
+    for (imports_granularity, source, target) in [
         (
             ImportsGranularity::Preserve,
             "use {alloc::{vec, vec::Vec}, b::c};",
             "use {\n    alloc::{vec, vec::Vec},\n    b::c,\n};",
-            ",",
         ),
         (
             ImportsGranularity::Module,
             "use {alloc::{vec, vec::Vec}, b::c};",
             "use alloc::vec;\nuse alloc::vec::Vec;\nuse b::c;",
-            ",",
         ),
+        // A parent file can define vec! with distinct arms for ($a:expr, $b:expr, $c:expr) and the same list with a comma.
+        (ImportsGranularity::Preserve, "mod child;", "mod child;"),
         // Another crate can have a macro with the same name.
         (
             ImportsGranularity::Module,
             "use {alloc::{b, c}, self::{alloc::vec}};",
             "use self::alloc::vec;\nuse alloc::{b, c};",
-            "",
         ),
     ] {
         for style in STYLES {
@@ -10927,10 +10924,7 @@ fn a_list_can_import_a_standard_macro() {
                 imports_granularity,
                 ..Options::new(style)
             };
-            let (source, target) = (
-                format!("{source}\n{call}"),
-                format!("{target}\n{rows}{comma}\n    ];\n}}\n"),
-            );
+            let (source, target) = (format!("{source}\n{call}"), format!("{target}\n{rows}\n    ];\n}}\n"));
             check_layout(source.as_bytes(), target.as_bytes(), Edition::E2021, options);
         }
     }
@@ -11160,7 +11154,14 @@ fn field_shorthand_shortens_the_field_of_a_record() {
         ("S { r#type: r#type, ..b };", "S { r#type, ..b };"),
         ("S { a: a::<u8> };", "S { a: a::<u8> };"),
         ("S { b: self::b };", "S { b: self::b };"),
-        ("let S { a: a } = vec![S { a: a }];", "let S { a: a } = vec![S { a }];"),
+        (
+            "let S { a: a } = vec![S { a: a }];",
+            "let S { a: a } = vec![S { a: a }];",
+        ),
+        (
+            "let S { a: a } = std::vec![S { a: a }];",
+            "let S { a: a } = std::vec![S { a }];",
+        ),
         ("m!(S { a: a });", "m!(S { a: a });"),
         ("S { a: /* one */ a };", "S { a: /* one */ a };"),
     ] {
@@ -14530,8 +14531,7 @@ fn a_sole_record_in_an_array_fits_the_width_that_a_nested_call_leaves() {
     check_launch_pairs(target, target);
 }
 
-/// The elements of `vec!` are Rust, so they wrap as in an array. The group kept its rows and moved below `Some(`.
-/// The target is the pinned rustfmt output.
+/// A vector element wraps inside a call. A parent macro can read the absence of a comma after the record.
 #[test]
 fn a_vec_in_a_sole_argument_wraps_its_last_element() {
     let source = br#"fn f() {
@@ -14548,7 +14548,7 @@ fn a_vec_in_a_sole_argument_wraps_its_last_element() {
             title: "Remove unused variable".to_string(),
             kind: Some(CodeActionKind::QUICKFIX),
             ..Default::default()
-        },
+        }
     )]))
 }
 "#;

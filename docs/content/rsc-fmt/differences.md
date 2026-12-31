@@ -69,7 +69,8 @@ After the last match arm, rustfmt removes the comma of `0 => {},` in one pass an
 A macro can read each token of its input. The formatter gives a macro call rustfmt's layout but keeps its tokens, their order and their joint punctuation.
 Rustfmt changes `p!(((x)))` to `p!((x))`. A gap that only `stringify!` shows counts as layout, so `p!(1,-2)` becomes `p!(1, -2)`.
 
-- The input of a standard macro such as `assert!`, `format!`, `matches!` or `vec!` is ordinary Rust, unless the file binds the name. A direct `stringify!` keeps its source.
+- The input of a standard macro such as `assert!`, `format!`, or `matches!` is ordinary Rust, unless the file binds the name. A direct `stringify!` keeps its source.
+- A parent module can define `vec!`. For a bare call, the formatter keeps the delimiters and any trailing comma. It never adds one.
 - A list that wraps gets no new comma. Rustfmt adds one inside a block or `vec!`, which another macro can reject.
 - `1 . 0` becomes `1 .0`. Rustfmt writes the literal `1.0`, which can select another arm.
 - A group that holds no expression keeps its source, as in `arg!(-c --config <FILE> "...")` or a `quote!` interpolation. A tracing argument such as `?kind` permits the layout. `%kind` and `?self.kind` keep the source, as in rustfmt.
