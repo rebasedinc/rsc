@@ -350,6 +350,8 @@ pub(crate) struct Model<'t> {
     /// The names that an item with an undecided `cfg` can bind and those of two definitions, each with its scope. The empty
     /// name is any name.
     pub(crate) undecided: Vec<(usize, &'t str)>,
+    /// Glob bindings with distinct definitions in the same namespace.
+    pub(crate) ambiguous: BTreeSet<Decl<'t>>,
 }
 
 enum Registration<'t> {
@@ -1165,6 +1167,7 @@ pub(crate) fn collect<'t, 'c>(
             partial: None,
             open: false,
             undecided: Vec::new(),
+            ambiguous: BTreeSet::new(),
         },
         calls: Vec::new(),
         bodies: BTreeMap::new(),

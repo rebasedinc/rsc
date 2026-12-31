@@ -145,9 +145,13 @@ pub(crate) struct Names {
 }
 
 impl Names {
-    // An import of another crate binds its name in the type table alone, because its namespace is unknown.
+    // The type table also holds imports of unknown namespace. A conflict there cannot prove a value name free.
     fn get(&self, name: &str, value: bool) -> Option<&Option<Named>> {
-        let foreign = || self.types.get(name).filter(|n| matches!(n.0, Some(Named::Foreign(_))));
+        let foreign = || {
+            self.types
+                .get(name)
+                .filter(|n| matches!(n.0, None | Some(Named::Foreign(_))))
+        };
         let found = if value {
             self.values.get(name).or_else(foreign)
         } else {
@@ -485,10 +489,10 @@ impl<'s> Crate<'s> {
         self.expansion
     }
 
-    /// What `path` names where the definition at `start` of file `file` writes it: a type, a module or, with `value`,
-    /// a function, a constant or a static. The lookup starts at the scope of the definition, so a body that declares
-    /// items of its own needs the start of an item of that block. `None` when the facts cannot tell: a definition
-    /// without facts, or a path below a name that a glob import can bind.
+    /// Find the type or module that `path` names at the definition at `start` in `file`.
+    /// Set `value` to find a function, constant or static. Use the start of an item in a block for its local scope.
+    /// Return `None` if the facts cannot identify the item. This includes competing glob imports of distinct items
+    /// in the same namespace and paths below an unknown glob binding.
     #[must_use]
     pub fn named(&self, file: usize, start: usize, path: &[&str], value: bool) -> Option<Named> {
         self.named_in(self.scope(file, start)?, path, value)

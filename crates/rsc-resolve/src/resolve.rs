@@ -3,7 +3,7 @@
 use crate::collect::{DEPTH, Decl, DefKind, Key, Model, Ns, Space, Target, direct, header};
 use crate::expand::{Address, Error};
 use crate::{Named, Names, Scopes, Visibility};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The first segment selects the starting module. A captured last segment retains its own access.
 #[derive(Clone, Copy, Default)]
@@ -273,6 +273,7 @@ impl<'t> Model<'t> {
         match decl {
             Decl::Def(_) | Decl::Linked(_) | Decl::Foreign => None,
             Decl::Single(i, ns) => self.lookup(i, self.imports[i].name?, ns),
+            Decl::Glob(..) if self.ambiguous.contains(&decl) => None,
             Decl::Glob(i, key) => match self.imports[i].target {
                 Target::Scope(s) => self.scopes[s].names.get(&key).copied(),
                 Target::Linked(module) => self.links?.get(module, key.name, key.ns).ok().map(Decl::Linked),
@@ -878,14 +879,21 @@ impl<'t> Model<'t> {
     pub(crate) fn resolve_imports(&mut self, values: bool) {
         let mut done = false;
         let mut add = Vec::new();
-        for _ in 0..self.imports.len() + 2 {
+        let mut ambiguous = BTreeSet::new();
+        // A conflict can invalidate an entire chain of module paths after the names settle.
+        for _ in 0..2 * self.imports.len() + 2 {
+            // A later single import can settle a conflict or make two paths name the same definition.
+            ambiguous.clear();
             let mut changed = false;
             for i in 0..self.imports.len() {
-                changed |= self.import(i, values, &mut add);
+                changed |= self.import(i, values, &mut add, &mut ambiguous);
             }
             if !changed {
-                done = true;
-                break;
+                if self.ambiguous == ambiguous {
+                    done = true;
+                    break;
+                }
+                std::mem::swap(&mut self.ambiguous, &mut ambiguous);
             }
         }
         drop(add);
@@ -907,14 +915,15 @@ impl<'t> Model<'t> {
             for import in &mut self.imports {
                 (import.target, import.resolved) = (Target::Unknown, false);
             }
+            self.ambiguous.clear();
             self.resolve_imports(true);
         }
     }
 
-    /// Whether a glob import gives the item of another glob import to more code.
-    fn widens(&self, new: Decl<'t>, old: Decl<'t>) -> bool {
-        let vis = self.decl_vis(old);
-        vis != Visibility::Public && self.greater(self.decl_vis(new), vis) && self.end(new) == self.end(old)
+    /// Foreign items without a linked definition have only their paths for comparison.
+    fn same_item(&self, a: Decl<'t>, b: Decl<'t>) -> bool {
+        let end = self.end(a);
+        end == self.end(b) && (end != Some(Decl::Foreign) || self.foreign_path(a, DEPTH) == self.foreign_path(b, DEPTH))
     }
 
     /// The chain of a binding ends at an item of another crate.
@@ -923,7 +932,13 @@ impl<'t> Model<'t> {
     }
 
     /// Resolve one import with the current tables. Return whether a table or a target changed.
-    fn import(&mut self, i: usize, values: bool, add: &mut Vec<(Key<'t>, Decl<'t>, bool)>) -> bool {
+    fn import(
+        &mut self,
+        i: usize,
+        values: bool,
+        add: &mut Vec<(Key<'t>, Decl<'t>, bool)>,
+        ambiguous: &mut BTreeSet<Decl<'t>>,
+    ) -> bool {
         let import = &self.imports[i];
         let (scope, name, binding, anon, types) =
             (import.scope, import.name, import.binding, import.anon, import.types);
@@ -1022,7 +1037,12 @@ impl<'t> Model<'t> {
             let current = self.scopes[scope].names.get(&key).copied();
             let free = match current {
                 None => true,
-                Some(old @ Decl::Glob(..)) => matches!(decl, Decl::Single(..)) || self.widens(decl, old),
+                Some(Decl::Glob(..)) if matches!(decl, Decl::Single(..)) => true,
+                Some(old @ Decl::Glob(..)) if !self.same_item(decl, old) => {
+                    ambiguous.insert(old);
+                    false
+                }
+                Some(old @ Decl::Glob(..)) => self.greater(self.decl_vis(decl), self.decl_vis(old)),
                 // An item of another crate can live in another namespace. A local import of the name wins.
                 Some(old @ Decl::Single(j, _)) => {
                     j != i && !foreign && matches!(decl, Decl::Single(..)) && self.foreign(old)

@@ -49,7 +49,9 @@ Put `--check-spans` immediately after `compare-parse` to print each range differ
 The gate runs `cargo xtask compare-parse --check-spans --all-editions fuzz/corpus/parser`.
 
 Compare types with `cargo xtask compare-types DIRECTORY...`. Each directory holds a Cargo workspace. The gate compares this one.
-The table counts the exact, partial, missing and wrong answers of each crate. Its rows are the types of expressions, the types of names, the methods of calls and the public items.
+The command checks each workspace in a clean build directory. You can supply two checkouts of the same package.
+The table counts exact, partial, missing and wrong answers for each crate. The totals include all workspaces.
+The rows cover expression types, name types, methods of calls and public items.
 A wrong type or method gives a warning at its expression. One wrong answer fails the command.
 Add the reduced case to the [type tests](crates/rsc-analysis/tests/inferred.rs) with the type that rustc prints.
 

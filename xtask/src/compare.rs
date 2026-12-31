@@ -74,7 +74,6 @@ const TARGET: &str = "x86_64-unknown-linux-gnu";
 
 /// The type oracle and the directory of one run. The end of the run deletes the directory.
 struct Oracle {
-    target: PathBuf,
     program: PathBuf,
     run: PathBuf,
 }
@@ -87,13 +86,12 @@ impl Oracle {
             .args("build --release --locked --manifest-path tools/type-oracle/Cargo.toml --target-dir".split(' '))
             .arg(&target);
         step("build the type oracle", &mut build)?;
-        // The name differs in each run, so Cargo checks each crate again.
         let run = target.join(process::id().to_string());
         fs::create_dir(&run).map_err(|e| format!("{}: {e}", run.display()))?;
         let program = target
             .join("release/type-oracle")
             .with_extension(env::consts::EXE_EXTENSION);
-        Ok(Self { target, program, run })
+        Ok(Self { program, run })
     }
 
     /// The record of the standard library for the host or for another target.
@@ -110,13 +108,15 @@ impl Oracle {
         fs::read(&record).map_err(|e| format!("{}: {e}", record.display()))
     }
 
-    /// Compare the records of the libraries of the run. One crate uses all of them.
+    /// Compare the library records of one workspace before the next workspace can repeat a crate identity.
     fn records(&self) -> Result<(), String> {
         let at = |name: &str| self.run.join(name).display().to_string();
         let write = |name: &str, lines: &[String]| {
             fs::write(self.run.join(name), lines.join("\n")).map_err(|e| format!("{name}: {e}"))
         };
-        let records = fs::read_to_string(self.run.join("records")).unwrap_or_default();
+        let list = self.run.join("records");
+        let records = fs::read_to_string(&list).map_err(|e| format!("{}: {e}", list.display()))?;
+        fs::remove_file(&list).map_err(|e| format!("{}: {e}", list.display()))?;
         let (mut source, mut options) = (Vec::new(), Vec::new());
         for (i, record) in records
             .lines()
@@ -166,17 +166,21 @@ pub(super) fn types(workspaces: &[OsString]) -> Result<(), String> {
     {
         return Err("std.types is old: run `cargo xtask std-types`".into());
     }
+    // Two checkouts of the same package can have different sources and the same Cargo fingerprint.
+    let target = oracle.run.join("check");
     for workspace in workspaces {
         let mut check = command("cargo")?;
         check
             .current_dir(workspace)
             .args(["check", "--workspace", "--target-dir"])
-            .arg(&oracle.target)
+            .arg(&target)
+            .env("CARGO_BUILD_BUILD_DIR", &target)
             .env("RUSTC_WRAPPER", &oracle.program)
             .env("TYPE_ORACLE", &oracle.run);
         step(&format!("compare the types of {}", workspace.display()), &mut check)?;
+        oracle.records()?;
+        fs::remove_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
     }
-    oracle.records()?;
     let read = |name: &str| {
         let path = oracle.run.join(name);
         fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))

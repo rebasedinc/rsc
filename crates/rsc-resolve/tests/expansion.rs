@@ -1298,6 +1298,43 @@ fn glob_imports_of_one_item() {
     assert_eq!(facts.named(0, f, &["Item"], false), Some(Named::Local(0, item)));
 }
 
+/// A call through conflicting glob imports has no unique target. Choosing the first function gives a false definition.
+/// The pinned compiler reports E0659 for a local function, a module and a foreign function here.
+#[test]
+fn conflicting_globs() {
+    let src = "
+        mod a {
+            pub fn target() {} pub type target = u8;
+            pub mod inner { pub fn f() {} }
+            pub use std::mem::size_of as measure;
+        }
+        mod b {
+            pub fn target() {} pub mod inner { pub fn f() {} }
+            pub use std::mem::align_of as measure;
+        }
+        use inner::f;
+        use a::*;
+        use b::*;
+        fn probe() { target(); f(); measure::<u8>(); }
+        mod selected {
+            use crate::a::*;
+            use crate::b::*;
+            use crate::b::target;
+            fn chosen() { target(); }
+        }
+    ";
+    let facts = Crate::read("lib.rs", &input(Edition::E2024), &mut |_| Some(src.as_bytes()));
+    let at = |text| src.find(text).expect("item");
+    let probe = at("fn probe");
+    for name in ["target", "f", "measure"] {
+        assert_eq!(facts.named(0, probe, &[name], true), None, "{name}");
+    }
+    let local = |byte| Some(Named::Local(0, byte));
+    assert_eq!(facts.named(0, probe, &["target"], false), local(at("pub type")));
+    let b = src.rfind("pub fn target").expect("second function");
+    assert_eq!(facts.named(0, at("fn chosen"), &["target"], true), local(b));
+}
+
 /// Contract: a local name of an outside item gives its path from the name of its crate.
 /// Catches a crate that `extern crate` renames, a renamed module behind `self` or `crate`, an item with the name of its
 /// crate and a name of the prelude. Each of them hid an item of a pinned package.

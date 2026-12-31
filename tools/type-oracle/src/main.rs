@@ -1,10 +1,10 @@
 //! Compares each type that rsc-analysis states with the type that the pinned rustc gives.
-//! `cargo xtask compare-types` starts this program in place of rustc for `library.rs`, then for the crates of a workspace
-//! and each crate that they use. `TYPE_ORACLE` names a directory for the results of this run.
+//! `cargo xtask compare-types` starts this program in place of rustc for `library.rs`, then for each workspace and its
+//! dependencies. `TYPE_ORACLE` names a directory for the results of this run.
 //!
 //! The first crate gives `library.types`, the record of the standard library. Each other library writes its record
-//! beside its metadata. rsc-analysis makes it from the source, as it does for a user. The last crate has the name
-//! `records` and uses each of these libraries. There, rustc judges each definition of each record.
+//! beside its metadata. rsc-analysis makes it from the source, as it does for a user. The last crate of each workspace
+//! has the name `records`. It uses that workspace's libraries. There, rustc judges each definition of each record.
 //!
 //! `rows.tsv` gets rows with the name of a crate, the subject, and the number of answers in each [class](CLASSES).
 //! `gaps.tsv` gets a line for each answer that is not exact. A wrong type is also a warning at its expression.
@@ -55,8 +55,6 @@ use rustc_middle::{
 };
 use rustc_span::{BytePos, ExpnKind, FileName, MacroKind, Span, Symbol, edition};
 use rustc_structures::CrateType;
-
-const RUN: &str = "TYPE_ORACLE";
 
 /// The names of the classes: rustc gives the same answer, the answer has an unknown part, there is none, or it is wrong.
 const CLASSES: [&str; 4] = ["exact", "part", "none", "wrong"];
@@ -114,16 +112,8 @@ struct Row<'tcx> {
 struct Oracle;
 
 impl Callbacks for Oracle {
-    fn after_expansion(&mut self, compiler: &Compiler, _: TyCtxt<'_>) -> Compilation {
-        // Cargo checks the crate again when the value of this variable changes.
-        let value = env::var(RUN).ok().map(|v| Symbol::intern(&v));
-        let read = &compiler.sess.env_depinfo;
-        read.borrow_mut().insert((Symbol::intern(RUN), value));
-        Compilation::Continue
-    }
-
     fn after_analysis(&mut self, _: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
-        let run = env::var_os(RUN)
+        let run = env::var_os("TYPE_ORACLE")
             .map(PathBuf::from)
             .ok_or("TYPE_ORACLE names no directory");
         if let Err(e) = run.map_err(String::from).and_then(|run| compare(tcx, &run)) {
@@ -165,10 +155,10 @@ fn compare(tcx: TyCtxt<'_>, run: &Path) -> Result<(), String> {
         cfg: &cfg,
     };
     let library = fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
-    let name = tcx.crate_name(LOCAL_CRATE);
-    if name.as_str() == "records" {
+    if root == run.join("records.rs") {
         return records::compare(tcx, &library)?.write(run);
     }
+    let name = tcx.crate_name(LOCAL_CRATE);
     let mut store = Store::read(&library).map_err(|e| e.to_string())?;
     for (name, entry) in tcx.sess.opts.externs.iter() {
         let Some(path) = entry.files().and_then(|mut files| files.next()) else {
