@@ -885,6 +885,24 @@ fn long_lists_need_no_deep_stack() {
     }
 }
 
+/// Each indentation needs its own layout. Reusing a result for a narrower row breaks the last sum too early.
+#[test]
+fn a_nested_sum_uses_the_space_left_on_each_row() {
+    let source = format!("fn f() {{ {}x{} }}\n", "a + (b * ".repeat(12), ")".repeat(12));
+    let expected = b"fn f() {
+    a + (b * a
+        + (b * a
+            + (b * a
+                + (b * a
+                    + (b * a
+                        + (b * a + (b * a + (b * a + (b * a + (b * a + (b * a + (b * x))))))))))))
+}
+";
+    for style in STYLES {
+        check(source.as_bytes(), expected, Edition::E2021, style);
+    }
+}
+
 /// An item keeps its source when it nests deeper than the stack permits, or when it needs too many layouts. Its reason
 /// names the row, and the other items get their layout. One generated function made the formatter refuse its file.
 #[test]

@@ -123,14 +123,14 @@ enum Flat {
     Yes(Text, u16, u8),
 }
 
-/// The layout of a node in one shape and mode.
-#[derive(Clone, Copy, Debug)]
-struct Entry {
-    shape: Shape,
-    flags: u8,
-    found: Wide,
-    /// The older entry of the same node.
-    next: u32,
+/// The shape and mode of one layout.
+type Key = (Shape, u8);
+
+/// Most nodes need one result. Allocate a tree only for nodes that need different layouts.
+#[derive(Debug)]
+enum Layouts {
+    One(Key, Wide),
+    Many(BTreeMap<Key, Wide>),
 }
 
 /// What the rules found for one node.
@@ -138,7 +138,7 @@ struct Entry {
 struct Slot {
     /// The one-row texts outside and inside macro calls, and the same two in the mode that changes no token.
     flat: [Flat; 4],
-    /// The newest entry.
+    /// The index of the layouts of this node.
     entry: u32,
 }
 
@@ -146,7 +146,9 @@ struct Slot {
 #[derive(Debug, Default)]
 pub(crate) struct Tables {
     slots: Vec<Slot>,
-    entries: Vec<Entry>,
+    entries: Vec<Layouts>,
+    /// Charge each write to the byte limit, including replacements.
+    writes: usize,
     /// The first node of the innermost item, and its slot.
     first: (Id, usize),
 }
@@ -175,26 +177,32 @@ impl Tables {
     }
 
     pub(crate) fn get(&self, id: Id, shape: Shape, flags: u8) -> Option<Wide> {
-        let mut at = self.slots.get(self.place(id))?.entry;
-        while let Some(e) = self.entries.get(at as usize) {
-            if e.flags == flags && e.shape == shape {
-                return Some(e.found);
-            }
-            at = e.next;
+        let at = self.slots.get(self.place(id))?.entry;
+        let key = (shape, flags);
+        match self.entries.get(at as usize)? {
+            Layouts::One(k, found) => (*k == key).then_some(*found),
+            Layouts::Many(map) => map.get(&key).copied(),
         }
-        None
     }
 
-    /// Add an entry. It hides an older one with the same key.
+    /// A search can revise a pending result many times. Keep only the latest answer.
     pub(crate) fn insert(&mut self, id: Id, shape: Shape, flags: u8, found: Wide) {
-        let entry = pos(self.entries.len());
-        let next = core::mem::replace(&mut self.slot(id).entry, entry);
-        self.entries.push(Entry {
-            shape,
-            flags,
-            found,
-            next,
-        });
+        self.writes += 1;
+        let key = (shape, flags);
+        let at = self.slot(id).entry;
+        if at == NONE {
+            self.slot(id).entry = pos(self.entries.len());
+            self.entries.push(Layouts::One(key, found));
+            return;
+        }
+        let layouts = &mut self.entries[at as usize];
+        match layouts {
+            Layouts::One(k, value) if *k == key => *value = found,
+            Layouts::One(k, value) => *layouts = Layouts::Many(BTreeMap::from([(*k, *value), (key, found)])),
+            Layouts::Many(map) => {
+                map.insert(key, found);
+            }
+        }
     }
 }
 
@@ -204,6 +212,7 @@ pub(crate) struct Mark {
     text: usize,
     clips: usize,
     entries: usize,
+    writes: usize,
     outer: (Id, usize),
 }
 
@@ -362,7 +371,7 @@ impl<'a> Engine<'a> {
 
     /// Count one layout. False when the item used all of them, or all its bytes. Then the rules stop.
     pub(crate) fn step(&mut self) -> bool {
-        let bytes = self.buf.out.len() + self.tables.entries.len() * size_of::<Entry>();
+        let bytes = self.buf.out.len() + self.tables.writes * size_of::<(Id, Shape, u8, Wide)>();
         self.steps = if bytes > MOST_BYTES {
             0
         } else {
@@ -483,6 +492,7 @@ impl<'a> Engine<'a> {
             text: self.buf.out.len(),
             clips: self.clips.len(),
             entries: self.tables.entries.len(),
+            writes: self.tables.writes,
             outer: core::mem::replace(&mut self.tables.first, first),
         }
     }
@@ -492,6 +502,7 @@ impl<'a> Engine<'a> {
         self.buf.out.truncate(mark.text);
         self.clips.truncate(mark.clips);
         self.tables.entries.truncate(mark.entries);
+        self.tables.writes = mark.writes;
         self.tables.slots.truncate(self.tables.first.1);
         self.tables.first = mark.outer;
     }

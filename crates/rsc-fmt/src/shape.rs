@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 /// The indentation of a row: whole blocks, then extra columns.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct Indent {
     pub(crate) block: usize,
     pub(crate) align: usize,
@@ -66,7 +66,7 @@ impl Indent {
 }
 
 /// The columns that are free, the indentation of the next row and the column of the text on this row.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct Shape {
     pub(crate) width: usize,
     pub(crate) indent: Indent,
