@@ -35,11 +35,11 @@ impl Group {
             return Ok(true);
         }
         let error = io::Error::last_os_error();
-        // ESRCH on Darwin and Linux. The last member can exit between the check and the signal.
-        if error.raw_os_error() == Some(3) {
-            Ok(false)
-        } else {
-            Err(error)
+        // Darwin can report EPERM while the last member exits. Only ESRCH proves the group is gone.
+        match error.raw_os_error() {
+            Some(3) => Ok(false),
+            Some(1) if signal == 0 => Ok(true),
+            _ => Err(error),
         }
     }
 }
