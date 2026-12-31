@@ -69,10 +69,8 @@ fn off_in_tests(rule: &str, config: &ClippyConfig) -> bool {
 }
 
 // A test function can contain other items.
-fn in_tests(root: Node<'_>, at: usize) -> bool {
-    root.descendants().any(|n| {
-        matches!(n.kind(), N::File | N::Item | N::Statement | N::Block) && n.range().contains(&at) && modules::test(n)
-    })
+fn in_tests(n: Node<'_>) -> bool {
+    matches!(n.kind(), N::File | N::Item | N::Statement | N::Block) && modules::test(n)
 }
 
 /// The levels of the rules at each place of a crate.
@@ -194,20 +192,22 @@ struct Selected {
 }
 
 impl Selected {
-    fn new(on: impl Fn(&str) -> bool) -> Self {
+    fn new(on: impl Fn(&str) -> bool) -> Option<Self> {
+        let mut rows = ROWS.iter().copied().flatten().filter(|r| r.rules().any(&on)).peekable();
+        rows.peek()?;
         let mut all = Self {
             files: Vec::new(),
             nodes: vec![Vec::new(); FORMS],
             bodies: vec![Vec::new(); FORMS],
         };
-        for Row(_, check) in ROWS.iter().copied().flatten().filter(|r| r.rules().any(&on)) {
+        for Row(_, check) in rows {
             match check {
                 Check::File(run) => all.files.push(*run),
                 Check::Node(forms, run) => forms.iter().for_each(|f| all.nodes[*f as usize].push(*run)),
                 Check::Body(forms, run) => forms.iter().for_each(|f| all.bodies[*f as usize].push(*run)),
             }
         }
-        all
+        Some(all)
     }
 }
 
@@ -222,7 +222,8 @@ struct Open<'a> {
 }
 
 // Call each selected check for a file, one time for each node of its forms, in the order of the source.
-fn walk<'a>(mut cx: Cx<'a>, selected: &Selected, out: &mut Output) {
+fn walk<'a>(mut cx: Cx<'a>, selected: &Selected, out: &mut Output) -> Vec<Span> {
+    let mut dead = Vec::new();
     let scopes = &cx.krate.files[cx.file].scopes;
     for &minor in &scopes.minors() {
         let start = out.0.len();
@@ -245,6 +246,13 @@ fn walk<'a>(mut cx: Cx<'a>, selected: &Selected, out: &mut Output) {
             cx = item.around;
         }
         let form = form(n);
+        // A macro call, macro definition or extern block can lack facts even in active code.
+        if n.kind() == N::Item
+            && !matches!(form, Form::Item | Form::MacroRules | Form::ExternBlock)
+            && cx.facts(n).is_none()
+        {
+            dead.push(n.range());
+        }
         let (nodes, bodies) = (&selected.nodes[form as usize], &selected.bodies[form as usize]);
         if !nodes.is_empty() || !bodies.is_empty() {
             cx.minor = scopes.at(n.range().start).0;
@@ -286,6 +294,7 @@ fn walk<'a>(mut cx: Cx<'a>, selected: &Selected, out: &mut Output) {
             }
         }
     }
+    dead
 }
 
 /// Check each module file of a crate in one build, with its types. `level` gives the level of a rule before
@@ -307,7 +316,8 @@ pub fn check_crate(
     asked: impl Fn(&str) -> bool,
     level: impl Fn(Entry<'static>) -> Level,
 ) -> (Vec<(usize, Found)>, Option<rsc_analysis::store::Record>) {
-    let types = rsc_analysis::Types::new(facts, code, store);
+    // Only a library record or a selected Clippy check needs inference.
+    let types = std::cell::LazyCell::new(|| rsc_analysis::Types::new(facts, code, store));
     // A type with too many levels leaves the library without a record.
     let record = package.library.and_then(|name| types.record(name).ok());
     // A conditional attribute that the host cannot decide counts as inactive.
@@ -321,7 +331,6 @@ pub fn check_crate(
         Some(Err(e)) => return (vec![(0, Err(e.clone()))], record),
         None => return (Vec::new(), record),
     }
-    let errors: Vec<_> = policies.iter().map(|p| p.as_ref().err().cloned()).collect();
     let levels = Levels {
         policies,
         start: &level,
@@ -345,7 +354,8 @@ pub fn check_crate(
             || e.selectors().any(|s| named.contains(s))
     });
     let documents: Vec<_> = docs::ROWS.iter().chain(gaps::ROWS).flat_map(Row::rules).collect();
-    let krate = Krate::new(facts, &types, package, levels);
+    // A disabled check still reports a policy error and returns the library record.
+    let checks = selected.map(|rules| (rules, Krate::new(facts, &types, package, &levels)));
     let config = package.config;
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -354,14 +364,15 @@ pub fn check_crate(
         if !seen.insert(path) || !asked(path) {
             continue;
         }
-        if let Some(error) = &errors[file] {
+        if let Err(error) = &levels.policies[file] {
             out.push((file, Err(error.clone())));
             continue;
         }
+        let Some((selected, krate)) = &checks else { continue };
         let root = tree.root();
         let scopes = &krate.files[file].scopes;
         let cx = Cx {
-            krate: &krate,
+            krate,
             config,
             file,
             root,
@@ -372,14 +383,7 @@ pub fn check_crate(
             outer: None,
         };
         let mut found = Output::default();
-        walk(cx, &selected, &mut found);
-        // The driver lints after `cfg` removes code. An item without facts is removed.
-        // A macro call, a `macro_rules!` and an extern block have no facts of their own.
-        let dead: Vec<Span> = nodes(root, N::Item)
-            .filter(|n| facts.item(file, *n).is_none())
-            .filter(|n| !matches!(form(*n), Form::Item | Form::MacroRules | Form::ExternBlock))
-            .map(|n| n.range())
-            .collect();
+        let dead = walk(cx, selected, &mut found);
         for mut report in found.0 {
             let (rule, span) = (report.finding.rule, report.finding.range.clone());
             let minor = scopes.at(span.start).0;
@@ -389,12 +393,12 @@ pub fn check_crate(
             let removed = facts.active(file, &span) == Some(false)
                 || dead.iter().any(|d| d.start <= span.start && span.end <= d.end);
             if removed && !EARLY.contains(&rule)
-                || off_in_tests(rule, config) && (in_tests(root, span.start) || cx.above(in_tests))
+                || off_in_tests(rule, config) && (cx.within(span.start, in_tests) || cx.above(in_tests))
             {
                 continue;
             }
             let Some(e) = clippy(rule) else { continue };
-            let on = |file, at| krate.levels.at(facts, file, e, at).filter(|l| *l != Level::Allow);
+            let on = |file, at| levels.at(facts, file, e, at).filter(|l| *l != Level::Allow);
             let level = on(file, span.end.saturating_sub(1).max(span.start));
             let defined = report.definition.is_none_or(|(file, at)| on(file, at).is_some());
             let Some(level) = level.filter(|_| defined) else {
@@ -402,7 +406,7 @@ pub fn check_crate(
             };
             // The text of a rule on documentation is itself a comment.
             if !rule.strip_prefix("clippy::").is_some_and(|r| documents.contains(&r)) {
-                keep_comments(root, &mut report);
+                keep_comments(&cx, &mut report);
             }
             whole_lines(root, &mut report);
             out.push((file, Ok((level, report.finding))));
@@ -411,9 +415,7 @@ pub fn check_crate(
     let asked: Vec<_> = facts.files().map(|(path, _)| asked(path)).collect();
     // This rule also reads the selected branch of a `cfg_if!`.
     for (file, report) in reachability::run(facts).into_iter().filter(|(file, _)| asked[*file]) {
-        let level = krate
-            .levels
-            .at(facts, file, reachability::RULE, report.finding.range.start);
+        let level = levels.at(facts, file, reachability::RULE, report.finding.range.start);
         if let Some(level) = level.filter(|l| *l != Level::Allow) {
             out.push((file, Ok((level, report.finding))));
         }
@@ -433,13 +435,12 @@ fn whole_lines(root: Node<'_>, report: &mut Report) {
 }
 
 // Drop an edit that removes a comment. An edit can move one.
-fn keep_comments(root: Node<'_>, report: &mut Report) {
+fn keep_comments(cx: &Cx<'_>, report: &mut Report) {
+    let root = cx.root;
     let comment = |k| matches!(k, Kind::LineComment(_) | Kind::BlockComment(_));
     let comments = |r: &Span| {
         let r = r.clone();
-        let holds = |c: &Node<'_>| c.range().start <= r.start && r.end <= c.range().end;
-        let around = std::iter::successors(Some(root), |n| n.child_nodes().find(holds)).last();
-        let around = around.unwrap_or(root);
+        let around = cx.holding(&r).unwrap_or(root);
         around
             .tokens()
             .filter(|(k, _)| comment(*k))

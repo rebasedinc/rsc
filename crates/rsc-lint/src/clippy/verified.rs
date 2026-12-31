@@ -229,7 +229,7 @@ struct Krate<'a> {
     facts: &'a rsc_resolve::Crate<'a>,
     types: &'a rsc_analysis::Types<'a>,
     package: &'a Package<'a>,
-    levels: Levels<'a>,
+    levels: &'a Levels<'a>,
     files: Vec<File<'a>>,
     // The names of the local macros that `#[clippy::format_args]` marks.
     marked: Vec<&'a str>,
@@ -240,16 +240,28 @@ struct Krate<'a> {
     no_std: Option<bool>,
 }
 
+// Reserve type storage only for bodies that a rule reads.
+type Item<'a> = (Node<'a>, OnceCell<Option<Box<rsc_analysis::Typed<'a>>>>);
+
 struct File<'a> {
     // The parent of each node.
     parents: Vec<u32>,
-    // Each item and each argument of a macro that the expansion puts into another body, by its first byte, with the types
-    // of its body. The first rule that asks for types makes them.
-    items: BTreeMap<usize, (Node<'a>, OnceCell<Option<rsc_analysis::Typed<'a>>>)>,
+    // Items and macro arguments that move to another body, in order of their first byte.
+    items: Vec<Item<'a>>,
     // The `use` items, in the order of the source, and the names in scope of the marked macros of other crates.
     uses: Vec<Node<'a>>,
     macros: Vec<(String, &'a str)>,
     scopes: minimum::Scopes,
+}
+
+impl<'a> File<'a> {
+    fn item(&self, start: usize) -> Option<&Item<'a>> {
+        let i = self
+            .items
+            .binary_search_by_key(&start, |(node, _)| node.range().start)
+            .ok()?;
+        self.items.get(i)
+    }
 }
 
 impl<'a> Krate<'a> {
@@ -257,48 +269,58 @@ impl<'a> Krate<'a> {
         facts: &'a rsc_resolve::Crate<'a>,
         types: &'a rsc_analysis::Types<'a>,
         package: &'a Package<'a>,
-        levels: Levels<'a>,
+        levels: &'a Levels<'a>,
     ) -> Self {
-        let roots: Vec<_> = facts.files().map(|(_, tree)| tree.root()).collect();
-        let top = |test: &dyn Fn(Node<'_>) -> bool| {
-            let nodes = roots.first().into_iter().flat_map(|r| r.child_nodes());
-            nodes.filter(|n| test(*n)).collect::<Vec<_>>()
-        };
-        let stated = top(&|a| a.kind() == N::Attribute && src(a).starts_with('#') && src(a).contains("no_std"));
-        let external = top(&|i| {
-            form(i) == Form::ExternCrate
-                && i.child_nodes()
-                    .any(|a| a.kind() == N::Attribute && src(a) == "#[macro_use]")
-        });
+        let mut stated = Vec::new();
+        let mut macro_use = Vec::new();
+        if let Some((_, tree)) = facts.files().next() {
+            for n in tree.root().child_nodes() {
+                if n.kind() == N::Attribute && src(n).starts_with('#') && src(n).contains("no_std") {
+                    stated.push(n);
+                } else if form(n) == Form::ExternCrate
+                    && n.child_nodes()
+                        .any(|a| a.kind() == N::Attribute && src(a) == "#[macro_use]")
+                {
+                    macro_use.extend(name(n));
+                }
+            }
+        }
         let patch = match package.config.msrv() {
             Some([1, _, patch]) => u32::try_from(patch).unwrap_or(0),
             _ => package.patch,
         };
         let minor = package.config.msrv().filter(|v| v[0] == 1);
         let minor = minor.map_or(package.minor, |v| u32::try_from(v[1]).unwrap_or(u32::MAX));
-        let macro_use: Vec<_> = external.into_iter().filter_map(name).collect();
+        let mut marked = Vec::new();
         let mut files: Vec<File<'a>> = Vec::new();
         for (file, (_, tree)) in facts.files().enumerate() {
             // A file has the version of its `mod` item, which stands in an earlier file.
             let around = facts
                 .declaration(file)
                 .and_then(|(parent, offset)| Some(files.get(parent)?.scopes.at(offset)));
-            let parents = tree.parents();
-            let mut items: BTreeMap<_, (Node<'a>, _)> = BTreeMap::new();
-            for n in tree.root().descendants() {
-                let own = || {
-                    let mut around = std::iter::successors(n.parent(&parents), |p| p.parent(&parents));
-                    let owner =
-                        around.find(|p| items.get(&p.range().start).is_some_and(|(i, _)| i.range() == p.range()));
-                    types.moved(file, n, owner)
-                };
-                if n.kind() == N::Item || n.kind() == N::Argument && own() {
-                    items.insert(n.range().start, (n, OnceCell::new()));
+            // The walk visits each owner before its arguments. A moved argument can itself own another argument.
+            let mut open: Vec<Node<'_>> = Vec::new();
+            let mut items: Vec<Item<'_>> = Vec::new();
+            for n in tree
+                .root()
+                .descendants()
+                .filter(|n| matches!(n.kind(), N::Item | N::Argument))
+            {
+                while open.pop_if(|p| p.positions().end <= n.positions().start).is_some() {}
+                if n.kind() == N::Argument && !types.moved(file, n, open.last().copied()) {
+                    continue;
                 }
+                if n.kind() == N::Item {
+                    marked.extend(marked_macro(n, false));
+                }
+                open.push(n);
+                // An item can start at the first byte of its argument. The inner node owns that byte.
+                items.pop_if(|(prior, _)| prior.range().start == n.range().start);
+                items.push((n, OnceCell::new()));
             }
-            let uses: Vec<_> = items.values().map(|i| i.0).filter(|i| form(*i) == Form::Use).collect();
+            let uses: Vec<_> = items.iter().map(|i| i.0).filter(|i| form(*i) == Form::Use).collect();
             files.push(File {
-                parents,
+                parents: tree.parents(),
                 macros: format::bound(&uses, &macro_use, package.macros),
                 uses,
                 items,
@@ -311,7 +333,7 @@ impl<'a> Krate<'a> {
             package,
             levels,
             files,
-            marked: roots.iter().flat_map(|root| marked(*root, false)).collect(),
+            marked,
             macro_use,
             no_std: match (facts.library(), stated.as_slice()) {
                 (Some(library), _) => Some(library == "core"),
@@ -413,10 +435,10 @@ impl<'a> Cx<'a> {
 
     // The types of the expressions of a function of the file.
     fn typed(&self, f: Node<'_>) -> Option<&'a rsc_analysis::Typed<'a>> {
-        let (f, typed) = self.krate.files[self.file].items.get(&f.range().start)?;
+        let (f, typed) = self.krate.files[self.file].item(f.range().start)?;
         typed
-            .get_or_init(|| rsc_analysis::Typed::of(self.krate.types, self.file, *f))
-            .as_ref()
+            .get_or_init(|| rsc_analysis::Typed::of(self.krate.types, self.file, *f).map(Box::new))
+            .as_deref()
     }
 
     // Whether the source writes the first node around `n` that passes the test. The rules of a macro can write the nodes
@@ -453,7 +475,7 @@ impl<'a> Cx<'a> {
 
     // The item of the crate that starts at this byte of a file.
     fn definition(&self, file: usize, start: usize) -> Option<Node<'a>> {
-        self.krate.files.get(file)?.items.get(&start).map(|(item, _)| *item)
+        self.krate.files.get(file)?.item(start).map(|(item, _)| *item)
     }
 
     // An item can disable the prelude of its module, also across file boundaries.
@@ -517,27 +539,24 @@ impl<'a> Cx<'a> {
     /// module above it. rustc merges the attributes of `mod m;` with the inner attributes of `m.rs`.
     fn hidden(&self, chain: bool) -> bool {
         if chain {
-            self.above(hidden_at)
+            self.above(|n| n.kind() == N::Item && hidden_item(n))
         } else {
             self.declaring().is_some_and(hidden_item)
         }
     }
 
-    // Whether the test holds for the `mod` item of this file or of a file above it: the root of the file with that item
-    // and the offset of the item.
-    fn above(&self, test: impl Fn(Node<'_>, usize) -> bool) -> bool {
-        let mut at = self.krate.facts.declaration(self.file);
-        for _ in 0..64 {
-            let Some((file, start)) = at else { return false };
-            let Some((_, tree)) = self.krate.facts.files().nth(file) else {
-                return false;
-            };
-            if test(tree.root(), start) {
-                return true;
-            }
-            at = self.krate.facts.declaration(file);
-        }
-        false
+    // Check the nodes that contain this byte, from the innermost to the file.
+    fn within(&self, at: usize, test: fn(Node<'_>) -> bool) -> bool {
+        self.holding(&(at..at + 1))
+            .is_some_and(|n| std::iter::once(n).chain(self.parents(n)).any(test))
+    }
+
+    // Each declaring module inherits the attributes of its enclosing scopes.
+    fn above(&self, test: fn(Node<'_>) -> bool) -> bool {
+        let parent = |file| self.krate.facts.declaration(file);
+        std::iter::successors(parent(self.file), |(file, _)| parent(*file))
+            .take(64)
+            .any(|(file, start)| self.other(file).is_some_and(|cx| cx.within(start, test)))
     }
 
     // No source and no macro output can export the definition. Partial facts prove no absence.
@@ -748,21 +767,22 @@ pub fn format_macros(source: &[u8]) -> Vec<String> {
         return Vec::new();
     }
     let tree = rsc_syntax::parse(source, rsc_syntax::Edition::E2021);
-    marked(tree.root(), true).into_iter().map(str::to_owned).collect()
+    nodes(tree.root(), N::Item)
+        .filter_map(|i| marked_macro(i, true))
+        .map(str::to_owned)
+        .collect()
 }
 
-// The names of the `macro_rules!` items of a file that `#[clippy::format_args]` marks. With `exported`, only those with
-// `#[macro_export]`, which a dependent crate can call.
-fn marked(root: Node<'_>, exported: bool) -> Vec<&str> {
-    nodes(root, N::Item)
-        .filter(|i| name(*i) == Some("macro_rules"))
-        .filter(|i| {
-            let attrs: Vec<_> = i.child_nodes().filter(|a| a.kind() == N::Attribute).map(src).collect();
-            attrs.contains(&"#[clippy::format_args]")
-                && (!exported || attrs.iter().any(|a| a.starts_with("#[macro_export")))
-        })
-        .filter_map(|i| title(i).map(|r| slice(i, r)))
-        .collect()
+fn marked_macro(item: Node<'_>, exported: bool) -> Option<&str> {
+    if name(item) != Some("macro_rules") {
+        return None;
+    }
+    let attrs = || item.child_nodes().filter(|a| a.kind() == N::Attribute).map(src);
+    if attrs().any(|a| a == "#[clippy::format_args]") && (!exported || attrs().any(|a| a.starts_with("#[macro_export")))
+    {
+        return title(item).map(|r| slice(item, r));
+    }
+    None
 }
 
 fn src(node: Node<'_>) -> &str {
@@ -902,12 +922,6 @@ fn doc_hidden(a: Node<'_>) -> bool {
 }
 fn hidden_item(n: Node<'_>) -> bool {
     n.child_nodes().any(|a| a.kind() == N::Attribute && doc_hidden(a))
-}
-/// Whether an item that holds the offset carries `#[doc(hidden)]`. The pinned docs pass omits the missing sections of
-/// such an item and of each item inside it.
-fn hidden_at(root: Node<'_>, at: usize) -> bool {
-    root.descendants()
-        .any(|n| n.kind() == N::Item && n.range().contains(&at) && hidden_item(n))
 }
 // A restricted form such as `pub(crate)` never exports the item.
 fn exported(n: Node<'_>) -> Option<Node<'_>> {

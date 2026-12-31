@@ -61,32 +61,34 @@ pub(crate) fn stable<F: PartialEq>(
         items: over
             .filter_map(|(at, stop)| Some((innermost(&all, at)?, stop)))
             .collect(),
+        spans: all,
     };
     let mut more = MORE_PASSES;
     for _ in 0..MOST_PASSES {
         let again = parse(&out, edition);
         let is_rust = !again.diagnostics().iter().any(|d| d.rejects_parse());
         let next = if is_rust {
-            kept.put(pass(Ast::partial(&again)).ok_or(Stop::Source)?.0)
+            Some(kept.put(pass(Ast::partial(&again)).ok_or(Stop::Source)?.0))
         } else {
-            out.clone()
+            None
         };
         more -= 1;
-        if next != out && more > 0 {
-            out = next;
-            continue;
-        }
-        if next != out {
+        if let Some(next) = next.filter(|next| *next != out) {
+            if more > 0 {
+                out = next;
+                continue;
+            }
             kept.unstable(&out, &next)?;
+            out = next;
         } else if let Some(at) = guard::difference(tree, &again) {
-            let item = innermost(&all, at.start);
+            let item = innermost(&kept.spans, at.start);
             kept.add(item, Stop::Changed(row(source, at.start)))?;
         } else if is_rust {
             return Ok((out, kept.items.into_iter().map(|(_, stop)| stop).collect()));
         } else {
             return Err(Stop::Source);
         }
-        out = kept.put(next);
+        out = kept.put(out);
         more = MORE_PASSES;
     }
     Err(kept.items.into_iter().next().map_or(Stop::Source, |(_, stop)| stop))
@@ -95,6 +97,8 @@ pub(crate) fn stable<F: PartialEq>(
 /// The items of a source that keep their text.
 struct Kept<'a, 's> {
     tree: &'a SyntaxTree<'s>,
+    /// The items of the original source. Only the layout changes between passes.
+    spans: Vec<Range<usize>>,
     /// The number of each such item in the list of [`items`], in their order, and the reason.
     items: Vec<(usize, Stop)>,
 }
@@ -105,7 +109,7 @@ impl Kept<'_, '_> {
         if self.items.is_empty() {
             return layout;
         }
-        let (old, new) = (items(self.tree), items(&parse(&layout, self.tree.edition())));
+        let new = items(&parse(&layout, self.tree.edition()));
         let mut out = Vec::with_capacity(layout.len().max(self.tree.source().len()));
         let mut last = 0;
         for (item, _) in &self.items {
@@ -114,7 +118,7 @@ impl Kept<'_, '_> {
                 break;
             };
             out.extend_from_slice(front);
-            out.extend_from_slice(&self.tree.source()[old[*item].clone()]);
+            out.extend_from_slice(&self.tree.source()[self.spans[*item].clone()]);
             last = at.end;
         }
         out.extend_from_slice(&layout[last..]);
@@ -123,7 +127,7 @@ impl Kept<'_, '_> {
 
     /// Let an item keep its source, or the next one around it when it does so already.
     fn add(&mut self, item: Option<usize>, stop: Stop) -> Result<(), Stop> {
-        let all = items(self.tree);
+        let all = &self.spans;
         let holds = |a: usize, b: usize| all[a].start <= all[b].start && all[b].end <= all[a].end;
         let is_new = |i: &usize| !self.items.iter().any(|(kept, _)| holds(*kept, *i));
         let around = |inner: usize| (0..=inner).rev().filter(move |i| holds(*i, inner));
@@ -142,9 +146,8 @@ impl Kept<'_, '_> {
         let same = old.iter().zip(new).take_while(|(a, b)| a == b).count();
         let to = items(&parse(new, edition));
         let item = innermost(&to, same);
-        let place = |all: Vec<Range<usize>>| item.and_then(|i| all.get(i).cloned());
-        let from = place(items(self.tree)).unwrap_or(0..source.len());
-        let start = place(to).map_or(0, |at| at.start);
+        let from = item.and_then(|i| self.spans.get(i).cloned()).unwrap_or(0..source.len());
+        let start = item.map_or(0, |i| to[i].start);
         // A layout moves no word outside the imports, so the number of words in the item names the place in the source.
         let words =
             |text| lex(text, edition).filter(|t| matches!(t.kind, Kind::Ident | Kind::Keyword | Kind::Literal(_)));

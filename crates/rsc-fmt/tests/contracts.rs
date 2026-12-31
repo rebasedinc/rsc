@@ -1227,12 +1227,12 @@ fn operator_comments_stay_at_their_operands() {
     formatter_check::input(source);
 }
 
-/// External crates sort by the original name and then the alias, which can be `_`. Moving across macro imports changes scope.
+/// External crates sort by name and alias within each macro boundary. A moved last alias must keep its trailing comment.
 #[test]
 fn external_crates_keep_aliases_and_macro_boundaries() {
     let source = b"extern crate std as z; extern crate std as a; extern crate core;
 #[macro_use] extern crate macros;
-extern crate zebra; extern  crate api as  _;
+extern crate zebra; extern  crate api as  _; // link only
 
 extern crate alpha;";
     let expected = b"extern crate core;
@@ -1240,7 +1240,7 @@ extern crate std as a;
 extern crate std as z;
 #[macro_use]
 extern crate macros;
-extern crate api as _;
+extern crate api as _; // link only
 extern crate zebra;
 
 extern crate alpha;

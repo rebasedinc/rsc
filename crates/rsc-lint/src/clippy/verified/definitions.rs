@@ -40,8 +40,12 @@ fn repeated<'a>(cx: &Cx<'a>, i: Node<'a>, out: &mut Output) {
             .map(src)
             .filter(|_| form(i) == Form::Impl && !word(i, "for"))
     };
-    let mut before = cx.krate.files[cx.file].items.range(..i.range().start);
-    if own(i).is_some() && before.any(|(_, (other, _))| own(*other) == own(i)) {
+    let Some(name) = own(i) else { return };
+    let mut before = cx.krate.files[cx.file]
+        .items
+        .iter()
+        .take_while(|(n, _)| n.range().start < i.range().start);
+    if before.any(|(other, _)| own(*other) == Some(name)) {
         out.add(
             "clippy::multiple_inherent_impl",
             "multiple implementations of this structure",

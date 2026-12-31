@@ -133,29 +133,32 @@ impl<'a> Engine<'a> {
             return self.imports(items, lo, hi, indent);
         }
         let shape = Shape::indented(self.cfg.max, indent);
-        let mut order: Vec<usize> = (0..items.len()).collect();
+        if let [item] = items {
+            return self.declaration(*item, shape);
+        }
         let mut texts = Vec::with_capacity(items.len());
         for id in items {
             texts.push(Some(self.declaration(*id, shape)?));
         }
+        let key = |i: usize| {
+            let it = self.ast.item_of(items[i]);
+            let name = self.ast.text(it.name.0, it.name.1);
+            (name, (it.abi.0 != it.abi.1).then(|| self.ast.text(it.abi.0, it.abi.1)))
+        };
         // A new order of modules can change the meaning of the crate. They keep their places.
-        if form == Form::ExternCrate && !self.exact {
-            let key = |i: usize| {
-                let it = self.ast.item_of(items[i]);
-                let name = self.ast.text(it.name.0, it.name.1);
-                (name, (it.abi.0 != it.abi.1).then(|| self.ast.text(it.abi.0, it.abi.1)))
-            };
-            order.sort_by(|a, b| key(*a).cmp(&key(*b)));
+        let mut order = Vec::new();
+        if form == Form::ExternCrate && !self.exact && !(0..items.len()).is_sorted_by_key(key) {
+            order.extend(0..items.len());
+            order.sort_by_key(|&i| key(i));
+            if order.last() != Some(&(items.len() - 1)) {
+                *hi = self.ast.row_comments(*hi);
+            }
         }
-        if items.len() == 1 {
-            return texts[0];
+        let spans: Vec<_> = items.iter().map(|i| (self.ast.lo(*i), self.ast.get(*i).hi)).collect();
+        let mut list = self.itemize(&spans, &texts, lo, *hi, "", ";");
+        if !order.is_empty() {
+            list = order.into_iter().map(|i| list[i]).collect();
         }
-        if order.last() != Some(&(items.len() - 1)) {
-            *hi = self.ast.row_comments(*hi);
-        }
-        let spans: Vec<(u32, u32)> = items.iter().map(|i| (self.ast.lo(*i), self.ast.get(*i).hi)).collect();
-        let list = self.itemize(&spans, &texts, lo, *hi, "", ";");
-        let list: Vec<_> = order.iter().map(|i| list[*i]).collect();
         self.write_list(&list, &group_format(shape))
     }
 

@@ -84,22 +84,29 @@ fn cuts(parts: [&[u8]; 2], left_out: &[[Range<usize>; 2]], edition: Edition) -> 
 /// becomes empty without it. Items that share a row count as one. So do imports, external crates and modules in other
 /// files, because one list holds them.
 pub(crate) fn item_rows(node: SyntaxNode<'_>) -> Vec<Range<usize>> {
-    let (source, mut found) = (node.source(), Vec::new());
-    let (mut starts, mut was_listed) = (Vec::new(), false);
+    let mut rows = Vec::new();
+    collect(node, &mut rows);
+    rows
+}
+
+fn collect(node: SyntaxNode<'_>, rows: &mut Vec<Range<usize>>) {
+    let source = node.source();
+    let (mut previous, mut was_listed) = (None, false);
     for item in node.child_nodes().filter(|n| n.kind() == NodeKind::Item) {
-        found.extend(item_rows(item));
+        collect(item, rows);
         let at = item.range();
         let last_row = source[..at.start].iter().rposition(|b| *b == b'\n');
         let start = last_row.map_or(0, |end| end + 1);
         let word = |e| matches!(e, Element::Token(Kind::Keyword, at) if matches!(&source[at.clone()], b"use" | b"crate" | b"mod"));
         let is_listed = source[at.end - 1] == b';' && item.children().any(word);
-        if source[start..at.start].trim_ascii().is_empty() && !(was_listed && is_listed) {
-            starts.push(start);
+        if source[start..at.start].trim_ascii().is_empty()
+            && !(was_listed && is_listed)
+            && let Some(before) = previous.replace(start)
+        {
+            rows.push(before..start);
         }
         was_listed = is_listed;
     }
-    found.extend(starts.windows(2).map(|pair| pair[0]..pair[1]));
-    found
 }
 
 /// The items that one row of a layout can start. With more of them, the search finds no more equal items.
