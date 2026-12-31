@@ -1286,12 +1286,13 @@ fn first_body_comment_keeps_its_context() {
 }
 
 /// A line comment ends a list element's line. An inline block comment leaves both neighbors on their line.
+/// A block opener inside a line comment must not take the next argument's comment.
 #[test]
 fn comments_in_argument_lists() {
     let source =
-        b"fn f(){call( /* prefix */ a );call(a /* left */, /* right */ b);call(a, // which\n b);call(a // final\n);}";
+        b"fn f(){call( /* prefix */ a );call(a /* left */, /* right */ b);call(a, // /*\n /* next */ b);call(a // final\n);}";
     let expected =
-        b"fn f() {\n    call(/* prefix */ a);\n    call(a /* left */, /* right */ b);\n    call(\n        a, // which\n        b,\n    );\n    call(\n        a, // final\n    );\n}\n";
+        b"fn f() {\n    call(/* prefix */ a);\n    call(a /* left */, /* right */ b);\n    call(\n        a, // /*\n        /* next */ b,\n    );\n    call(\n        a, // final\n    );\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
     }

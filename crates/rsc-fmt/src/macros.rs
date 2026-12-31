@@ -6,7 +6,7 @@ use crate::lists::{Format, Tactic, Trailing};
 use crate::observable::Rebound;
 use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
-use crate::text::{P, Text, last_line};
+use crate::text::{P, Text, contains, last_line};
 use crate::tokens::{Tokens, compare, words};
 use crate::{ControlBrace, Engine, R, Row};
 use alloc::vec::Vec;
@@ -440,10 +440,7 @@ impl<'a> Engine<'a> {
             end = ast.get(predicate).hi;
         }
         if ast.has_comment(end, n.a) {
-            if last_line(ast.text(end, n.a).trim_ascii_end())
-                .windows(2)
-                .any(|w| w == b"//")
-            {
+            if contains(last_line(ast.text(end, n.a).trim_ascii_end()), b"//") {
                 return Some(self.source(id));
             }
             lhs = self.combine(lhs, Text::EMPTY, end, n.a, shape, true)?;

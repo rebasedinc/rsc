@@ -3,7 +3,7 @@
 pub(crate) use crate::TrailingComma as Trailing;
 use crate::comments::{block_end, first_width, rows};
 use crate::shape::{Indent, Shape};
-use crate::text::{P, Text, last_line, pos};
+use crate::text::{P, Text, contains, last_line, pos};
 use crate::{Engine, R};
 use alloc::vec::Vec;
 
@@ -107,10 +107,6 @@ impl Format {
     }
 }
 
-fn find(s: &[u8], what: &[u8]) -> Option<usize> {
-    s.windows(what.len()).position(|w| w == what)
-}
-
 /// The first `sep` outside comments.
 pub(crate) fn find_uncommented(s: &[u8], sep: &[u8]) -> Option<usize> {
     let mut i = 0;
@@ -156,14 +152,10 @@ fn comment_end(post: &[u8], sep: &[u8], term: &[u8], last: bool) -> usize {
         };
         return end.unwrap_or(post.len());
     }
-    let mut block = find(post, b"/*");
-    if let Some(i) = block {
-        match post.iter().position(|b| *b == b'/') {
-            Some(j) if j < i => block = None,
-            _ if post[..i].ends_with(b"/") => block = None,
-            _ => {}
-        }
-    }
+    let block = post
+        .iter()
+        .position(|b| *b == b'/')
+        .filter(|i| post.get(i + 1) == Some(&b'*'));
     let newline = post.iter().position(|b| *b == b'\n');
     if let Some(at) = find_uncommented(post, sep) {
         match (block, newline) {
@@ -401,7 +393,7 @@ impl<'a> Engine<'a> {
                 }
                 Tactic::Mixed => {
                     let total = self.item_width(item) + item_sep;
-                    let path = f.nested && find(self.buf.get(text), b"::").is_some();
+                    let path = f.nested && contains(self.buf.get(text), b"::");
                     let own_row = prev_nested || !first && path;
                     prev_nested = path;
                     if line_len > 0 && line_len + 1 + total > f.shape.width || prev_post || own_row {

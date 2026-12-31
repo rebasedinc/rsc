@@ -6,7 +6,7 @@ use crate::items::{column, mark_groups};
 use crate::lists::{Format, Item, Tactic, Trailing, Wish, ends_in_line_comment};
 use crate::overflow::{Delimited, What};
 use crate::shape::{INFINITE, Indent, Shape};
-use crate::text::{P, Text, first_line, last_line, last_line_extendable, pos};
+use crate::text::{P, Text, contains, first_line, last_line, last_line_extendable, pos};
 use crate::{ControlBrace, Engine, HexLiteralCase, R, Row, TrailingZero, strings};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -185,7 +185,7 @@ impl<'a> Engine<'a> {
             }
             K::Ref => {
                 let op = self.ast.text(n.a, n.b);
-                let has = |w: &[u8]| op.windows(w.len()).any(|x| x == w);
+                let has = |w| contains(op, w);
                 let op = match (has(b"raw"), has(b"pin"), has(b"mut")) {
                     (false, false, false) => "&",
                     (false, false, true) => "&mut ",
@@ -556,8 +556,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         let t = self.expr(inner, shape.offset_left(1)?.sub_width(1)?)?;
-        let line = |s: &[u8]| s.windows(2).any(|w| w == b"//");
-        if !line(&pre) && !line(&post) {
+        if !contains(&pre, b"//") && !contains(&post, b"//") {
             let pre = self.buf.bytes(&pre);
             let post = self.buf.bytes(&post);
             return Some(self.buf.cat(&[P::S("("), P::T(pre), P::T(t), P::T(post), P::S(")")]));

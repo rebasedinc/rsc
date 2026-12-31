@@ -65,8 +65,9 @@ impl Text {
     }
 }
 
-pub(crate) fn contains(s: &[u8], what: &[u8]) -> bool {
-    s.windows(what.len()).any(|w| w == what)
+pub(crate) fn contains<const N: usize>(s: &[u8], what: &[u8; N]) -> bool {
+    const { assert!(N > 0) };
+    s.array_windows().any(|w| w == what)
 }
 
 /// Does Markdown read this row as a rule, an empty item, an empty quote or a part of a table?

@@ -696,7 +696,7 @@ fn parts(node: SyntaxNode<'_>) -> Vec<(std::ops::Range<usize>, Vec<SyntaxNode<'_
             Element::Node(n) if n.kind() == N::Attribute => {
                 let at = n.range().start;
                 if !leading && !parts[1..].last().is_some_and(|(part, _)| part.contains(&at)) {
-                    let Ok(part) = list_member(&mut children, at, false, |_| Ok::<_, std::convert::Infallible>(()));
+                    let Ok(part) = list_member(&mut children, at, false, |_| Ok::<_, !>(()));
                     parts.push((part, Vec::new()));
                 }
                 if let Some((_, attributes)) = parts.last_mut() {

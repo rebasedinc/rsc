@@ -4,7 +4,7 @@ use crate::blocks::newlines;
 use crate::comments::rows;
 use crate::lists::{Format, Item, Tactic, ends_in_line_comment, find_uncommented};
 use crate::shape::Shape;
-use crate::text::{P, Text, last_line_extendable, pos};
+use crate::text::{P, Text, contains, last_line_extendable, pos};
 use crate::{ControlBrace, Engine, LeadingPipes, R, TrailingComma};
 use alloc::vec::Vec;
 use rsc_syntax::ast::{Id, K, NONE, POSTFIX, UNSAFE};
@@ -330,7 +330,7 @@ impl<'a> Engine<'a> {
         let forbid = guard_rows && self.buf.is_multi(lhs) && !is_empty || !self.ast.attrs(body).is_empty();
         let hi = self.ast.lo(outer);
         // rustfmt searches the last arrow in front of the body, also in a comment. Then it cannot keep the comment.
-        if !self.cfg.e24 && self.ast.text(arrow, hi).windows(2).any(|w| w == b"=>") {
+        if !self.cfg.e24 && contains(self.ast.text(arrow, hi), b"=>") {
             return None;
         }
         let comment = if self.ast.has_comment(arrow, hi) {

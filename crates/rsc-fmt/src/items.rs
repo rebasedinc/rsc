@@ -4,7 +4,7 @@ use crate::expr::{Assign, Rhs};
 use crate::lists::{Format, Item, Tactic, Trailing, Wish, ends_in_line_comment};
 use crate::overflow::{Delimited, What};
 use crate::shape::{Indent, Shape};
-use crate::text::{P, Text, first_line, last_line, pos};
+use crate::text::{P, Text, contains, first_line, last_line, pos};
 use crate::{Engine, ItemBrace, ParamsLayout, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::ast::{CONST, Form, Id, Item as Data, K, MUT, NONE, PIN, REF, Role, word};
@@ -73,7 +73,7 @@ pub(crate) fn mark_groups(items: &mut [Item], columns: &[(usize, bool)], room: u
 
 /// Does the last row hold a line comment?
 fn line_comment_last(s: &[u8]) -> bool {
-    last_line(s).windows(2).any(|w| w == b"//")
+    contains(last_line(s), b"//")
 }
 
 impl<'a> Engine<'a> {
@@ -812,7 +812,7 @@ impl<'a> Engine<'a> {
         let comment = self.missing_comment(lo, hi, Shape::indented(self.cfg.max, inner));
         let over = self.used(r, indent.width()) + 3 > self.cfg.max;
         let multi = comment.contains(&b'\n');
-        let row = !comment.is_empty() && (multi || first_line(&comment).windows(2).any(|w| w == b"//"));
+        let row = !comment.is_empty() && (multi || contains(first_line(&comment), b"//"));
         let end = !comment.is_empty() && (multi || line_comment_last(&comment));
         let comment = self.buf.bytes(&comment);
         let none = P::S("");
