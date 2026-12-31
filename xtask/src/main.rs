@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "Usage: cargo xtask fix [Clippy options]\n       cargo xtask fmt [--check]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [--pinned | --record | clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY [--targets DIRECTORY]\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-fmt --manifest FILE [--capture DIRECTORY [CONFIG] | --replay]\n       cargo xtask compare-fmt --manifest FILE --review CHANNEL DIRECTORY\n       cargo xtask compare-fmt --manifest FILE --against FILE\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask compare-types DIRECTORY...\n       cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_config|lint_catalog|lint|record] --build | --runs COUNT --seed SEED\n       cargo xtask std-stability\n       cargo xtask std-types\n       cargo xtask unicode UCD_DIRECTORY";
+const USAGE: &str = "Usage: cargo xtask fix [Clippy options]\n       cargo xtask fmt [--check]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [--pinned | --record | clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY [--targets DIRECTORY]\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-fmt --manifest FILE [--capture DIRECTORY [CONFIG] | --replay]\n       cargo xtask compare-fmt --manifest FILE --review CHANNEL DIRECTORY\n       cargo xtask compare-fmt --manifest FILE --against FILE\n       cargo xtask compare-parse [--check-spans] (EDITION PATH... | --all-editions PATH... | --manifest FILE)\n       cargo xtask compare-types DIRECTORY...\n       cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_config|lint_catalog|lint|record] --build | --runs COUNT --seed SEED\n       cargo xtask std-stability\n       cargo xtask std-types\n       cargo xtask unicode UCD_DIRECTORY";
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 const TOOLCHAIN: &str = include_str!("../../rust-toolchain.toml");
 const STANDALONE: [&str; 3] = [
@@ -275,7 +275,12 @@ fn check() -> Result<(), String> {
     compare::lint(pinned_channel()?)?;
     compare::types(&[ROOT.into()])?;
     compare::run(&["crates/rsc-syntax/tests/fixtures".into(), "fuzz/corpus/lexer".into()])?;
-    compare::run(&["--parse".into(), "--all-editions".into(), "fuzz/corpus/parser".into()])
+    compare::run(&[
+        "--parse".into(),
+        "--check-spans".into(),
+        "--all-editions".into(),
+        "fuzz/corpus/parser".into(),
+    ])
 }
 
 fn cargo(args: &[&str], options: &[OsString]) -> Result<(), String> {

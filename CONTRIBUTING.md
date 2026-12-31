@@ -39,9 +39,14 @@ It also compares the placeholders of each string with the compiler's format stri
 It returns failure for an empty corpus or any disagreement. The [lexer guide](docs/content/lexer.md) describes source ranges and edition behavior.
 
 Compare crate-root parsing with `cargo xtask compare-parse EDITION DIRECTORY`.
-To select an edition per file, pass `--manifest FILE` after `compare-parse`. Each UTF-8 line contains an edition, a tab, and a path.
-The comparator verifies source coverage, acceptance, and the first error range. An acceptance difference fails the command.
-The local gate compares the committed parser seeds in all four editions.
+Use `--all-editions` in place of the edition to check each input in all four editions.
+Use `--manifest FILE` in place of the edition and paths to select an edition per file.
+Each UTF-8 line contains an edition, a tab, and a path.
+
+The command fails if the tree loses source coverage or the parsers disagree on acceptance.
+It compares the [blocking error](docs/content/parser.md#work-with-incomplete-input) with the compiler's first error range.
+Put `--check-spans` immediately after `compare-parse` to print each range difference and fail the command on a difference.
+The gate runs `cargo xtask compare-parse --check-spans --all-editions fuzz/corpus/parser`.
 
 Compare types with `cargo xtask compare-types DIRECTORY...`. Each directory holds a Cargo workspace. The gate compares this one.
 The table counts the exact, partial, missing and wrong answers of each crate. Its rows are the types of expressions, the types of names, the methods of calls and the public items.

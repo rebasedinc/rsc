@@ -90,6 +90,10 @@ fn compiler(bytes: &[u8], edition: Edition) -> Result<Option<Range<usize>>, Stri
 }
 
 pub(super) fn run(args: &[OsString]) -> Result<(), String> {
+    let (check_spans, args) = match args {
+        [flag, rest @ ..] if flag == "--check-spans" => (true, rest),
+        _ => (false, args),
+    };
     let Some((mode, roots)) = args.split_first() else {
         return Err("Supply an edition and input paths".into());
     };
@@ -125,7 +129,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(), String> {
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let expected = compiler(&bytes, *edition)?;
         let tree = parse(&bytes, *edition);
-        let actual = tree.diagnostics().iter().find(|d| d.rejects_parse());
+        let actual = tree.blocking_error();
         let mut stack = vec![tree.root().children()];
         let mut offset = 0;
         while let Some(children) = stack.last_mut() {
@@ -155,19 +159,22 @@ pub(super) fn run(args: &[OsString]) -> Result<(), String> {
         } else {
             accepted += 1;
         }
-        if expected.is_some() && actual.is_some_and(|d| Some(&d.range) == expected.as_ref()) {
-            same_span += 1;
-        }
         if expected.is_some() != actual.is_some() {
             mismatches += 1;
             println!("DIFF\t{edition:?}\t{}\t{expected:?}\t{actual:?}", path.display());
+        } else if let (Some(range), Some(error)) = (expected, actual) {
+            if range == error.range {
+                same_span += 1;
+            } else if check_spans {
+                println!("SPAN\t{edition:?}\t{}\t{range:?}\t{error:?}", path.display());
+            }
         }
     }
     println!(
         "{} file/edition comparisons; compiler accepted {accepted}, rejected {rejected}; {same_span} matching first error spans; {mismatches} acceptance mismatches",
         cases.len()
     );
-    if mismatches != 0 {
+    if mismatches != 0 || (check_spans && same_span != rejected) {
         Err("parser qualification failed".into())
     } else {
         Ok(())
