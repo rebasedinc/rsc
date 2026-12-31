@@ -1,0 +1,6 @@
+ 4:5..4:37 clippy::mem_replace_option_with_none "replacing an `Option` with `None`"
+     4:5..4:37 MachineApplicable "p.take()"
+ 7:5..7:40 clippy::mem_replace_option_with_some "replacing an `Option` with `Some(..)`"
+     7:5..7:40 MachineApplicable "p.replace(2)"
+ 10:5..10:37 clippy::mem_replace_option_with_none "replacing an `Option` with `None`"
+     10:5..10:37 MachineApplicable "(*p).take()"

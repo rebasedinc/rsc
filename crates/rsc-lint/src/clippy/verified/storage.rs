@@ -173,23 +173,46 @@ fn call<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         | "core::mem::replace"
         | "::std::mem::replace"
         | "::core::mem::replace" => {
-            // A `&mut self` receiver is a destination too (num-bigint-dig: `mem::replace(self, BigInt::zero())`).
-            let own = src(v) == "self" && params(item).next().is_some_and(|p| src(p).starts_with("&mut self"));
-            if let Some(dest) = src(v).strip_prefix("&mut ").or_else(|| own.then_some("self"))
+            let Some(types) = cx
+                .inner
+                .and_then(|f| cx.typed(f))
+                .filter(|t| t.selects(callee, "mem::replace"))
+            else {
+                return;
+            };
+            // A mutable reference can be the receiver. Preserve the dereference of a smart pointer.
+            let destination = || {
+                if let Some(("&mut", place)) = references::prefix(v) {
+                    if let Some(("*", inner)) = references::prefix(place)
+                        && matches!(types.ty(inner), Some(Ty::Ref(true, _)))
+                    {
+                        return Some(inner);
+                    }
+                    return Some(place);
+                }
+                if src(v) == "self" && params(item).next().is_some_and(|p| src(p).starts_with("&mut self")) {
+                    return Some(v);
+                }
+                let Ty::Ref(true, inner) = types.ty(v)? else {
+                    return None;
+                };
+                (identifier(v) && matches!(*inner, Ty::Std("Option" | "String" | "Vec", _))).then_some(v)
+            };
+            if let Some(dest) = destination()
                 && let Some(value) = n.child_nodes().nth(2)
             {
                 match src(value) {
-                    "None" => out
+                    "None" if types.variant(value) == Some("None") => out
                         .add(
                             "clippy::mem_replace_option_with_none",
                             "replacing an `Option` with `None`",
                             n.range(),
                         )
-                        .replace(MACHINE, format!("{dest}.take()")),
+                        .replace(MACHINE, format!("{}.take()", text::receiver(dest))),
                     // The pinned rule takes a used call whose value equals the default of a type that is not a plain
                     // primitive: an empty `vec![]`, `&mut []`, a standard `new()` or `default()` (alloc-no-stdlib,
                     // proptest). A crate with `#![no_std]` takes `core::mem::take`.
-                    x if default_value(root, x, ty(item, dest)) && used(cx, n) => {
+                    x if default_value(root, x, ty(item, src(dest))) && used(cx, n) => {
                         // The crate root states `#![no_std]` (alloc-no-stdlib, proptest).
                         let top = if cx.krate.no_std == Some(true) { "core" } else { "std" };
                         out.add(
@@ -207,7 +230,7 @@ fn call<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
                         );
                     }
                     _ => {
-                        if first(value).is_some_and(|f| src(f) == "Some")
+                        if first(value).and_then(|f| types.variant(f)) == Some("Some")
                             && let Some(x) = arg(value)
                         {
                             out.add(
@@ -215,7 +238,7 @@ fn call<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
                                 "replacing an `Option` with `Some(..)`",
                                 n.range(),
                             )
-                            .replace(MACHINE, format!("{dest}.replace({})", src(x)));
+                            .replace(MACHINE, format!("{}.replace({})", text::receiver(dest), src(x)));
                         }
                     }
                 }

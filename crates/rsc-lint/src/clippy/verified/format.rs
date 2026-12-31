@@ -9,7 +9,7 @@ use super::*;
 pub(super) const ROWS: &[Row] = &[Row(
     "format_in_format_args pointer_format print_with_newline to_string_in_format_args uninlined_format_args \
      unnecessary_debug_formatting unnecessary_trailing_comma unused_format_specs useless_borrows_in_formatting \
-     useless_format write_with_newline",
+     useless_format write_with_newline println_empty_string writeln_empty_string print_literal write_literal use_debug",
     Check::Node(&[Form::Macro], check),
 )];
 
@@ -32,9 +32,17 @@ struct Placeholder {
 }
 
 impl Placeholder {
+    // Preserve the complete width (`1$`) and precision (`.1$` or `.*`) when changing argument numbers.
+    fn positions(&self) -> impl Iterator<Item = (&Use, &'static str, &'static str)> {
+        let [width, precision] = self.counts.each_ref().map(Option::as_ref);
+        [(Some(&self.value), "", ""), (width, "", "$"), (precision, ".", "$")]
+            .into_iter()
+            .filter_map(|(u, before, after)| Some((u?, before, after)))
+    }
+
     // The value, then the arguments of the width and of the precision.
     fn uses(&self) -> impl Iterator<Item = &Use> {
-        std::iter::once(&self.value).chain(self.counts.iter().flatten())
+        self.positions().map(|(u, _, _)| u)
     }
 }
 
@@ -75,6 +83,33 @@ struct Call<'a> {
     literal: Node<'a>,
     values: &'a [Node<'a>],
     list: Vec<Placeholder>,
+}
+
+impl<'a> Call<'a> {
+    fn position(&self, u: &Use, before: &str, after: &str, name: &str) -> (Span, String) {
+        let base = self.literal.range().start;
+        let dollar = !after.is_empty()
+            && src(self.literal)
+                .get(u.name.end..)
+                .is_some_and(|s| s.starts_with(after));
+        let span = base + u.name.start - before.len()..base + u.name.end + usize::from(dollar);
+        (span, format!("{before}{name}{after}"))
+    }
+
+    // Include the comma and any explicit argument name. The preceding value stays in place.
+    fn removal(&self, index: usize) -> Span {
+        let previous = index.checked_sub(1).map_or(self.literal, |i| self.values[i]);
+        previous.range().end..self.values[index].range().end
+    }
+}
+
+// An address requires a reference. Another use can need the allocated string.
+// Count each value, width and precision once, including numbered uses after the current placeholder.
+#[derive(Clone, Default)]
+struct Usage {
+    count: usize,
+    address: bool,
+    borrowed: bool,
 }
 
 // The value of an argument, without the name of a named argument `name = value`.
@@ -305,25 +340,64 @@ fn check<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
         values,
         list,
     };
-    let mut borrowed = Vec::new();
+    let standard = known.is_some() && standard(cx, src(path));
+    let output = standard && matches!(name, "print" | "println" | "eprint" | "eprintln" | "write" | "writeln");
+    if output && name.ends_with("ln") && text::unescape(src(literal)).is_some_and(|s| s.is_empty()) {
+        empty(n, &call, out);
+    }
+    let mut usage = vec![Usage::default(); values.len()];
+    for p in &call.list {
+        for i in p.uses().filter_map(|u| u.index) {
+            let Some(entry) = usage.get_mut(i) else { return };
+            entry.count += 1;
+            entry.address |= p.format == "p" && p.value.index == Some(i);
+        }
+    }
+    let mut literals = Vec::new();
     let typed = cx.inner.and_then(|f| cx.typed(f));
     for p in &call.list {
         specs(&call, p, typed, out);
+        if (standard || known.is_none())
+            && p.format.is_empty()
+            && p.options == Options::default()
+            && p.counts.iter().all(Option::is_none)
+            && let Some(i) = p.value.index
+            && usage[i].count == 1
+        {
+            let v = value_of(values[i]);
+            if output && v.kind() == N::Literal {
+                if let Some(text) = literal_text(src(v), src(literal).starts_with('r')) {
+                    literals.push((i, p, v.range(), text));
+                }
+            } else {
+                display(cx, n, name, v, typed, out);
+            }
+        }
+        if output
+            && p.format == "?"
+            && !cx
+                .parents(n)
+                .any(|i| form(i) == Form::Impl && token(i, "Debug").is_some())
+        {
+            let at = literal.range().start;
+            out.add(
+                "clippy::use_debug",
+                "use of `Debug`-based formatting",
+                at + p.range.start..at + p.range.end,
+            );
+        }
         if !matches!(&*p.format, "" | "?") {
             continue;
         }
         for k in p.uses().filter_map(|u| u.index) {
-            // `{:p}` writes an address, so its argument stays a reference.
-            let address = call.list.iter().any(|q| q.format == "p" && q.value.index == Some(k));
-            if !address
-                && !borrowed.contains(&k)
-                && let Some(value) = call.values.get(k)
-            {
-                borrowed.push(k);
-                borrows(&call, value_of(*value), typed, out);
+            let entry = &mut usage[k];
+            if !entry.address && !entry.borrowed {
+                entry.borrowed = true;
+                borrows(&call, value_of(values[k]), typed, out);
             }
         }
     }
+    literal_arguments(&call, literals, out);
     uninlined(cx, n, &call, out);
     if known.is_some() {
         newline(n, path.range(), &call, out);
@@ -334,28 +408,139 @@ fn check<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
     }
 }
 
+// An unqualified name can refer to a local definition or an imported macro.
+fn standard(cx: &Cx<'_>, name: &str) -> bool {
+    !name.contains("::")
+        && cx.krate.macro_use.is_empty()
+        && !cx.krate.types.defines_macro(name)
+        && cx.item.is_some_and(|item| {
+            !cx.krate.facts.imports_macro(cx.file, item.range().start, name) && cx.implicit_prelude(item)
+        })
+}
+
+// The value supplies just one plain Display placeholder. Other uses can need the allocated string.
+fn display(cx: &Cx<'_>, n: Node<'_>, name: &str, v: Node<'_>, typed: Option<&Typed<'_>>, out: &mut Output) {
+    if called(v) == Some("format") && first(v).is_some_and(|p| standard(cx, src(p))) {
+        out.add(
+            "clippy::format_in_format_args",
+            format!("`format!` in `{name}!` args"),
+            n.range(),
+        );
+    } else if let Some(x) = method(v, "to_string")
+        && let Some(t) = typed
+        && t.selects(v, "string::ToString::to_string")
+        && let Some(ty) = t.ty(x)
+        && t.holds(&ty, "fmt::Display") == Some(true)
+        && t.holds(&ty, "marker::Sized") == Some(true)
+    {
+        out.add(
+            "clippy::to_string_in_format_args",
+            format!("`to_string` applied to a type that implements `Display` in `{name}!` args"),
+            x.range().end..v.range().end,
+        )
+        .replace(MACHINE, "");
+    }
+}
+
+// With `writeln!` the destination remains. Remove the comma before the empty format string too.
+fn empty(n: Node<'_>, call: &Call<'_>, out: &mut Output) {
+    let name = call.name;
+    let rule = if name == "writeln" {
+        "clippy::writeln_empty_string"
+    } else {
+        "clippy::println_empty_string"
+    };
+    let hit = out.add(rule, format!("empty string literal in `{name}!`"), n.range());
+    if matches::commented(n) {
+        return;
+    }
+    let mut start = call.literal.range().start;
+    if name == "writeln" {
+        let Some(comma) = slice(n, n.range().start..start).rfind(',') else {
+            return;
+        };
+        start = n.range().start + comma;
+    }
+    hit.edit(start..n.range().end - 1, MACHINE, "");
+}
+
+// Keep the spelling of ordinary string escapes. A raw destination cannot interpret a cooked escape.
+fn literal_text(s: &str, raw: bool) -> Option<String> {
+    if matches!(s, "true" | "false") {
+        return Some(s.to_owned());
+    }
+    if !s.starts_with(['"', '\'', 'r']) {
+        return None;
+    }
+    if raw && s.starts_with('"') {
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' && !matches!(chars.next(), Some('\\' | '"')) {
+                return None;
+            }
+        }
+    }
+    let value = text::unescape(s)?;
+    if !raw && s.starts_with('"') && !value.contains(['{', '}']) {
+        return Some(s.strip_prefix('"')?.strip_suffix('"')?.to_owned());
+    }
+    let value = value.replace('{', "{{").replace('}', "}}");
+    if raw {
+        return Some(value);
+    }
+    if s.starts_with('r') {
+        return Some(value.replace('\\', "\\\\").replace('"', "\\\""));
+    }
+    let quoted = format!("{value:?}");
+    Some(quoted.strip_prefix('"')?.strip_suffix('"')?.to_owned())
+}
+
+// One warning covers all the literals. Numbered arguments after a deletion must still refer to the same value.
+fn literal_arguments(call: &Call<'_>, literals: Vec<(usize, &Placeholder, Span, String)>, out: &mut Output) {
+    let rule = if call.name.starts_with("write") {
+        "clippy::write_literal"
+    } else {
+        "clippy::print_literal"
+    };
+    let Some(span) = literals
+        .iter()
+        .map(|(_, _, r, _)| r.clone())
+        .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+    else {
+        return;
+    };
+    let hit = out.add(rule, "literal with an empty format string", span);
+    let start = call.literal.range().start;
+    let mut edits = Vec::new();
+    let mut removed = Vec::new();
+    for (i, p, _, value) in literals {
+        if src(call.literal).starts_with('r') && value.contains(['"', '#']) {
+            return;
+        }
+        edits.push((start + p.range.start..start + p.range.end, value));
+        edits.push((call.removal(i), String::new()));
+        removed.push(i);
+    }
+    removed.sort_unstable();
+    for p in &call.list {
+        if p.value.index.is_some_and(|i| removed.binary_search(&i).is_ok()) {
+            continue;
+        }
+        for (u, before, after) in p.positions().filter(|(u, _, _)| u.number) {
+            let Some(i) = u.index else { return };
+            let index = i - removed.partition_point(|k| *k < i);
+            edits.push(call.position(u, before, after, &index.to_string()));
+        }
+    }
+    hit.parts(MACHINE, edits);
+}
+
 // The rules on the first placeholder and the first argument.
 fn single(cx: &Cx<'_>, n: Node<'_>, call: &Call<'_>, out: &mut Output) {
     let (Some(p), Some(&v)) = (call.list.first(), call.values.first()) else {
         return;
     };
     match (src(call.literal).get(p.range.clone()), call.name) {
-        (Some("{}"), "format") => {
-            if src(v).starts_with("format!(") {
-                out.add(
-                    "clippy::format_in_format_args",
-                    "`format!` in `format!` args",
-                    n.range(),
-                );
-            } else if let Some(x) = method(v, "to_string") {
-                out.add(
-                    "clippy::to_string_in_format_args",
-                    "`to_string` applied to a type that implements `Display` in `format!` args",
-                    x.range().end..v.range().end,
-                )
-                .replace(MACHINE, "");
-            }
-        }
         (Some("{:p}"), _) => {
             let start = call.literal.range().start;
             let field = start + p.range.start..start + p.range.end;
@@ -470,32 +655,15 @@ fn uninlined(cx: &Cx<'_>, n: Node<'_>, call: &Call<'_>, out: &mut Output) {
         return;
     }
     let mixed = cx.config.boolean("allow-mixed-uninlined-format-args") == Some(true);
-    let start = call.literal.range().start;
     let mut fixes = Vec::new();
-    // The name replaces the whole width `1$` and the whole precision `.1$` or `.*`.
-    let uses = call.list.iter().flat_map(|p| {
-        let [width, precision] = p.counts.each_ref().map(Option::as_ref);
-        [(Some(&p.value), "", ""), (width, "", "$"), (precision, ".", "$")]
-    });
-    for (used, before, after) in uses.filter_map(|(u, before, after)| Some((u?, before, after))) {
+    for (used, before, after) in call.list.iter().flat_map(Placeholder::positions) {
         let Some(k) = used.index else { continue };
         let Some(value) = call.values.get(k).map(|v| value_of(*v)) else {
             return;
         };
         if value.single_token() == Some(Kind::Ident) || src(value) == "self" {
-            // The argument goes with the comma and the name before it.
-            let previous = k
-                .checked_sub(1)
-                .and_then(|i| call.values.get(i))
-                .map_or(call.literal, |v| value_of(*v));
-            let dollar = src(call.literal)
-                .get(used.name.end..)
-                .is_some_and(|t| !after.is_empty() && t.starts_with(after));
-            fixes.push((
-                start + used.name.start - before.len()..start + used.name.end + usize::from(dollar),
-                format!("{before}{}{after}", src(value)),
-            ));
-            fixes.push((previous.range().end..value.range().end, String::new()));
+            fixes.push(call.position(used, before, after, src(value)));
+            fixes.push((call.removal(k), String::new()));
         } else if used.number || mixed {
             return;
         }

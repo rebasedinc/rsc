@@ -248,12 +248,15 @@ fn mapped<'a>(_: &Cx<'a>, n: Node<'a>, out: &mut Output) {
 fn returned(cx: &Cx<'_>, n: Node<'_>) -> bool {
     let mut at = n;
     for p in cx.parents(n).filter(|p| p.kind() != N::Statement) {
-        if p.kind() == N::Block && result(p).is_some_and(|v| v.range() == at.range()) {
+        if p.kind() == N::Block && result(p).is_some_and(|v| v.range() == at.range())
+            || bare(p).range() == at.range()
+            || p.kind() == N::Expression && word(p, "unsafe") && one(p).is_some_and(|v| v.range() == at.range())
+        {
             at = p;
             continue;
         }
         return match form(p) {
-            Form::Jump => word(p, "return") && at.range() == n.range(),
+            Form::Jump => word(p, "return") && unwrapped(at).range() == n.range(),
             Form::Closure | Form::Async => p.child_nodes().last().is_some_and(|v| v.range() == at.range()),
             form => form == Form::Fn && at.kind() == N::Block,
         };
@@ -267,6 +270,7 @@ fn rewrapped<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
         return;
     };
     // The `?` must close the whole argument: `Some(a? - b?)` and `Some(x..y?)` keep it (ttf-parser, object).
+    let tried = unwrapped(tried);
     if path.kind() != N::Path || tried.kind() != N::Postfix || !src(tried).ends_with('?') {
         return;
     }
@@ -280,16 +284,17 @@ fn rewrapped<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     };
     let whole = body.typed.ty(n).filter(certain);
     if whole.is_some() && whole == body.typed.ty(value) {
+        let span = body.span(n);
         out.add(
             "clippy::needless_question_mark",
             format!("enclosing `{name}` and `?` operator are unneeded"),
-            n.range(),
+            span.clone(),
         )
         .parts(
             MACHINE,
             vec![
-                (n.range().start..value.range().start, String::new()),
-                (value.range().end..n.range().end, String::new()),
+                (span.start..value.range().start, String::new()),
+                (value.range().end..span.end, String::new()),
             ],
         );
     }

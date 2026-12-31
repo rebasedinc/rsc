@@ -333,7 +333,7 @@ fn fixtures() -> [Fixture; 34] {
                 "package_directives_before_crate_cfg",
                 "package_directives_per_target",
             ],
-            expected: |_| packages::expected(),
+            expected: packages::expected,
             input: Input::Cargo,
         },
         Fixture {
@@ -799,6 +799,15 @@ fn compare_packages(channel: &str, root: &Path, expected: Arc<[Finding]>) -> Res
         .and_then(|()| fs::write(root.join("Cargo.toml"), packages::MANIFEST))
         .and_then(|()| fs::write(root.join("src/lib.rs"), "pub fn value() -> usize { 1 }\n"))
         .map_err(|e| format!("write {}: {e}", root.display()))?;
+    // Use local packages for both versions. Cargo resolves the wildcard through the registry patch offline.
+    for (name, major) in [("old", 1), ("new", 2)] {
+        let dir = root.join(name);
+        let manifest = format!("[package]\nname=\"dep\"\nversion=\"{major}.0.0\"\nedition=\"2024\"\n");
+        fs::create_dir_all(dir.join("src"))
+            .and_then(|()| fs::write(dir.join("Cargo.toml"), manifest))
+            .and_then(|()| fs::write(dir.join("src/lib.rs"), ""))
+            .map_err(|e| format!("write {}: {e}", dir.display()))?;
+    }
     let mut driver = library(channel);
     driver
         .current_dir(root)
@@ -811,8 +820,14 @@ fn compare_packages(channel: &str, root: &Path, expected: Arc<[Finding]>) -> Res
         .args(["--crate-name", "tc2_attrs_next", "-Aclippy::all"]);
     let label = format!("{channel} Cargo");
     compare_findings(&label, driver, "src/lib.rs", expected, |line, hit| {
-        let help = format!(r#""message":{:?},"code":null,"level":"help""#, packages::help(hit));
-        resolved(line, "src/lib.rs", hit) && line.contains(&help)
+        let file = if hit.rule == "clippy::lint_groups_priority" {
+            "Cargo.toml"
+        } else {
+            "src/lib.rs"
+        };
+        resolved(line, file, hit)
+            && packages::help(hit)
+                .is_none_or(|help| line.contains(&format!(r#""message":{help:?},"code":null,"level":"help""#)))
     })
 }
 
@@ -882,6 +897,7 @@ fn compare_findings(
 fn context(hit: &Finding) -> (bool, Vec<std::ops::Range<usize>>) {
     let one = |span| (false, std::iter::once(span).collect());
     match (hit.rule, hit.range.start) {
+        ("clippy::lint_groups_priority", 346) => (false, vec![352..358, 359..368]),
         ("clippy::many_single_char_names", 28) => (false, vec![35..36, 42..43, 59..60, 74..75, 89..90, 104..105]),
         ("clippy::similar_names", 147) => one(121..131),
         ("clippy::redundant_comparisons", 587) => one(593..601),
@@ -959,7 +975,7 @@ fn resolved(line: &str, path: &str, hit: &Finding) -> bool {
     };
     let secondary_first = matches!(
         hit.rule,
-        "clippy::significant_drop_in_scrutinee" | "clippy::let_and_return"
+        "clippy::significant_drop_in_scrutinee" | "clippy::let_and_return" | "clippy::lint_groups_priority"
     );
     if secondary_first && !locations.iter().all(|r| check(r, false, None)) {
         return false;

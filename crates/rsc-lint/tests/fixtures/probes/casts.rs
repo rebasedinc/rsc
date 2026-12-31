@@ -1,6 +1,6 @@
 //! The types, the operations on the value and its use decide the report for a cast.
 #![warn(clippy::cast_abs_to_unsigned, clippy::cast_lossless, clippy::cast_possible_truncation, clippy::ptr_as_ptr, clippy::borrow_as_ptr, clippy::cast_slice_from_raw_parts, clippy::cast_slice_different_sizes)]
-#![warn(clippy::cast_possible_wrap, clippy::cast_precision_loss, clippy::cast_sign_loss, clippy::ptr_cast_constness, clippy::ref_as_ptr, clippy::cast_ptr_alignment)]
+#![warn(clippy::cast_possible_wrap, clippy::cast_precision_loss, clippy::cast_sign_loss, clippy::ptr_cast_constness, clippy::ref_as_ptr, clippy::cast_ptr_alignment, clippy::fn_to_numeric_cast, clippy::fn_to_numeric_cast_with_truncation, clippy::fn_to_numeric_cast_any)]
 #![allow(unused, unused_unsafe, function_casts_as_integer)]
 use std::ffi::c_int;
 type Small = u8;
@@ -181,7 +181,7 @@ fn l04() {
 }
 fn m01() -> u8 { 1 }
 fn m02(x: u8) -> u8 { x }
-#[warn(clippy::fn_to_numeric_cast, clippy::fn_to_numeric_cast_with_truncation, clippy::fn_to_numeric_cast_any)]
+// Compare the function item, a function pointer and the result of a call.
 fn m03() {
     let _ = m01 as usize;
     let _ = m01 as i8;

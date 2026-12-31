@@ -837,7 +837,7 @@ pub(super) fn options(native: bool) -> Vec<Finding> {
 }
 
 pub(super) fn arithmetic(native: bool) -> Vec<Finding> {
-    let mut rows = vec![
+    vec![
         warning(
             "clippy::default_numeric_fallback",
             168..170,
@@ -941,12 +941,7 @@ pub(super) fn arithmetic(native: bool) -> Vec<Finding> {
             "manually reimplementing `ilog2`",
             &[(732..752, MACHINE, "x.ilog2()")],
         ),
-    ];
-    if native {
-        // The number checks report this rule.
-        rows.retain(|h| h.rule != "clippy::inverted_saturating_sub");
-    }
-    rows
+    ]
 }
 
 pub(super) fn expressions(native: bool) -> Vec<Finding> {
@@ -1096,8 +1091,8 @@ pub(super) fn collections(_native: bool) -> Vec<Finding> {
     ]
 }
 
-pub(super) fn modules(_native: bool) -> Vec<Finding> {
-    vec![
+pub(super) fn modules(native: bool) -> Vec<Finding> {
+    let mut hits = vec![
         warning(
             "clippy::nonstandard_macro_braces",
             146..161,
@@ -1140,11 +1135,50 @@ pub(super) fn modules(_native: bool) -> Vec<Finding> {
             "redundant `test_` prefix in test function name",
             &[(309..321, REVIEW, "example")],
         ),
-    ]
+    ];
+    // Only the driver receives the directory tree and the bytes of the included files.
+    if !native {
+        hits.splice(
+            1..1,
+            [
+                warning(
+                    "clippy::definition_in_module_root",
+                    0..16,
+                    "definition in module root file",
+                    &[],
+                ),
+                warning(
+                    "clippy::mod_module_files",
+                    0..0,
+                    &format!(
+                        "`mod.rs` files are not allowed, found `tree{}mod.rs`",
+                        std::path::MAIN_SEPARATOR
+                    ),
+                    &[],
+                ),
+                warning(
+                    "clippy::self_named_module_files",
+                    0..0,
+                    "`mod.rs` files are required, found `other.rs`",
+                    &[],
+                ),
+            ],
+        );
+        hits.insert(
+            7,
+            warning(
+                "clippy::large_include_file",
+                179..203,
+                "attempted to include a large file",
+                &[],
+            ),
+        );
+    }
+    hits
 }
 
-pub(super) fn settings(native: bool) -> Vec<Finding> {
-    let mut found = vec![
+pub(super) fn settings(_native: bool) -> Vec<Finding> {
+    vec![
         warning(
             "clippy::disallowed_fields",
             86..91,
@@ -1169,23 +1203,19 @@ pub(super) fn settings(native: bool) -> Vec<Finding> {
             "use of a disallowed type `std::collections::HashMap`",
             &[],
         ),
-    ];
-    // The crate check gives `incompatible_msrv` (`verified::check_crate`), so the group alone has no such finding.
-    if !native {
-        found.push(warning(
+        warning(
             "clippy::incompatible_msrv",
             331..350,
             "current MSRV (Minimum Supported Rust Version) is `1.56.0` but this item is stable since `1.70.0`",
             &[],
-        ));
-    }
-    found.push(warning(
-        "clippy::cognitive_complexity",
-        380..386,
-        "the function has a cognitive complexity of (3/2)",
-        &[],
-    ));
-    found
+        ),
+        warning(
+            "clippy::cognitive_complexity",
+            380..386,
+            "the function has a cognitive complexity of (3/2)",
+            &[],
+        ),
+    ]
 }
 
 pub(super) fn futures(native: bool) -> Vec<Finding> {

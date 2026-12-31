@@ -4,6 +4,7 @@ use super::*;
 use rsc_analysis::Ty;
 
 pub(super) const ROWS: &[Row] = &[
+    Row("as_conversions", Check::Node(&[Form::Binary], conversion)),
     Row(
         "cast_abs_to_unsigned cast_lossless cast_possible_truncation cast_possible_wrap cast_precision_loss cast_sign_loss \
          fn_to_numeric_cast fn_to_numeric_cast_any fn_to_numeric_cast_with_truncation",
@@ -20,6 +21,17 @@ pub(super) const ROWS: &[Row] = &[
     Row("borrow_as_ptr", Check::Body(&[Form::Prefix], implicit)),
     Row("cast_slice_from_raw_parts", Check::Body(&[Form::Call], implicit_slice)),
 ];
+
+// This restriction covers the cast itself, even when inference supplies the destination.
+fn conversion<'a>(cx: &Cx<'a>, n: Node<'a>, out: &mut Output) {
+    if op(n, "as").is_some() && cx.active(n) {
+        out.add(
+            "clippy::as_conversions",
+            "using a potentially dangerous silent `as` conversion",
+            cx.span(n),
+        );
+    }
+}
 
 const BORROW: &str = "clippy::borrow_as_ptr";
 const ALIGNMENT: &str = "clippy::cast_ptr_alignment";

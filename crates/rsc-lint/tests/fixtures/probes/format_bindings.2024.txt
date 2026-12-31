@@ -1,0 +1,2 @@
+ 8:35..8:47 clippy::to_string_in_format_args "`to_string` applied to a type that implements `Display` in `format!` args"
+     8:35..8:47 MachineApplicable ""

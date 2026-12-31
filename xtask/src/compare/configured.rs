@@ -190,6 +190,10 @@ fn layout(hit: &Finding) -> Vec<Site> {
             (813..832, true, "", None),
             (776..834, true, "", Some(0)),
         ],
+        ("clippy::definition_in_module_root" | "clippy::mod_module_files", 0) => {
+            vec![(hit.range.clone(), true, "tree/mod.rs", None)]
+        }
+        ("clippy::self_named_module_files", 0) => vec![(0..0, true, "other.rs", None)],
         ("clippy::duplicate_mod", 18) => vec![(18..27, true, "", None), (49..77, true, "", None)],
         ("clippy::items_after_test_module", 339) => vec![
             (339..348, true, "", None),

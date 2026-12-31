@@ -289,7 +289,10 @@ The [configuration controls](../../crates/rsc-lint/tests/clippy/config.rs) and t
 
 The [source groups](../../crates/rsc-lint/tests/fixtures/stock) hold direct forms of the rules with their controls.
 The [configured groups](../../crates/rsc-lint/tests/fixtures/stock/groups) add a `clippy.toml` or more files.
-The driver and `check_crate` read the same source, settings and levels. These comparisons cannot decide a project result or authorize an edit.
+The native test selects the rules from both sets of expected findings. This includes rules that only the driver reported.
+In the modules group, the driver also reads the directory tree and included files. The native test receives the root source and configuration.
+The report identifies differences for module paths, definitions in module roots and the size of included files.
+These comparisons cannot decide a project result or authorize an edit.
 
 1. Add the form and a near miss to the group of the rule. Write the expected finding by hand in the [source cases](../../crates/rsc-lint/tests/fixtures/corpus.rs) or the [configured cases](../../crates/rsc-lint/tests/fixtures/cases.rs).
 2. Run the [source tests](../../crates/rsc-lint/tests/clippy/verified.rs) and the [configured tests](../../crates/rsc-lint/tests/clippy/remaining.rs). Each group runs with all its rules, with each rule alone and with no rule.

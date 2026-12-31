@@ -13,7 +13,11 @@ fn compare(source: &str, expected: fn(bool) -> Vec<Finding>) {
 
 /// Compare a stock source that the driver checked with a `clippy.toml`.
 fn configured(source: &str, config: &str, expected: fn(bool) -> Vec<Finding>) {
-    let rules = expected(true).into_iter().map(|h| h.rule).collect::<BTreeSet<_>>();
+    let rules = expected(false)
+        .into_iter()
+        .chain(expected(true))
+        .map(|h| h.rule)
+        .collect::<BTreeSet<_>>();
     for edition in [Edition::E2021, Edition::E2024] {
         let tree = crate::parse(source.as_bytes(), edition);
         assert_eq!(tree.diagnostics(), &[]);

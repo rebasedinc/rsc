@@ -97,7 +97,7 @@ Use the [pinned fixtures](xtask/src/compare.rs) and independent expected results
 
 | Comparison | What to verify |
 | --- | --- |
-| [Feature names](crates/rsc-lint/tests/fixtures/packages.rs) | Check the three findings of one offline project. |
+| [Cargo project](crates/rsc-lint/tests/fixtures/packages.rs) | Compare three feature findings. Check four more driver findings for metadata, lint priorities and dependencies. |
 | [Probe crates](crates/rsc-lint/tests/fixtures/probes) | Check whole crates. A native finding that the driver does not give fails the test. Keep a warning when its edit would remove a comment. |
 
 The [fixtures](docs/content/clippy.md#compare-the-fixtures) use compiler metadata. They run no example program.
@@ -135,6 +135,9 @@ The first command keeps both feature rules active. An unknown rule or missing te
 The command writes its Markdown report after all checks pass. It pairs findings by rule, byte range and occurrence.
 A changed range leaves an unmatched finding on each side. Review messages, labels, advice and edits separately.
 The summary counts each rule once.
+The [Cargo project](crates/rsc-lint/tests/fixtures/packages.rs) resolves two local versions of one dependency offline.
+Only the driver receives the manifest and dependency graph. The native check receives feature names.
+The report lists the four additional findings as expected differences.
 Keep native test names with each fixture. Add a control for shared policy or input. Clippy still decides project results.
 
 The third command adds [feature replay](crates/rsc-lint/examples/feature_corpus.rs). Set `capture` to the trusted project policy directory from 2026-12-12.
@@ -162,6 +165,7 @@ An incomplete capture fails. Full builds and host decisions need separate eviden
    Keep moves to rustc separate from the aliases of active Clippy rules.
 4. Run `cargo xtask lint-catalog --write` after the review. Inspect [the generated changes](crates/rsc-lint/src/catalog/pinned.rs).
 5. Run `cargo xtask lint-catalog` to check the pinned catalog. The gate runs this check.
+   The fixture count measures which rules you can select. Use the comparison report to check native agreement.
    A new alias can escape driver help. The source review remains necessary.
 
 ## Fuzz targets

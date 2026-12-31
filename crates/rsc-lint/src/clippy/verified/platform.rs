@@ -243,6 +243,37 @@ fn raw_pointer(ty: &Ty) -> Option<(&'static str, &Ty)> {
     Some((pointer, args.first()?))
 }
 
+// The pinned driver accepts an integer zero for a function pointer. For a reference it checks a null pointer.
+fn null<'a>(types: &Typed<'a>, value: Node<'a>, function: bool) -> bool {
+    let mut v = unblocked(unwrapped(value));
+    while let Some((inner, _)) = op(v, "as") {
+        v = unwrapped(inner);
+        if !function {
+            return types.integer(v) == Some(0);
+        }
+    }
+    if function && integer(v) == Some(0) {
+        return true;
+    }
+    let Some(f) = first(v).filter(|_| form(v) == Form::Call) else {
+        return false;
+    };
+    types.selects(f, "ptr::null")
+        || !function
+            && (types.selects(f, "ptr::without_provenance") || types.selects(f, "ptr::without_provenance_mut"))
+            && arg(v).and_then(|a| types.integer(a)) == Some(0)
+}
+
+// For primitive elements the size is exact. A lower bound for a compound type cannot prove a mismatch.
+fn element_size(body: &Body<'_>, args: &[Ty]) -> Option<u64> {
+    let [ty @ Ty::Std(name, _)] = args else { return None };
+    if !rsc_analysis::store::PRIMS.contains(name) {
+        return None;
+    }
+    let size = body.krate.types.size(ty, body.krate.facts.pointer()?).bytes;
+    (size > 0).then_some(size)
+}
+
 // Only a useless transmute or rustc's integer-to-pointer check excludes the other rules.
 fn transmute_types<'a>(body: &Body<'a>, call: Node<'a>, value: Node<'a>, from: &Ty, to: &Ty, out: &mut Output) -> bool {
     let types = body.typed;
@@ -253,6 +284,33 @@ fn transmute_types<'a>(body: &Body<'a>, call: Node<'a>, value: Node<'a>, from: &
             out.add(useless, format!("transmute from a type (`{ty}`) to itself"), span);
         }
         return true;
+    }
+    match (from, to) {
+        (_, Ty::Ref(..)) if null(types, value, false) => {
+            out.add(
+                "clippy::transmuting_null",
+                "transmuting a known null pointer into a reference",
+                span.clone(),
+            );
+        }
+        (_, Ty::Other(t))
+            if body.krate.types.store().t.kind(*t) == rsc_analysis::store::K::FnPtr && null(types, value, true) =>
+        {
+            out.add(
+                "clippy::transmute_null_to_fn",
+                "transmuting a known null pointer into a function pointer",
+                span.clone(),
+            );
+        }
+        (Ty::Std("Vec", a), Ty::Std("Vec", b))
+            if let (Some(x), Some(y)) = (element_size(body, a), element_size(body, b))
+                && x != y
+                && let (Some(a), Some(b)) = (types.display_paths(from), types.display_paths(to)) =>
+        {
+            let msg = format!("transmute from `{a}` to `{b}` with mismatched layout is unsound");
+            out.add("clippy::unsound_collection_transmute", msg, span.clone());
+        }
+        _ => {}
     }
     let (source, target) = (raw_pointer(from), raw_pointer(to));
     if let Some((pointer, pointee)) = target {
@@ -482,7 +540,8 @@ fn transmute_pointer<'a>(body: &Body<'a>, call: Node<'a>, value: Node<'a>, from:
 pub(super) const ROWS: &[Row] = &[
     Row(
         "missing_transmute_annotations useless_transmute crosspointer_transmute wrong_transmute \
-         transmute_int_to_bool transmute_int_to_non_zero transmute_ptr_to_ptr transmute_ptr_to_ref transmute_bytes_to_str",
+         transmute_int_to_bool transmute_int_to_non_zero transmute_ptr_to_ptr transmute_ptr_to_ref transmute_bytes_to_str \
+         transmuting_null transmute_null_to_fn unsound_collection_transmute",
         Check::Body(&[Form::Call], transmutes),
     ),
     Row(

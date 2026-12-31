@@ -1,0 +1,2 @@
+-4:5..4:17 clippy::macro_use_imports "`macro_use` attributes are no longer needed in the Rust 2018 edition"
+-    4:5..4:17 MaybeIncorrect "use std::{panic, print};"
