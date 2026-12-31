@@ -315,6 +315,26 @@ impl<'s> SyntaxTree<'s> {
         &self.tables.errors
     }
 
+    /// Returns the error that blocks parsing, or `None` if the parser accepts the input.
+    /// Recovery can report an earlier error in [source order](Self::diagnostics).
+    /// Within each priority, the first diagnostic wins.
+    pub fn blocking_error(&self) -> Option<&ParseDiagnostic> {
+        self.diagnostics().iter().filter(|d| d.rejects_parse()).min_by_key(|d| {
+            (
+                d.is_deferred(),
+                match d.reason {
+                    ParseError::SizeLimit | ParseError::DepthLimit => 0,
+                    ParseError::Lexical(Error::InvalidUtf8) => 1,
+                    ParseError::Lexical(_) => 2,
+                    // A stray closer ends tokenization before Rust reports earlier unmatched openers.
+                    ParseError::Delimiter if matches!(self.source.get(d.range.start), Some(b')' | b']' | b'}')) => 3,
+                    ParseError::Delimiter => 4,
+                    ParseError::Expected(_) | ParseError::RequiresFeature(_) => 5,
+                },
+            )
+        })
+    }
+
     #[inline]
     pub(crate) fn offset(&self, index: u32) -> usize {
         offset(&self.tables.leaves, self.source.len(), index)

@@ -164,7 +164,13 @@ Capture of a `const impl` item requires `const_trait_impl` even when the macro d
 `ParseDiagnostic::post_expansion_feature()` identifies gates that apply only to retained items.
 For example, a macro can discard `impl !Trait for T {}` without enabling `negative_impls`.
 
-Use `ParseDiagnostic::rejects_parse()` to compare crate-root syntax acceptance with the pinned compiler.
+Use `ParseDiagnostic::rejects_parse()` to check one diagnostic. Use `tree.blocking_error()` to select the error that stops a crate-root parse.
+The tree checks parser limits first, then invalid UTF-8, immediate lexical errors, stray closing delimiters, unmatched openers and immediate grammar errors.
+Rust delays errors for numeric lifetimes and omitted item types. The tree checks those two groups last, in that order.
+Within each group, the first error in source order wins.
+
+In `fn f(){ let x = ; m!([}`, recovery reports the missing expression at `16..17` first in source order.
+The unmatched `[` at `21..22` blocks parsing. Both diagnostics keep their original ranges.
 A build also checks feature permissions, expansion, names and types. See the [parser cases](../../crates/rsc-syntax/tests/parser.rs) for recovery examples.
 
 ## Update a parsed file

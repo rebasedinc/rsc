@@ -7,7 +7,7 @@ use rsc_syntax::{NodeKind, SyntaxTree, list_member};
 use crate::{
     CheckError, Level,
     attribute::{Attribute, LintTarget},
-    check::{blocking_error, leading_end, opaque, supports_expectation},
+    check::{leading_end, opaque, supports_expectation},
 };
 
 /// The effective action at a candidate site. Stock Clippy still owns expectation fulfillment.
@@ -212,7 +212,7 @@ impl<'a> CratePolicy<'a> {
         let mut remaining = work
             .checked_sub(tree.diagnostics().len())
             .ok_or(CheckError::Work(0..source.len()))?;
-        if let Some(error) = blocking_error(tree) {
+        if let Some(error) = tree.blocking_error() {
             return Err(CheckError::Syntax(error.clone()));
         }
         let mut changes = Vec::new();
@@ -384,7 +384,7 @@ impl<'a> SourcePolicy<'a> {
         let mut remaining = work
             .checked_sub(tree.diagnostics().len())
             .ok_or(CheckError::Work(0..source.len()))?;
-        if let Some(error) = blocking_error(tree) {
+        if let Some(error) = tree.blocking_error() {
             return Err(CheckError::Syntax(error.clone()));
         }
         let mut policy = Self {

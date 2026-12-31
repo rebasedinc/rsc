@@ -114,12 +114,8 @@ A duplicate also identifies the first definition. A control character in the mes
 A missing message gives an empty range at the end of the line, before its line ending.
 
 A rejected Rust parse returns one `CheckError::Syntax` with the original byte range.
-The evaluator selects parser limits first, then invalid UTF-8, immediate lexical errors, stray closing delimiters, unmatched openers and immediate grammar errors.
-Rust delays errors for numeric lifetimes and omitted item types. The evaluator checks those two groups last, in that order.
-Within each group, the first error in source order wins.
+The evaluator uses [`tree.blocking_error()`](parser.md#work-with-incomplete-input) to select that diagnostic.
 In `const A = 0; struct S<_> {}`, the check selects `_`. The editor also keeps the missing type after `A`.
-For example, in `fn f(){ let x = ; m!([}`, the check reports the unmatched `[` at `21..22`.
-The [editor diagnostic list](parser.md#work-with-incomplete-input) still starts at the missing expression at `16..17`.
 
 A source with an unresolved name or type can still produce complete structural findings.
 The evaluator borrows messages from the rule definitions. The caller owns source access and edits.

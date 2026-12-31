@@ -1333,8 +1333,8 @@ fn expression_generic_boundaries() {
     );
 }
 
-/// A mismatched closer can follow several invalid operands. Keep the grammar errors in source order.
-/// The unmatched opener can belong to a later call. Punctuation in comments and strings is inert.
+/// An earlier operand error must not hide the delimiter that blocks parsing.
+/// Keep source order and ignore punctuation in comments and strings.
 #[test]
 fn expression_unmatched_delimiter() {
     for (source, range) in [
@@ -1348,8 +1348,9 @@ fn expression_unmatched_delimiter() {
         ("fn f(){ foo(; ", 14..14),
     ] {
         let tree = parse(source.as_bytes(), Edition::E2024);
-        assert!(
-            tree.diagnostics().contains(&ParseDiagnostic {
+        assert_eq!(
+            tree.blocking_error(),
+            Some(&ParseDiagnostic {
                 reason: ParseError::Delimiter,
                 range
             }),

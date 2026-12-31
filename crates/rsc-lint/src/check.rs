@@ -6,7 +6,7 @@ mod policy;
 
 use std::ops::Range;
 
-use rsc_syntax::{Element, Error, Kind, NodeKind, ParseDiagnostic, ParseError, SyntaxNode, SyntaxTree};
+use rsc_syntax::{Element, Kind, NodeKind, ParseDiagnostic, SyntaxNode, SyntaxTree};
 
 use self::imports::{Imports, leaves};
 use self::modules::Inputs;
@@ -440,25 +440,6 @@ pub(super) fn opaque(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Attribute | NodeKind::TokenTree)
 }
 
-// Recovery can report a grammar error before the defect that blocked parsing.
-// The tree stays in source order. min_by_key keeps the first error at each priority.
-pub(super) fn blocking_error<'a>(tree: &'a SyntaxTree<'_>) -> Option<&'a ParseDiagnostic> {
-    tree.diagnostics().iter().filter(|d| d.rejects_parse()).min_by_key(|d| {
-        (
-            d.is_deferred(),
-            match d.reason {
-                ParseError::SizeLimit | ParseError::DepthLimit => 0,
-                ParseError::Lexical(Error::InvalidUtf8) => 1,
-                ParseError::Lexical(_) => 2,
-                // A stray closer ends tokenization before Rust emits earlier unmatched openers.
-                ParseError::Delimiter if matches!(tree.source().get(d.range.start), Some(b')' | b']' | b'}')) => 3,
-                ParseError::Delimiter => 4,
-                ParseError::Expected(_) | ParseError::RequiresFeature(_) => 5,
-            },
-        )
-    })
-}
-
 impl<'a> Rules<'a> {
     /// Check authored attributes on a tree that the caller already holds.
     /// Findings use physical byte ranges in source order. Equal ranges sort by rule name.
@@ -487,7 +468,7 @@ impl<'a> Rules<'a> {
             .work
             .checked_sub(diagnostics.len())
             .ok_or_else(|| CheckError::Work(tree.root().range()))?;
-        if let Some(error) = blocking_error(tree) {
+        if let Some(error) = tree.blocking_error() {
             return Err(CheckError::Syntax(error.clone()));
         }
         let mut evaluation = Evaluation {
