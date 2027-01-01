@@ -265,6 +265,10 @@ impl<'n> Strip<'_, '_, 'n> {
             let (pattern, value) = binding(s)?;
             (Some(&value.range()) == found.first()).then_some((s, pattern))
         })?;
+        // Keep the binding under its own attributes, including its lint levels.
+        if child(statement, N::Attribute).is_some() {
+            return None;
+        }
         let name = child(pattern, N::Path).filter(|p| identifier(*p) && p.range() == pattern.range())?;
         let locals = self.typed.locals();
         let mut others = (0..).map_while(|i| Some((i, locals.get(i)?.name.clone())));
