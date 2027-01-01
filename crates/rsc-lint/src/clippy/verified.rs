@@ -124,6 +124,8 @@ struct Report {
     // The minor number of the Rust 1.x version that this form of the rule needs. `check_crate` drops the finding below
     // that version.
     since: u32,
+    // A macro can supply the diagnostic range while its call supplies the lint level.
+    level_at: usize,
     // Another place whose lint level also decides, such as the type of a method or the module of an item: the index of
     // its file and its offset. `check_crate` drops the finding when the rule is off there.
     definition: Option<(usize, usize)>,
@@ -133,6 +135,7 @@ impl Report {
     fn new(rule: &'static str, message: impl Into<Cow<'static, str>>, range: Span) -> Self {
         let message = message.into();
         Self {
+            level_at: range.end.saturating_sub(1).max(range.start),
             finding: Finding {
                 rule,
                 range,
@@ -200,7 +203,7 @@ enum Check {
     File(OnFile),
     /// Each node of these forms.
     Node(&'static [Form], OnNode),
-    /// Each node of these forms in the body of a function or in the value of a constant or a static.
+    /// Each node of these forms in a body or in an array length of its signature.
     Body(&'static [Form], OnBody),
 }
 

@@ -195,3 +195,9 @@ fn commented(x: u8) {
     let _: *const u8 = & /* keep */ x;
     let _ = & /* keep */ x as *const u8;
 }
+// The shift leaves eight bits. An additional bit would change the answer.
+fn narrow(x: u64) -> u8 { (x >> (WIDE - 199)) as u8 }
+// The captured expression can already fit. The call can also disable the rule.
+fn masked(x: u64) -> u8 { small!(x & 255) }
+#[allow(clippy::cast_possible_truncation)]
+fn allowed(x: u32) -> u8 { small!(x) }

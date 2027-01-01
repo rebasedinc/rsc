@@ -4,6 +4,7 @@ use super::*;
 use rsc_analysis::Ty;
 
 pub(super) const ROWS: &[Row] = &[
+    Row("cast_possible_truncation", Check::Body(&[Form::Argument], captured)),
     Row("as_conversions", Check::Node(&[Form::Binary], conversion)),
     Row(
         "cast_abs_to_unsigned cast_lossless cast_possible_truncation cast_possible_wrap cast_precision_loss cast_sign_loss \
@@ -544,7 +545,32 @@ fn truncation<'a>(body: &Body<'a>, value: Node<'a>, from: &Number, to: &Number) 
         (false, true) => (bits() == 64).then_some(" on targets with 32-bit wide pointers"),
         _ => (to.bits < bits()).then_some(""),
     };
-    truncated.map(|suffix| format!("casting `{}` to `{}` may truncate the value{suffix}", from.name, to.name))
+    truncated.map(|suffix| {
+        format!(
+            "casting `{}` to `{}` may truncate the value{suffix}",
+            from.name, to.name
+        )
+    })
+}
+
+// A local template can cast a captured expression. The caller supplies the value and the lint level.
+// The template cannot use a local name from the caller in a replacement.
+fn captured<'a>(body: &Body<'a>, argument: Node<'a>, out: &mut Output) {
+    let rule = "clippy::cast_possible_truncation";
+    let mut around = body.krate.types.around(body.file, &argument.range());
+    let Some((_, inner)) = around.next() else { return };
+    if let Some((file, cast)) = around.find(|(_, n)| bare(*n).range() == n.range())
+        && let Some((operand, target)) = op(cast, "as")
+        && unwrapped(operand).range() == unwrapped(inner).range()
+        && let Some((span, ty)) = body.typed.template(file, cast)
+        && let Some(to) = Number::of(body, ty)
+        && src(target) == to.name
+        && let Some(value) = one(argument)
+        && let Some(from) = body.typed.ty(value).and_then(|ty| Number::of(body, ty))
+        && let Some(message) = truncation(body, value, &from, &to)
+    {
+        out.add(rule, message, span).level_at = argument.range().start;
+    }
 }
 
 fn cast<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {

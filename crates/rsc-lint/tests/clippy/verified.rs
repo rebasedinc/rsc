@@ -2378,3 +2378,24 @@ fn manual_maps_in_if_let() {
         ]
     );
 }
+
+/// A cast in a local macro uses the lint level of the call. The default level at the definition hid the warning.
+#[test]
+fn a_macro_cast_uses_the_level_of_its_call() {
+    let source = r#"macro_rules! narrow { ($value:expr) => { $value as u16 } }
+#[warn(clippy::cast_possible_truncation)]
+fn caller(x: u32) -> u16 { narrow!(x) }
+fn other(y: u64) -> u16 { narrow!(y) }
+"#;
+    let tree = crate::parse(source.as_bytes(), Edition::E2024);
+    let findings = check(tree.root(), |_| false);
+    assert_eq!(
+        findings,
+        [Finding {
+            rule: "clippy::cast_possible_truncation",
+            range: 41..54,
+            message: "casting `u32` to `u16` may truncate the value".into(),
+            edits: vec![],
+        }]
+    );
+}

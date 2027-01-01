@@ -74,7 +74,7 @@ impl<'a> Typed<'a> {
     /// The value of a constant expression.
     #[must_use]
     pub fn evaluated(&self, expr: SyntaxNode<'_>) -> Option<Value> {
-        self.types.evaluate(self.own(expr)?, self.file, DEPTH)
+        self.types.evaluate(self.own(expr)?, self.file, DEPTH, false)
     }
 
     /// The value of a constant expression of integers. Another expression has none.
@@ -170,13 +170,14 @@ impl<'a> Types<'a> {
     }
 
     /// The value of an expression of a file.
-    fn evaluate(&self, expr: SyntaxNode<'a>, file: usize, depth: usize) -> Option<Value> {
+    fn evaluate(&self, expr: SyntaxNode<'a>, file: usize, depth: usize, named: bool) -> Option<Value> {
         let depth = depth.checked_sub(1)?;
-        let next = |n| self.evaluate(n, file, depth);
-        let number = || {
+        let next = |n| self.evaluate(n, file, depth, named);
+        let term = || {
             let (f, id) = self.find(file, &expr.range()).filter(|(file, _)| *file != NO)?;
-            self.number(self.answers.ty[f as usize][id as usize])
+            Some(self.answers.ty[f as usize][id as usize])
         };
+        let number = || self.number(term()?);
         let limits = || self.limits(number()?);
         let parts: Vec<_> = expr.child_nodes().collect();
         match (expr.kind(), parts.as_slice()) {
@@ -200,7 +201,7 @@ impl<'a> Types<'a> {
             (N::Path, _) => self.known(file, expr).or_else(|| {
                 let (d, _) = self.callee(file, &expr.range())?;
                 let (file, item) = self.own_item(d, Kind::Const)?;
-                self.evaluate(initial(item)?, file, depth)
+                self.evaluate(initial(item)?, file, depth, true)
             }),
             // The pinned evaluation reads only the floats of an array, also when each element has the same value.
             (N::Postfix, [array, index]) if has(expr, "[") => {
@@ -237,6 +238,20 @@ impl<'a> Types<'a> {
             }
             (N::Binary, [a, operator, b]) => {
                 let (operator, a) = (text(*operator), next(*a)?);
+                // The driver reads a named constant after the cast. It does not fold an inline cast.
+                if named && operator == "as" {
+                    let bits = match a {
+                        Integer(n) => n.cast_unsigned(),
+                        Large(n) => n,
+                        _ => return None,
+                    };
+                    let cast = self.world.borrow().cast(bits, term()?)?;
+                    return Some(if limits()?.0 < 0 {
+                        Integer(cast.cast_signed())
+                    } else {
+                        Value::from(cast)
+                    });
+                }
                 if matches!((operator, &a), ("&&", Truth(false)) | ("||", Truth(true))) {
                     return Some(a);
                 }

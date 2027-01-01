@@ -261,7 +261,10 @@ fn walk<'a>(mut cx: Cx<'a>, selected: &Selected, out: &mut Output) -> Vec<Span> 
             run(&cx, n, out);
         }
         if !bodies.is_empty()
-            && let Some(item) = open.last().filter(|i| i.inside.contains(&at.start))
+            && let Some(item) = open.last()
+            // Array lengths in a signature have types even though they precede the body.
+            && (item.inside.contains(&at.start)
+                || !item.inside.is_empty() && cx.between(item.owner, n).any(|p| p.kind() == N::Type && word(p, ";")))
             && let Some(body) = item.body.get_or_init(|| Body::of(&cx, item.owner))
         {
             let body = Body { cx, ..*body };
@@ -399,7 +402,7 @@ pub fn check_crate(
             }
             let Some(e) = clippy(rule) else { continue };
             let on = |file, at| levels.at(facts, file, e, at).filter(|l| *l != Level::Allow);
-            let level = on(file, span.end.saturating_sub(1).max(span.start));
+            let level = on(file, report.level_at);
             let defined = report.definition.is_none_or(|(file, at)| on(file, at).is_some());
             let Some(level) = level.filter(|_| defined) else {
                 continue;

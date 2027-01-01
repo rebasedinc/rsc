@@ -1997,7 +1997,7 @@ impl<'a> World<'a> {
     }
 
     /// A number after a cast to a primitive type, with the sign in each bit in front of it.
-    fn cast(&self, n: u128, to: T) -> Option<u128> {
+    pub(crate) fn cast(&self, n: u128, to: T) -> Option<u128> {
         let p = self.cx.s.t.number(to).filter(|p| (I8..=USIZE).contains(p))?;
         let rest = 128 - self.size(p)? * 8;
         let n = n << rest;

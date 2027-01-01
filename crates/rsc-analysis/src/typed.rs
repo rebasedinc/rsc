@@ -781,6 +781,35 @@ impl<'a> Typed<'a> {
         Some(self.show(self.term(expr)?)).filter(|t| *t != Ty::Unknown)
     }
 
+    /// The range and type of a node from [`Types::around`] in a macro definition in this file.
+    /// A capture can start at the dollar sign in the template. Both ends must belong to the same definition.
+    #[must_use]
+    pub fn template(&self, file: usize, node: SyntaxNode<'_>) -> Option<(Range<usize>, Ty)> {
+        let source = self.types.source;
+        let expansion = source.krate.expansion()?;
+        let tokens = source.tokens.get(file).copied()??;
+        let range = node.range();
+        let (near, _, first) = tokens.at(range.start, 0)?;
+        let (_, _, last) = tokens.at(range.end.checked_sub(1)?, near)?;
+        let call = expansion.calls().get(last.context.checked_sub(1)?)?;
+        let def = call.definition.as_ref()?;
+        let local = |span: &rsc_resolve::expand::Span| span.unit == expansion.slot() && span.file == def.file;
+        if !local(def)
+            || !local(&first)
+            || !local(&last)
+            || self.types.numbers[self.file] != row(def.file)
+            || !def.range.contains(&first.range.start)
+            || !def.range.contains(&last.range.start)
+            || first.range.start >= last.range.end
+        {
+            return None;
+        }
+        let key = source.written(row(file), row(range.start), row(range.end), &mut 0)?;
+        let &(f, id) = self.types.nodes.get(&key)?;
+        let ty = *self.types.answers.ty.get(f as usize)?.get(id as usize)?;
+        Some((first.range.start..last.range.end, self.show(ty)))
+    }
+
     /// The result type that the function states, or the unit type.
     #[must_use]
     pub fn result(&self) -> Ty {
