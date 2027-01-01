@@ -1,0 +1,6 @@
+ 9:9..9:14 clippy::await_holding_lock "this `MutexGuard` is held across an await point"
+ 11:13..11:17 clippy::await_holding_lock "this `MutexGuard` is held across an await point"
+ 15:9..15:13 clippy::await_holding_refcell_ref "this `RefCell` reference is held across an await point"
+ 22:13..22:18 clippy::await_holding_lock "this `MutexGuard` is held across an await point"
+ 46:9..46:18 clippy::await_holding_lock "this `MutexGuard` is held across an await point"
+ 48:9..48:18 clippy::await_holding_lock "this `MutexGuard` is held across an await point"

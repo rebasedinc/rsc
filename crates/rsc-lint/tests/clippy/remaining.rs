@@ -729,7 +729,7 @@ fn b(f: &std::fs::File) { let _ = f.lock(); }
 fn c() { let m = parking_lot::Mutex::new(1); let _ = m.lock(); }
 async fn y() {}
 async fn d(c: &String) -> usize { let r: &str = c.borrow(); y().await; r.len() }
-async fn e(c: &RefCell<u8>) -> u8 { let r = c.borrow(); y().await; *r }
+async fn e(c: &std::cell::RefCell<u8>) -> u8 { let r = c.borrow(); y().await; *r }
 async fn f() -> usize { let s = String::new(); y().await; s.len() }";
     assert_eq!(lines(input, "clippy::let_underscore_lock"), [2]);
     assert_eq!(lines(input, "clippy::await_holding_"), [5]);

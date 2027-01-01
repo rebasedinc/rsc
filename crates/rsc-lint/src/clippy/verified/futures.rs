@@ -1,4 +1,4 @@
-use rsc_analysis::{LocalKind, Typed};
+use rsc_analysis::{LocalKind, SelfKind, Ty, Typed};
 
 use super::*;
 
@@ -10,7 +10,7 @@ pub(super) const ROWS: &[Row] = &[
     Row("unused_async unused_async_trait_impl", Check::Node(&[Form::Fn], unused)),
     Row(
         "await_holding_invalid_type await_holding_lock await_holding_refcell_ref future_not_send",
-        Check::Node(&[Form::Fn], suspended),
+        Check::Node(&[Form::Fn, Form::Async, Form::Closure], suspended),
     ),
     Row("future_not_send manual_async_fn", Check::Node(&[Form::Fn], returned)),
     Row(
@@ -128,45 +128,102 @@ fn ready(cx: &Cx<'_>, owner: Node<'_>, f: Node<'_>, value: Node<'_>) -> Option<V
     ])
 }
 
-/// The values that an `async` function holds at its first `.await`.
+/// A suspension belongs to the innermost future. A guard belongs to its block, even without a later use.
 fn suspended<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
     let Some(b) = child(f, N::Block).filter(|_| word(f, "async")) else {
         return;
     };
-    let Some(suspend) = token(b, "await") else { return };
-    if params(f).any(|p| src(p).contains("&RefCell<")) {
+    let own = |n| !cx.between(b, n).any(|p| p.kind() == N::Item || closure(p)) && cx.active(n);
+    let mut waits: Vec<_> = nodes(b, N::Postfix)
+        .filter(|n| word(*n, "await") && own(*n))
+        .map(|n| n.range().end)
+        .collect();
+    if waits.is_empty() {
+        return;
+    }
+    if function(f) && params(f).any(|p| src(p).contains("&RefCell<")) {
         out.add(
             "clippy::future_not_send",
             "future cannot be sent between threads safely",
             start_of(b),
         );
     }
-    for (p, v) in b.child_nodes().filter_map(binding) {
-        if p.range().end >= suspend.start || !occurrences(b, src(p)).any(|r| r.start > suspend.end) {
+    let Some(typed) = function(f).then_some(f).or(cx.inner).and_then(|owner| cx.typed(owner)) else {
+        return;
+    };
+    let locals = typed.locals();
+    if locals.partial() {
+        return;
+    }
+    waits.sort_unstable();
+    let denied = cx.config.paths("await-holding-invalid-types");
+    for statement in nodes(b, N::Statement) {
+        let Some((pattern, value)) = binding(statement) else {
+            continue;
+        };
+        let end = statement.range().end;
+        let Some(&wait) = waits.get(waits.partition_point(|&at| at <= end)) else {
+            continue;
+        };
+        if !own(statement)
+            || !cx
+                .parents(statement)
+                .next()
+                .is_some_and(|scope| scope.range().end >= wait)
+        {
             continue;
         }
-        if src(v).ends_with(".lock().unwrap()") {
-            out.add(
+        let Some((name, index)) = locals.within(pattern.range()).next() else {
+            continue;
+        };
+        if !locals
+            .get(index)
+            .is_some_and(|local| local.value == Some(value.range()))
+        {
+            continue;
+        }
+        let Some(ty) = typed.place(name.start, slice(pattern, name), &[]) else {
+            continue;
+        };
+        let (rule, message): (_, Cow<'static, str>) = match &ty {
+            Ty::Std("MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard", _) => (
                 "clippy::await_holding_lock",
-                "this `MutexGuard` is held across an await point",
-                p.range(),
-            );
-        }
-        // `borrow` of another type, such as the `Borrow` trait, gives no guard.
-        if method(v, "borrow").is_some_and(|r| ty(f, src(r)).is_some_and(|t| t.contains("RefCell<"))) {
-            out.add(
+                "this `MutexGuard` is held across an await point".into(),
+            ),
+            Ty::Std("Ref" | "RefMut", _) => (
                 "clippy::await_holding_refcell_ref",
-                "this `RefCell` reference is held across an await point",
-                p.range(),
-            );
-        }
-        let held = || cx.config.paths("await-holding-invalid-types");
-        if src(v) == "String::new()" && held().iter().any(|t| t.path == "std::string::String") {
-            out.add(
-                "clippy::await_holding_invalid_type",
-                "holding a disallowed type across an await point `std::string::String`",
-                p.range(),
-            );
+                "this `RefCell` reference is held across an await point".into(),
+            ),
+            _ if !denied.is_empty() => {
+                let Some(path) = ty.path().filter(|path| denied.iter().any(|t| t.path == *path)) else {
+                    continue;
+                };
+                (
+                    "clippy::await_holding_invalid_type",
+                    format!("holding a disallowed type across an await point `{path}`").into(),
+                )
+            }
+            _ => continue,
+        };
+        // A by-value use can move or drop the guard. A later binding of the same spelling has another index.
+        let borrowed = |part: Span| {
+            let Some(path) = cx.holding(&part) else { return false };
+            let receiver = cx.enclosed(path);
+            let mut parents = cx.parents(receiver);
+            let Some(n) = parents.next() else { return false };
+            n.kind() == N::Prefix && child(n, N::Operator).is_some_and(|op| matches!(src(op), "&" | "*"))
+                || parents.next().is_some_and(|call| {
+                    call.method_receiver().is_some_and(|r| r.range() == receiver.range())
+                        && method_name(call)
+                            .and_then(|method| typed.receives(&ty, method))
+                            .is_some_and(|kind| kind != SelfKind::Value)
+                })
+        };
+        if locals
+            .within(end..wait)
+            .all(|(part, used)| used != index || borrowed(part))
+        {
+            out.add(rule, message, pattern.range());
         }
     }
 }
