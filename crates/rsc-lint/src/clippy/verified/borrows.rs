@@ -181,13 +181,34 @@ fn parameters<'a>(cx: &Cx<'a>, f: Node<'a>, out: &mut Output) {
     }
 }
 
+/// Removing the call moves the local. An earlier read can leave a live loan. An assignment to the local cannot.
+fn movable<'a>(cx: &Cx<'a>, f: Node<'a>, call: Node<'a>, key: Node<'a>) -> bool {
+    let Some(typed) = cx.typed(f) else { return false };
+    let locals = typed.locals();
+    let at = key.range();
+    let Some(index) = locals.at(at.start) else { return false };
+    !locals.partial()
+        && key.kind() == N::Path
+        && matches!(typed.ty(key), Some(rsc_analysis::Ty::Std("String" | "Vec", _)))
+        && typed.selects(call, "clone::Clone::clone")
+        && locals.names(index).skip(1).all(|used| {
+            used == at
+                || used.start < at.start
+                    && cx
+                        .holding(&used)
+                        .and_then(|path| cx.parents(path).next())
+                        .and_then(|parent| op(parent, "="))
+                        .is_some_and(|(dest, _)| dest.range() == used)
+        })
+}
+
 fn bound_value<'a>(cx: &Cx<'a>, s: Node<'a>, out: &mut Output) {
     let (Some((_, v)), Some((f, b))) = (binding(s), cx.owner(s)) else {
         return;
     };
     if let Some(key) = method(v, "clone")
-        && ty(f, src(key)) == Some("String")
-        && occurrences(b, src(key)).last() == Some(key.range())
+        && !matches::commented(v)
+        && movable(cx, f, v, key)
     {
         out.add(
             "clippy::redundant_clone",

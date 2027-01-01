@@ -1,0 +1,6 @@
+ 12:21..12:29 clippy::redundant_clone "redundant clone"
+     12:21..12:29 MachineApplicable ""
+ 24:21..24:29 clippy::redundant_clone "redundant clone"
+     24:21..24:29 MachineApplicable ""
+ 29:21..29:29 clippy::redundant_clone "redundant clone"
+     29:21..29:29 MachineApplicable ""
