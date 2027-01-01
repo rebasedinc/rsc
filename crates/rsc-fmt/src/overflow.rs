@@ -71,6 +71,10 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn delimited(&mut self, d: &Delimited<'_>, shape: Shape) -> R {
+        self.delimited_layout(d, shape, self.in_macro)
+    }
+
+    pub(crate) fn delimited_layout(&mut self, d: &Delimited<'_>, shape: Shape, compact: bool) -> R {
         let count = d.items.len();
         let comments = self.ast.has_comment(d.lo, d.hi);
         if self.flat_mode {
@@ -189,7 +193,7 @@ impl<'a> Engine<'a> {
         let mut same_row = tactic == Tactic::Horizontal && extend <= room;
         if !self.cfg.e24 && !same_row {
             // rustfmt hides the close delimiter in a line comment.
-            same_row = self.in_macro
+            same_row = compact
                 && !self.buf.is_multi(list)
                 && list.len() + 2 <= room
                 && !ends_in_line_comment(self.buf.get(list));
