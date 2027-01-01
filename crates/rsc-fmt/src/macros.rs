@@ -117,7 +117,9 @@ impl<'a> Engine<'a> {
             // The spaces between the tokens are a part of the result.
             return self.unparsed(id, shape);
         }
-        let t = self.mac_layout(id, ident, style, is_vec, shape)?;
+        // A top-level `vec![...]` uses array layout even when the macro can observe the last comma.
+        let compact = nested || style != b'[' || name != b"vec";
+        let t = self.mac_layout(id, ident, style, is_vec, compact, shape)?;
         if self.rebound.standard_call(name) && !self.exact && self.reads_as_rust(id, name.ends_with(b"matches")) {
             return Some(t);
         }
@@ -213,7 +215,7 @@ impl<'a> Engine<'a> {
     }
 
     /// The layout of a call as Rust. It can change commas, and other tokens in rare cases.
-    fn mac_layout(&mut self, id: Id, ident: Text, style: u8, is_vec: bool, shape: Shape) -> R {
+    fn mac_layout(&mut self, id: Id, ident: Text, style: u8, is_vec: bool, compact: bool, shape: Shape) -> R {
         let n = self.ast.get(id);
         if n.flags & (LAZY | SELECT | ITEMS) != 0 {
             if self.flat_mode {
@@ -270,7 +272,7 @@ impl<'a> Engine<'a> {
             self.in_macro = false;
             force = Trailing::Vertical;
         }
-        self.delimited(
+        self.delimited_layout(
             &Delimited {
                 ident,
                 items: ast.kids(id),
@@ -284,6 +286,7 @@ impl<'a> Engine<'a> {
                 term,
             },
             shape,
+            compact && self.in_macro,
         )
     }
 

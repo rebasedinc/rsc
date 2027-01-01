@@ -332,6 +332,45 @@ fn a_comment_does_not_make_a_row_longer() {
     check_launch_styles(source, older, newer);
 }
 
+/// A vector of short strings at the 100-column limit keeps one argument row between
+/// the brackets. One more column splits that row. The 2021 style flattened the first call.
+#[test]
+fn vector_arguments_at_the_last_column() {
+    let source = br#"fn use_it() {
+    if true {
+        if true {
+            let data = vec!["xxxxxxxx", "world", "how", "are", "you", "doing", "today", "I", "am",];
+            let data = vec!["xxxxxxxxx", "world", "how", "are", "you", "doing", "today", "I", "am",];
+        }
+    }
+}
+"#;
+    let expected = br#"fn use_it() {
+    if true {
+        if true {
+            let data = vec![
+                "xxxxxxxx", "world", "how", "are", "you", "doing", "today", "I", "am",
+            ];
+            let data = vec![
+                "xxxxxxxxx",
+                "world",
+                "how",
+                "are",
+                "you",
+                "doing",
+                "today",
+                "I",
+                "am",
+            ];
+        }
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// A long one-row macro call wraps its arguments when each argument is an expression.
 /// A comparison, a shift, a try, a cast, a mutable borrow or a path in a turbofish kept the row past the limit or beside its caller.
 /// A cast and a try keep a format argument simple, so short arguments can share a row.
