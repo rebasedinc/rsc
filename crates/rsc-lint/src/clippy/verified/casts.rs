@@ -529,6 +529,24 @@ fn address<'a>(body: &Body<'a>, n: Node<'a>, value: Node<'a>, name: &'static str
     }
 }
 
+fn truncation<'a>(body: &Body<'a>, value: Node<'a>, from: &Number, to: &Number) -> Option<String> {
+    let bits = || {
+        let mut steps = STEPS;
+        let bits = width(body, from, value, &mut steps);
+        // Without the fact that decides, no bits give no finding.
+        if steps == 0 { 0 } else { bits }
+    };
+    let truncated = match (from.pointer, to.pointer) {
+        _ if from.float => (!to.float || from.bits > to.bits).then_some(""),
+        _ if from.name == "bool" || to.float => None,
+        (true, false) if to.bits == 32 => Some(" on targets with 64-bit wide pointers"),
+        (true, false) => (to.bits < 32).then_some(""),
+        (false, true) => (bits() == 64).then_some(" on targets with 32-bit wide pointers"),
+        _ => (to.bits < bits()).then_some(""),
+    };
+    truncated.map(|suffix| format!("casting `{}` to `{}` may truncate the value{suffix}", from.name, to.name))
+}
+
 fn cast<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
     let Some([value, _, target]) = binary(n).filter(|[_, o, _]| src(*o) == "as") else {
         return;
@@ -562,22 +580,7 @@ fn cast<'a>(body: &Body<'a>, n: Node<'a>, out: &mut Output) {
         }
     };
 
-    let bits = || {
-        let mut steps = STEPS;
-        let bits = width(body, &from, value, &mut steps);
-        // Without the fact that decides, no bits give no finding.
-        if steps == 0 { 0 } else { bits }
-    };
-    let truncated = match (from.pointer, to.pointer) {
-        _ if from.float => (!to.float || from.bits > to.bits).then_some(""),
-        _ if truth || to.float => None,
-        (true, false) if to.bits == 32 => Some(" on targets with 64-bit wide pointers"),
-        (true, false) => (to.bits < 32).then_some(""),
-        (false, true) => (bits() == 64).then_some(" on targets with 32-bit wide pointers"),
-        _ => (to.bits < bits()).then_some(""),
-    };
-    if let Some(suffix) = truncated {
-        let message = format!("{casting} may truncate the value{suffix}");
+    if let Some(message) = truncation(body, value, &from, &to) {
         let found = out.add("clippy::cast_possible_truncation", message, span.clone());
         if !from.float && body.constant(n).is_none() && !body.compiled(n) {
             let edit = match src(target) {
